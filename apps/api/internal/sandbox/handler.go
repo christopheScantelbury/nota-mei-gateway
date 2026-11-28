@@ -347,12 +347,37 @@ func (h *Handler) ReceiveWebhook(c *fiber.Ctx) error {
 	return c.Status(fiber.StatusOK).JSON(fiber.Map{"received": true})
 }
 
-// ListWebhooks returns received sandbox webhook payloads (for the playground UI).
+// maxWebhookFilterIDs limita quantos nota_id cabem num GET /v1/sandbox/webhook
+// (a página do sandbox guarda as 10 últimas notas do navegador).
+const maxWebhookFilterIDs = 20
+
+// ListWebhooks devolve os payloads recebidos (para o monitor do playground),
+// filtrados por `?nota_id=<id>[,<id>...]`.
+//
+// A lista é uma só para todos os visitantes do sandbox e o corpo traz o que
+// cada um digitou como tomador. Sem filtro a rota devolvia os últimos 20
+// payloads de qualquer pessoa; agora devolve só os das notas pedidas, e nada
+// quando o filtro não vem.
 func (h *Handler) ListWebhooks(c *fiber.Ctx) error {
-	h.mu.RLock()
-	out := make([]webhookRecord, len(h.hooks))
-	copy(out, h.hooks)
-	h.mu.RUnlock()
+	ids := make(map[string]struct{})
+	for _, id := range strings.Split(c.Query("nota_id"), ",") {
+		if id = strings.TrimSpace(id); id != "" && len(ids) < maxWebhookFilterIDs {
+			ids[id] = struct{}{}
+		}
+	}
+
+	out := []webhookRecord{}
+	if len(ids) > 0 {
+		h.mu.RLock()
+		for _, rec := range h.hooks {
+			if id, _ := rec.Body["nota_id"].(string); id != "" {
+				if _, ok := ids[id]; ok {
+					out = append(out, rec)
+				}
+			}
+		}
+		h.mu.RUnlock()
+	}
 
 	return c.JSON(fiber.Map{
 		"data":  out,
