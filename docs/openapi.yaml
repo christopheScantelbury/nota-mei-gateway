@@ -535,8 +535,8 @@ paths:
       summary: Cadastrar MEI
       description: |
         Registra um novo MEI na plataforma. O certificado A1 deve ser enviado como
-        `multipart/form-data`. O certificado é armazenado no AWS Secrets Manager —
-        **nunca em disco ou banco**.
+        `multipart/form-data`. O certificado é guardado cifrado com AES-256-GCM
+        (chave fora do banco de dados) e só é aberto em memória para assinar as notas.
       tags: [Auth]
       requestBody:
         required: true
@@ -599,7 +599,7 @@ paths:
     post:
       operationId: renewCertificate
       summary: Renovar certificado A1
-      description: Substitui o certificado A1 armazenado no AWS Secrets Manager.
+      description: Substitui o certificado A1 guardado (cifrado) da empresa.
       tags: [Auth]
       security:
         - bearerAuth: []

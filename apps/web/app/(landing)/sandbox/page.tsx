@@ -1,6 +1,6 @@
 ﻿'use client'
 
-import { useState, useEffect, useMemo } from 'react'
+import { useState, useEffect, useMemo, useRef } from 'react'
 import Link from 'next/link'
 import LogoAdaptive from '@/components/ui/LogoAdaptive'
 import ThemeToggle from '@/components/ui/ThemeToggle'
@@ -154,12 +154,20 @@ export default function SandboxPage() {
     catch (e) { return (e as Error).message }
   }, [rawBody])
 
-  // A lista da API é uma só pra todos os visitantes do sandbox. O monitor mostra
-  // apenas os callbacks das notas emitidas neste navegador (as do histórico).
+  // O monitor mostra só os callbacks das notas emitidas neste navegador (as do
+  // histórico). A API filtra por `nota_id` e o filtro aqui cobre respostas
+  // antigas, que vinham com os eventos de todos os visitantes.
+  const notaIds = useMemo(
+    () => history.map(h => h.body?.nota_id).filter((id): id is string => typeof id === 'string'),
+    [history],
+  )
+  const notaIdsRef = useRef<string[]>([])
+  notaIdsRef.current = notaIds
+
   const meusWebhooks = useMemo((): WebhookPayload[] => {
-    const ids = new Set<unknown>(history.map(h => h.body?.nota_id).filter(id => typeof id === 'string'))
+    const ids = new Set<unknown>(notaIds)
     return webhooks.filter(wh => ids.has(wh.body.nota_id))
-  }, [webhooks, history])
+  }, [webhooks, notaIds])
 
   const snippets = useMemo((): Record<Tab, string> => ({
     curl:   buildCurl(parsedBody ?? DEFAULT_BODY),
@@ -194,8 +202,10 @@ export default function SandboxPage() {
   }
 
   async function fetchWebhooks() {
+    const ids = notaIdsRef.current
+    if (ids.length === 0) return
     try {
-      const res = await fetch(`${WEBHOOK_URL}`)
+      const res = await fetch(`${WEBHOOK_URL}?nota_id=${ids.map(encodeURIComponent).join(',')}`)
       if (!res.ok) return
       const data = await res.json().catch(() => null)
       const lista = extractWebhooks(data)
