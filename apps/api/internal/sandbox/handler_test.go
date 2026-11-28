@@ -123,3 +123,55 @@ func TestNotasIsoladasPorChave(t *testing.T) {
 		t.Errorf("dona deveria ler a própria nota, got %d", status)
 	}
 }
+
+// A lista de webhooks do sandbox é compartilhada: sem nota_id não devolve nada,
+// e com nota_id devolve só os eventos daquelas notas.
+func TestListWebhooks_FiltraPorNotaID(t *testing.T) {
+	h := New()
+	app := fiber.New()
+	app.Post("/v1/sandbox/webhook", h.ReceiveWebhook)
+	app.Get("/v1/sandbox/webhook", h.ListWebhooks)
+
+	for _, id := range []string{"nota-a", "nota-b", "nota-c"} {
+		req := httptest.NewRequest("POST", "/v1/sandbox/webhook", strings.NewReader(`{"event":"nfse.autorizada","nota_id":"`+id+`","tomador_nome":"X"}`))
+		req.Header.Set("Content-Type", "application/json")
+		if resp, err := app.Test(req); err != nil || resp.StatusCode != 200 {
+			t.Fatalf("POST webhook %s: %v %v", id, err, resp)
+		}
+	}
+
+	listar := func(q string) []string {
+		resp, err := app.Test(httptest.NewRequest("GET", "/v1/sandbox/webhook"+q, nil))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var out struct {
+			Data []struct {
+				Body map[string]any `json:"body"`
+			} `json:"data"`
+			Total int `json:"total"`
+		}
+		raw, _ := io.ReadAll(resp.Body)
+		if err := json.Unmarshal(raw, &out); err != nil {
+			t.Fatalf("json: %v (%s)", err, raw)
+		}
+		ids := []string{}
+		for _, d := range out.Data {
+			ids = append(ids, d.Body["nota_id"].(string))
+		}
+		if out.Total != len(ids) {
+			t.Fatalf("total %d != %d itens", out.Total, len(ids))
+		}
+		return ids
+	}
+
+	if got := listar(""); len(got) != 0 {
+		t.Fatalf("sem filtro deveria vir vazio, veio %v", got)
+	}
+	if got := listar("?nota_id=nota-b"); len(got) != 1 || got[0] != "nota-b" {
+		t.Fatalf("filtro nota-b: %v", got)
+	}
+	if got := listar("?nota_id=nota-a,%20nota-c,nota-x"); len(got) != 2 || got[0] != "nota-a" || got[1] != "nota-c" {
+		t.Fatalf("filtro a,c: %v", got)
+	}
+}
