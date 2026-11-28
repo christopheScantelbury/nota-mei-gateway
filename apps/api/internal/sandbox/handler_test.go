@@ -150,7 +150,7 @@ func TestListWebhooks_FiltraPorNotaID(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		defer resp.Body.Close()
+		defer func() { _ = resp.Body.Close() }()
 		var out struct {
 			Data []struct {
 				Body map[string]any `json:"body"`
