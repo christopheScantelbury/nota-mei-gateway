@@ -23,7 +23,7 @@
 | Banco de dados | **Supabase** (PostgreSQL 15) | Gerenciado, RLS nativo, Storage incluso, free tier |
 | Cache / Rate limit | **Redis** (Railway add-on) | Sliding window, BillingGuard, cache NBS |
 | Fila de mensagens | **CloudAMQP** (RabbitMQ free) | Webhook engine, 1M msg/mês grátis |
-| Certificados | **AWS KMS + Secrets Manager** | Compliance fiscal, certificados A1 nunca em disco |
+| Certificados | **Postgres `cert_secrets` (AES-256-GCM)** | Chave-mestra `CERT_MASTER_KEY` só no Railway; A1 aberto só em memória. AWS encerrada em 03/11/2026 |
 | Assinatura XML | **xmlsec1** (binding Go) | Padrão ABRASF para NFS-e Nacional |
 | Validação NFS-e | **Receita Federal API** (NFS-e Nacional v1.2) | API oficial, mTLS obrigatório |
 
@@ -53,7 +53,7 @@
 | Redis | **Railway add-on** | ~$3/mês |
 | RabbitMQ | **CloudAMQP free** | $0 |
 | Métricas | **Grafana Cloud free** | $0 |
-| Certificados | **AWS KMS + Secrets Manager** | ~$1-2/mês |
+| Certificados + XML/PDF | **Supabase** (tabela `cert_secrets` + Storage) | $0 |
 | **Total MVP** | | **~$16-50/mês** |
 
 ---
@@ -75,7 +75,7 @@ nota-mei-gateway/
 │   │   │   ├── webhook/            # Publisher + Consumer RabbitMQ
 │   │   │   └── config/             # Carregamento de variáveis de ambiente
 │   │   ├── pkg/
-│   │   │   ├── cert/               # Interface CertProvider (AWS Secrets)
+│   │   │   ├── cert/               # CertProvider: DBProvider (cert_secrets, AES-256-GCM)
 │   │   │   ├── stripe/             # Cliente Stripe wrapper
 │   │   │   └── supabase/           # Cliente Supabase (pgx pool)
 │   │   ├── go.mod                  # módulo: github.com/christopheScantelbury/nota-mei-gateway/api
@@ -136,7 +136,7 @@ CREATE TABLE meis (
   razao_social          VARCHAR(255) NOT NULL,
   email                 VARCHAR(255) UNIQUE NOT NULL,
   municipio_ibge        VARCHAR(7) NOT NULL,
-  cert_secret_arn       TEXT,                          -- AWS Secrets Manager ARN
+  cert_secret_arn       TEXT,                          -- referência "db:<nome>" em cert_secrets
   stripe_customer_id    VARCHAR(255) UNIQUE,
   created_at            TIMESTAMPTZ DEFAULT NOW(),
   updated_at            TIMESTAMPTZ DEFAULT NOW()
@@ -359,11 +359,8 @@ WEBHOOK_HMAC_SECRET=<random-hex-64>   # openssl rand -hex 32
 API_BASE_URL=https://api.emitirnotafacil.com.br          # usado nos links pdf_url/xml_url dos webhooks
 EMAIL_FROM=NotaFácil <noreply@emitirnotafacil.com.br>    # domínio autenticado no Brevo (SPF+DKIM+DMARC)
 
-# AWS (para cert provider — Secrets Manager + KMS)
-AWS_REGION=sa-east-1
-AWS_KMS_KEY_ARN=arn:aws:kms:sa-east-1:...
-AWS_ACCESS_KEY_ID=...
-AWS_SECRET_ACCESS_KEY=...
+# Certificados A1 (tabela cert_secrets) e fila de e-mails cifrada
+CERT_MASTER_KEY=<32 bytes em base64>   # openssl rand -base64 32 — nunca commitar
 
 # Stripe
 STRIPE_SECRET_KEY=sk_live_...
@@ -378,8 +375,8 @@ STRIPE_PRICE_BUSINESS=price_...
 RECEITA_API_URL=https://sefin.nfse.gov.br/SefinNacional
 
 # Armazenamento fiscal (STOR-01)
-S3_BUCKET_NOTAS=nota-mei-gateway-fiscal   # bucket S3 dedicado para XMLs/PDFs (lifecycle 5 anos)
-# AWS_REGION, AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY já definidos acima
+# XMLs/PDFs vão para o Supabase Storage (bucket configurado em internal/config).
+# S3_BUCKET_NOTAS/AWS_* só valem como fallback legado; a conta AWS foi encerrada em 03/11/2026.
 ```
 
 ### Dashboard Next.js (Vercel)
@@ -731,7 +728,7 @@ Se precisar forçar build (ex: env var nova no Vercel + redeploy):
 
 ## 11. SEGURANÇA — REGRAS INEGOCIÁVEIS
 
-1. **Certificado A1 nunca em disco** — sempre em memória, via AWS Secrets Manager
+1. **Certificado A1 nunca em texto puro** — cifrado em `cert_secrets` (AES-256-GCM, chave `CERT_MASTER_KEY` fora do banco); aberto só em memória para assinar
 2. **API Key real nunca no banco** — apenas SHA-256 do hash
 3. **Service Role Key nunca no cliente** — apenas server-side
 4. **Stripe Webhook** — sempre validar assinatura com `stripe.ConstructEvent`
@@ -794,8 +791,7 @@ Se precisar forçar build (ex: env var nova no Vercel + redeploy):
 | **Railway — Redis** | ✅ | `a8d1d6bb` |
 | **Railway — RabbitMQ** | ✅ | `15f5b32f` |
 | **Vercel** | ✅ | `prj_je9YLMwvbwGoZe6a4mbDvfV2f4ts` · `nota-mei-gateway-web.vercel.app` |
-| **AWS KMS** | ✅ | `arn:aws:kms:sa-east-1:[ACCOUNT_ID]:key/[KEY_ID]` |
-| **AWS Secrets Manager** | ✅ | prefix `nota-mei-gateway/*` pronto para certs A1 |
+| **AWS** | ⛔ encerrada 03/11/2026 | certificados migraram para `cert_secrets`; arquivos para o Supabase Storage |
 | **Stripe (test mode)** | ✅ | 4 produtos + webhook `we_1TT2gXHImHeWw3ex19ytZ8gs` |
 | **GitHub Secrets** | ✅ | `RAILWAY_TOKEN`, `VERCEL_TOKEN`, `VERCEL_PROJECT_ID`, `STRIPE_*` (7 secrets) |
 
@@ -831,15 +827,18 @@ Se precisar forçar build (ex: env var nova no Vercel + redeploy):
    (`price_1TT2g*`). Ao criar live prices, atualizar `STRIPE_PRICE_STARTER/BASIC/PRO/BUSINESS` no Railway.
 
 4. **Cert A1** — `pkg/cert/provider.go` usa `NoopSigner` em `development`, `XMLDSigSigner` em
-   `production` (carrega do Secrets Manager). IAM user `nota-mei-gateway-api` já tem permissão.
+   `production` (carrega de `cert_secrets` via `DBProvider`, cifrado com `CERT_MASTER_KEY`).
 
 5. **BillingGuard cache** — Redis TTL 5 min, invalidado pelos webhooks Stripe. O webhook secret
    está configurado no Railway como variável de ambiente `STRIPE_WEBHOOK_SECRET`.
 
-6. **STOR-01 (#126) — ✅ totalmente ativo** — S3 bucket criado, lifecycle 5a aplicado,
-   IAM policy no user `nota-mei-gateway-api`, migration aplicada em prod, Railway redeployado.
-   XMLs/PDFs vão direto para S3; fallback para PostgreSQL ativo se S3 falhar.
+6. **STOR-01 (#126)** — desde 03/11/2026 os XMLs/PDFs vão para o Supabase Storage (o S3 saiu com a
+   conta AWS); fallback para PostgreSQL se o Storage falhar.
 
 7. **SCALE-01 — ✅ implementado** — Aplicação segura para múltiplas instâncias horizontais:
    RPS atômico (`rps_sequences`), per-nota Redis lock no Poller, global lock no Requeuer,
    guards de status no DB. Migration aplicada em prod, deploy via CI/CD (push main).
+
+8. **Região dos servidores** — o banco (Supabase) fica em São Paulo (sa-east-1), mas a API e o
+   worker no Railway rodam em `us-west2` (EUA). Não escrever em texto público que os dados
+   ficam só no Brasil.
