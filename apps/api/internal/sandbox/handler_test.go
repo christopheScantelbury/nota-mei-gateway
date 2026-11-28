@@ -135,8 +135,13 @@ func TestListWebhooks_FiltraPorNotaID(t *testing.T) {
 	for _, id := range []string{"nota-a", "nota-b", "nota-c"} {
 		req := httptest.NewRequest("POST", "/v1/sandbox/webhook", strings.NewReader(`{"event":"nfse.autorizada","nota_id":"`+id+`","tomador_nome":"X"}`))
 		req.Header.Set("Content-Type", "application/json")
-		if resp, err := app.Test(req); err != nil || resp.StatusCode != 200 {
-			t.Fatalf("POST webhook %s: %v %v", id, err, resp)
+		resp, err := app.Test(req)
+		if err != nil {
+			t.Fatalf("POST webhook %s: %v", id, err)
+		}
+		_ = resp.Body.Close()
+		if resp.StatusCode != 200 {
+			t.Fatalf("POST webhook %s: status %d", id, resp.StatusCode)
 		}
 	}
 
@@ -145,6 +150,7 @@ func TestListWebhooks_FiltraPorNotaID(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		defer resp.Body.Close()
 		var out struct {
 			Data []struct {
 				Body map[string]any `json:"body"`
