@@ -17,8 +17,8 @@ const BENEFICIOS = [
     icone: '🔐',
     titulo: 'Certificado A1 protegido',
     descricao:
-      'Seu certificado digital é armazenado com criptografia no AWS Secrets Manager. ' +
-      'Nunca em disco. Nunca exposto.',
+      'Seu certificado digital fica cifrado com AES-256-GCM e só é aberto em memória, ' +
+      'na hora de assinar a nota. Nunca aparece em logs.',
   },
   {
     icone: '🌎',

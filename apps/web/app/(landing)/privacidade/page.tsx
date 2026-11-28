@@ -9,7 +9,7 @@ export const metadata: Metadata = {
   robots: { index: true, follow: true },
 }
 
-const LAST_UPDATE = '03 de maio de 2026'
+const LAST_UPDATE = '28 de novembro de 2026'
 const COMPANY = 'ScantelburyDevs'
 const EMAIL   = 'privacidade@emitirnotafacil.com.br'
 
@@ -67,7 +67,8 @@ export default function PrivacidadePage() {
               <div>
                 <p className="text-text-1 font-medium">Certificado digital A1</p>
                 <p>
-                  Armazenado cifrado no AWS Secrets Manager. Nunca é salvo em disco ou exposto em logs.
+                  Guardado no nosso banco de dados cifrado com AES-256-GCM; a chave de cifragem fica fora do banco.
+                  Só é aberto em memória, na hora de assinar a nota, e nunca aparece em logs.
                   Usado exclusivamente para assinar XMLs de NFS-e.
                 </p>
               </div>
@@ -105,11 +106,17 @@ export default function PrivacidadePage() {
             <h2 className="text-text-1 text-lg font-semibold font-display mb-3">4. Compartilhamento de dados</h2>
             <p>Compartilhamos dados apenas com subprocessadores necessários:</p>
             <ul className="list-disc list-inside mt-2 space-y-1 ml-2">
-              <li><strong className="text-text-1">Supabase</strong> — banco de dados e autenticação (PostgreSQL gerenciado)</li>
-              <li><strong className="text-text-1">AWS</strong> — armazenamento de certificados digitais (Secrets Manager + KMS)</li>
+              <li><strong className="text-text-1">Supabase</strong> — banco de dados, autenticação e arquivos (certificado A1 cifrado, XML e PDF das notas), em São Paulo</li>
+              <li><strong className="text-text-1">Railway</strong> — servidores da API, nos Estados Unidos, onde o certificado é aberto em memória para assinar a nota</li>
+              <li><strong className="text-text-1">Vercel</strong> — hospedagem do site e do painel</li>
+              <li><strong className="text-text-1">Brevo</strong> — envio de e-mails da conta e das notas emitidas</li>
               <li><strong className="text-text-1">Stripe</strong> — processamento de pagamentos</li>
               <li><strong className="text-text-1">Receita Federal</strong> — API NFS-e Nacional (obrigação legal)</li>
             </ul>
+            <p className="mt-3">
+              Parte do processamento acontece fora do Brasil (servidores da API e do site), o que caracteriza
+              transferência internacional de dados nos termos do art. 33 da LGPD.
+            </p>
             <p className="mt-3">Não vendemos, alugamos ou compartilhamos seus dados com terceiros para fins comerciais.</p>
           </section>
 
@@ -126,7 +133,7 @@ export default function PrivacidadePage() {
             <h2 className="text-text-1 text-lg font-semibold font-display mb-3">6. Segurança</h2>
             <p>Adotamos as seguintes medidas de segurança:</p>
             <ul className="list-disc list-inside mt-2 space-y-1 ml-2">
-              <li>Certificados A1 cifrados com AWS KMS (chave gerenciada por cliente)</li>
+              <li>Certificados A1 cifrados com AES-256-GCM, com a chave guardada fora do banco de dados</li>
               <li>API Keys armazenadas apenas como hash SHA-256 irreversível</li>
               <li>Comunicações via HTTPS/TLS 1.3</li>
               <li>Row Level Security habilitado em todas as tabelas</li>

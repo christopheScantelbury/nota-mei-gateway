@@ -49,7 +49,6 @@ const curlSnippet = `curl -X POST https://api.emitirnotafacil.com.br/v1/nfse \\
 const infraStack = [
   { name: 'Supabase',   color: '#3ECF8E' },
   { name: 'Railway',    color: '#7C3AED' },
-  { name: 'AWS KMS',    color: '#FF9900' },
   { name: 'Stripe',     color: '#635BFF' },
   { name: 'RabbitMQ',   color: '#FF6600' },
   { name: 'Vercel',     color: '#FFFFFF' },
@@ -219,9 +218,9 @@ export default function GatewayLandingPage() {
           </p>
           <div className="grid sm:grid-cols-2 gap-5">
             {[
-              { icon: '🔒', label: 'Certificado A1 nunca em disco', desc: 'Armazenado e decriptado em memória via AWS Secrets Manager. Zero exposição em disco ou logs.' },
+              { icon: '🔒', label: 'Certificado A1 cifrado',        desc: 'Guardado com AES-256-GCM e aberto só em memória, na hora de assinar. Nunca aparece em logs.' },
               { icon: '🛡️', label: 'API Keys hasheadas (SHA-256)',  desc: 'A chave real nunca é armazenada no banco. Apenas o hash irreversível.' },
-              { icon: '⚖️', label: 'Conforme LGPD',                desc: 'Dados processados exclusivamente em servidores no Brasil (sa-east-1).' },
+              { icon: '⚖️', label: 'Conforme LGPD',                desc: 'Banco de dados em São Paulo. Operadores e bases legais descritos na política de privacidade.' },
               { icon: '🔐', label: 'mTLS com a Receita Federal',   desc: 'Conexão mutuamente autenticada com o sistema oficial NFS-e Nacional v1.2.' },
             ].map(({ icon, label, desc }) => (
               <div key={label} className="flex gap-4 bg-navy-700 border border-navy-600 rounded-xl p-5">
@@ -299,7 +298,7 @@ export default function GatewayLandingPage() {
                 {[
                   'Integrado em 1 tarde com o SDK',
                   'Atualizações automáticas quando a Receita muda',
-                  'Certificado gerenciado com AWS KMS',
+                  'Certificado A1 cifrado com AES-256-GCM',
                   '5.000+ municípios cobertos',
                   '99,9% uptime SLA monitorado',
                   'Suporte técnico em português',

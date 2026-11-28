@@ -81,8 +81,8 @@ export default function Page() {
         </li>
       </ol>
       <p>
-        O certificado é armazenado <strong>cifrado no AWS Secrets Manager</strong>{' '}
-        — nunca em disco aberto, nunca em texto puro. Só é descriptografado em
+        O certificado é armazenado <strong>cifrado com AES-256-GCM</strong>{' '}
+        — nunca em texto puro, e a chave fica fora do banco de dados. Só é descriptografado em
         memória no momento exato da assinatura.
       </p>
 

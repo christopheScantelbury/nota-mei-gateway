@@ -60,7 +60,7 @@ const FAQ = [
   },
   {
     q: 'Como funciona o certificado digital A1?',
-    a: 'O certificado A1 (.pfx/.p12) é necessário para assinar os XMLs de NFS-e. Você faz o upload uma vez no cadastro. Ele é armazenado cifrado no AWS Secrets Manager e nunca é salvo em disco.',
+    a: 'O certificado A1 (.pfx/.p12) é necessário para assinar os XMLs de NFS-e. Você faz o upload uma vez no cadastro. Ele fica cifrado com AES-256-GCM no nosso banco de dados e só é aberto em memória para assinar as notas.',
   },
   {
     q: 'O serviço cobre todos os municípios?',
