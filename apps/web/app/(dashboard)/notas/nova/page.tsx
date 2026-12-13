@@ -104,6 +104,11 @@ export default function NovaNota() {
   // Último trecho padrão posto na descrição. Se o usuário mexer nele, o
   // próximo cálculo não acrescenta outro: a tela avisa e oferece reaplicar.
   const [ultimoTrecho, setUltimoTrecho] = useState<string | null>(null)
+  // Horas, valor ou competência mudaram depois que o usuário editou o trecho:
+  // a descrição e o valor podem divergir, então a emissão fica bloqueada até
+  // reaplicar o texto padrão ou marcar "Manter minha descrição como está".
+  const [mudouAposEdicao, setMudouAposEdicao] = useState(false)
+  const [manterDescricao, setManterDescricao] = useState(false)
   // Escopo da memória do valor da hora (vem de /api/empresa/me)
   const [empresaId, setEmpresaId] = useState<string | null>(null)
   // Valores atuais para os carregamentos assíncronos (?de=, ?template=,
@@ -302,8 +307,12 @@ export default function NovaNota() {
     if (!res.editado) {
       setDiscriminacao(res.descricao)
       setUltimoTrecho(trecho)
+    } else if (trecho !== ultimo) {
+      // editado e os números mudaram: a descrição fica como está, a tela
+      // avisa e a emissão fica bloqueada; a caixa "manter" volta a desmarcar
+      setMudouAposEdicao(true)
+      setManterDescricao(false)
     }
-    // editado: a descrição fica como está e a tela mostra o aviso
     return true
   }
 
@@ -323,11 +332,15 @@ export default function NovaNota() {
     if (calc) {
       setDiscriminacao(aplicarTrechoHoras(descricaoBase, calc.trecho))
       setUltimoTrecho(calc.trecho)
+      setMudouAposEdicao(false)
+      setManterDescricao(false)
       setValorServico(centavosParaValorUS(calc.totalCentavos))
       return
     }
     setDiscriminacao(descricaoBase)
     setUltimoTrecho(null) // descrição nova: o próximo cálculo aplica o trecho do zero
+    setMudouAposEdicao(false)
+    setManterDescricao(false)
     // No modo horas com cálculo incompleto, esse valor só aparece se o usuário
     // voltar para "Valor fixo" (valorEfetivo usa a multiplicação).
     if (valorBase !== null) setValorServico(valorBase)
@@ -338,6 +351,8 @@ export default function NovaNota() {
     if (!calc) return
     setDiscriminacao(aplicarTrechoHoras(discriminacao, calc.trecho))
     setUltimoTrecho(calc.trecho)
+    setMudouAposEdicao(false)
+    setManterDescricao(false)
   }
 
   function alternarModoHoras(ativo: boolean) {
@@ -347,8 +362,8 @@ export default function NovaNota() {
   }
 
   // #308 — traz o último valor da hora usado pela conta para o tomador
-  // (guardado no navegador com chave SHA-256), sem sobrescrever o que o
-  // usuário digitou.
+  // (guardado no navegador com o documento pseudonimizado por SHA-256), sem
+  // sobrescrever o que o usuário digitou.
   const docDigits = documento.replace(/\D/g, '')
   useEffect(() => {
     if (!modoHoras || !empresaId) return
@@ -375,6 +390,14 @@ export default function NovaNota() {
     ? (calculoHoras?.totalCentavos != null ? centavosParaValorUS(calculoHoras.totalCentavos) : '')
     : valorServico
   const trechoEditado = modoHoras && ultimoTrecho !== null && !discriminacao.includes(ultimoTrecho)
+  const emissaoBloqueadaPorTrecho = trechoEditado && mudouAposEdicao && !manterDescricao
+  // Se o usuário desfaz a edição (o trecho volta ao texto), some o bloqueio
+  useEffect(() => {
+    if (!trechoEditado) {
+      setMudouAposEdicao(false)
+      setManterDescricao(false)
+    }
+  }, [trechoEditado])
   const descricaoPassouLimite = discriminacao.length > LIMITE_DESCRICAO_DPS
 
   // ISS preview
@@ -396,6 +419,8 @@ export default function NovaNota() {
     if (!discriminacao.trim()) errs.discriminacao = 'Discriminação obrigatória'
     else if (discriminacao.trim().length > LIMITE_DESCRICAO_DPS) {
       errs.discriminacao = `A descrição passou do limite de ${LIMITE_DESCRICAO_DPS} caracteres da nota — encurte o texto`
+    } else if (modoHoras && emissaoBloqueadaPorTrecho) {
+      errs.discriminacao = 'As horas ou o valor mudaram depois que você editou o texto das horas: reaplique o texto padrão ou marque "Manter minha descrição como está".'
     }
     if (modoHoras) {
       const r = validarHoras(horasTexto, valorHora)
@@ -764,9 +789,27 @@ export default function NovaNota() {
             )}
             {trechoEditado && (
               <div className="flex flex-col sm:flex-row sm:items-center gap-2 rounded-lg border border-nota-processando/40 bg-nota-processando/10 px-3 py-2">
-                <p className="text-xs text-text-1 flex-1" role="status">
-                  O texto das horas foi editado; atualize a descrição.
-                </p>
+                <div className="flex-1 flex flex-col gap-1.5">
+                  <p className="text-xs text-text-1" role="status">
+                    O texto das horas foi editado; atualize a descrição.
+                  </p>
+                  {mudouAposEdicao && (
+                    <label className="flex items-start gap-2 text-xs text-text-1 cursor-pointer select-none">
+                      <input
+                        type="checkbox"
+                        className="mt-0.5 h-4 w-4 accent-brand-cyan"
+                        checked={manterDescricao}
+                        onChange={e => setManterDescricao(e.target.checked)}
+                      />
+                      <span>
+                        Manter minha descrição como está
+                        <span className="block text-text-2">
+                          As horas ou o valor mudaram depois da edição. Sem reaplicar o texto padrão ou marcar esta caixa, a nota não é emitida.
+                        </span>
+                      </span>
+                    </label>
+                  )}
+                </div>
                 <Button
                   type="button"
                   variant="secondary"

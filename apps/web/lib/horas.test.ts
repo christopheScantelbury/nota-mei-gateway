@@ -186,7 +186,7 @@ describe('último valor da hora por tomador', () => {
     expect(await chaveTomador(EMP, '')).toBeNull()
   })
 
-  it('não grava o documento em claro e separa por conta', async () => {
+  it('pseudonimiza o documento (não aparece no storage) e separa por conta', async () => {
     await salvarValorHoraTomador(EMP, DOC, '120.00', window.localStorage, AGORA)
     const raw = window.localStorage.getItem(CHAVE_STORAGE_VALOR_HORA) ?? ''
     expect(raw).not.toContain('11222333000181')

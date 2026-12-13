@@ -11,7 +11,7 @@ vi.mock('next/navigation', () => ({
 }))
 
 import NovaNota from './page'
-import { salvarValorHoraTomador } from '@/lib/horas'
+import { salvarValorHoraTomador, CHAVE_STORAGE_VALOR_HORA } from '@/lib/horas'
 
 const TRECHO = 'QUANTIDADE DE HORAS TRABALHADAS: 37,5 HORAS. VALOR DA HORA: R$ 120,00. COMPETÊNCIA: 12/2026.'
 const EMPRESA_ID = '00000000-0000-4000-8000-000000000001'
@@ -189,5 +189,90 @@ describe('#308 — nova nota calculada por horas', () => {
     await user.type(screen.getByPlaceholderText('00.000.000/0000-00'), TOMADOR.documento)
     await waitFor(() => expect(screen.getByText('Último valor usado para este tomador.')).toBeTruthy())
     expect((screen.getByLabelText('Valor da hora') as HTMLInputElement).value).toBe('150,00')
+  })
+
+  // Formulário completo via nota copiada (?de=), já com o modo horas ligado
+  async function formularioCompletoComHoras(user: ReturnType<typeof userEvent.setup>) {
+    params = new URLSearchParams('de=nota-anterior')
+    rotas['/api/nfse/nota-anterior/rascunho'] = () => json({
+      servico: { codigo_nbs: '01.01.01.10', discriminacao: 'Suporte mensal', valor: 999, aliquota_iss: null },
+      tomador: TOMADOR, competencia: '2026-12', iss_retido: null, completo: true,
+    })
+    render(<NovaNota />)
+    await waitFor(() => expect(descricao().value).toBe('Suporte mensal'))
+    await ligarHoras(user)
+    expect(descricao().value).toBe(`${TRECHO}\nSuporte mensal`)
+  }
+
+  const EDITADA = `${TRECHO.replace('37,5 HORAS', '37,5 HORAS (ajuste)')}\nSuporte mensal`
+  const BLOQUEIO = /reaplique o texto padrão ou marque "Manter minha descrição como está"/
+
+  async function editarTrechoEMudarHoras(user: ReturnType<typeof userEvent.setup>, horasNovas: string) {
+    await user.clear(descricao())
+    await user.click(descricao())
+    await user.paste(EDITADA)
+    const horas = screen.getByPlaceholderText('37,5')
+    await user.clear(horas)
+    await user.type(horas, horasNovas)
+  }
+
+  it('bloqueia a emissão com a descrição em 37,5 h e as horas em 40; a caixa "manter" libera e desmarca se as horas mudarem', async () => {
+    const user = userEvent.setup()
+    await formularioCompletoComHoras(user)
+    await editarTrechoEMudarHoras(user, '40')
+
+    await user.click(screen.getByRole('button', { name: 'Emitir nota' }))
+    expect(screen.getByText(BLOQUEIO)).toBeTruthy()
+    expect(enviados).toHaveLength(0)
+
+    const manter = screen.getByRole('checkbox', { name: /Manter minha descrição como está/ }) as HTMLInputElement
+    await user.click(manter)
+    expect(manter.checked).toBe(true)
+
+    // horas mudam de novo: a caixa volta a desmarcar e o envio volta a bloquear
+    const horas = screen.getByPlaceholderText('37,5')
+    await user.type(horas, '1') // 401
+    expect((screen.getByRole('checkbox', { name: /Manter minha descrição/ }) as HTMLInputElement).checked).toBe(false)
+    await user.click(screen.getByRole('button', { name: 'Emitir nota' }))
+    expect(enviados).toHaveLength(0)
+
+    await user.clear(horas)
+    await user.type(horas, '40')
+    await user.click(screen.getByRole('checkbox', { name: /Manter minha descrição/ }))
+    await user.click(screen.getByRole('button', { name: 'Emitir nota' }))
+    await waitFor(() => expect(enviados).toHaveLength(1))
+    const servico = enviados[0].body.servico as { valor: number; discriminacao: string }
+    expect(servico.valor).toBe(4800)
+    expect(servico.discriminacao).toBe(EDITADA)
+  })
+
+  it('"Reaplicar texto padrão" libera a emissão com o trecho atualizado', async () => {
+    const user = userEvent.setup()
+    await formularioCompletoComHoras(user)
+    await editarTrechoEMudarHoras(user, '40')
+
+    await user.click(screen.getByRole('button', { name: 'Emitir nota' }))
+    expect(enviados).toHaveLength(0)
+
+    await user.click(screen.getByRole('button', { name: 'Reaplicar texto padrão' }))
+    await user.click(screen.getByRole('button', { name: 'Emitir nota' }))
+    await waitFor(() => expect(enviados).toHaveLength(1))
+    const servico = enviados[0].body.servico as { valor: number; discriminacao: string }
+    expect(servico.valor).toBe(4800)
+    expect(servico.discriminacao).toBe(
+      'QUANTIDADE DE HORAS TRABALHADAS: 40 HORAS. VALOR DA HORA: R$ 120,00. COMPETÊNCIA: 12/2026.\nSuporte mensal',
+    )
+  })
+
+  it('várias empresas sem preferência (409): calcula e emite sem lembrar o valor da hora', async () => {
+    rotas['/api/empresa/me'] = () => json({ error: 'EMPRESA_NAO_SELECIONADA' }, 409)
+    const user = userEvent.setup()
+    await formularioCompletoComHoras(user)
+    expect(screen.queryByText('Último valor usado para este tomador.')).toBeNull()
+
+    await user.click(screen.getByRole('button', { name: 'Emitir nota' }))
+    await waitFor(() => expect(enviados).toHaveLength(1))
+    expect((enviados[0].body.servico as { valor: number }).valor).toBe(4500)
+    expect(window.localStorage.getItem(CHAVE_STORAGE_VALOR_HORA)).toBeNull()
   })
 })

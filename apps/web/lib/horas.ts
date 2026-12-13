@@ -165,10 +165,13 @@ export function atualizarDescricaoHoras(
 
 // ── Último valor da hora por tomador (localStorage) ──────────────────────────
 //
-// A chave de cada tomador é o SHA-256 de `empresaId:documento`: o CPF/CNPJ
-// não fica em claro no navegador e uma conta não enxerga a outra. No máximo
-// 50 tomadores; entradas com mais de 180 dias são descartadas. A chave toda
-// é apagada no logout (limparValoresHora).
+// Pseudonimização, não proteção criptográfica: a chave de cada tomador é o
+// SHA-256 de `empresaId:documento`. O CPF/CNPJ não aparece digitado no
+// storage e as entradas ficam separadas por conta, mas o hash é
+// determinístico (quem tem o empresaId e um CPF/CNPJ candidato consegue
+// conferir) e o valor da hora fica em claro. Por isso: no máximo 50
+// tomadores, entradas com mais de 180 dias descartadas e a chave toda
+// apagada no logout (limparValoresHora).
 
 export const CHAVE_STORAGE_VALOR_HORA = 'notafacil:valor-hora'
 export const MAX_TOMADORES_VALOR_HORA = 50

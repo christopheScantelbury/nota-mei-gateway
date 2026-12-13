@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server'
 import { createClient } from '@/lib/supabase/server'
+import { getActiveEmpresaId } from '@/lib/empresa'
 
 // GET /api/empresa/me
 //
@@ -8,6 +9,10 @@ import { createClient } from '@/lib/supabase/server'
 //   · regime_tributario: "SIMPLES_MEI" | "SIMPLES_NACIONAL" | "LUCRO_PRESUMIDO" | "LUCRO_REAL"
 //   · isMei: shortcut booleano
 //   · isSimplesNacional: shortcut (MEI ou SN)
+//
+// Com várias empresas, responde pela empresa ativa (getActiveEmpresaId); sem
+// empresa escolhida, 409 EMPRESA_NAO_SELECIONADA. Quem chama (Nova nota e
+// TemplateModal) trata resposta não-ok como "sem dados" e segue o padrão.
 //
 // Usado pela tela "Nova nota" para esconder/mostrar campos de imposto:
 //   · MEI/SN → não mostra alíquota ISS, retenção (recolhe ISS via DAS)
@@ -42,10 +47,25 @@ export async function GET(): Promise<NextResponse> {
   const { data: { user } } = await supabase.auth.getUser()
   if (!user) return NextResponse.json({ error: 'UNAUTHORIZED' }, { status: 401 })
 
-  // empresas primeiro (modelo unificado)
-  const { data: emp } = await supabase
+  // empresas primeiro (modelo unificado). Com várias empresas, vale a ativa
+  // (preferência do EmpresaSwitcher), como nas demais rotas do painel.
+  const empresaId = await getActiveEmpresaId(supabase, user.id)
+  if (!empresaId) {
+    // Tem empresas, mas nenhuma escolhida: não cai no legado meis, que
+    // devolveria a persona e o escopo de outra empresa.
+    const { count } = await supabase
+      .from('empresas')
+      .select('id', { count: 'exact', head: true })
+      .eq('user_id', user.id)
+    if (count && count > 0) {
+      return NextResponse.json({ error: 'EMPRESA_NAO_SELECIONADA' }, { status: 409 })
+    }
+  }
+
+  const { data: emp } = !empresaId ? { data: null } : await supabase
     .from('empresas')
     .select('id, cnpj, razao_social, tipo, regime_tributario, regime_apuracao_sn')
+    .eq('id', empresaId)
     .eq('user_id', user.id)
     .maybeSingle<{
       id: string
