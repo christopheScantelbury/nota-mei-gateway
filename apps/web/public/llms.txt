@@ -1,0 +1,31 @@
+# NotaFácil
+
+> NotaFácil emite NFS-e (nota fiscal de serviço) no padrão nacional, com conexão direta ao ambiente nacional da Receita Federal (SEFIN Nacional). Atende quem emite (MEI, ME e EPP prestadores de serviço) por um painel web, e quem integra (desenvolvedores e empresas de software) por uma API REST. Feito pela ScantelburyDevs, de Blumenau/SC.
+
+Desde 1º de novembro de 2026, ME e EPP optantes do Simples Nacional que prestam serviço emitem NFS-e no padrão nacional (Resolução CGSN 191/2026). O MEI que presta serviço a pessoa jurídica emite nesse padrão desde setembro de 2023.
+
+## Para quem emite nota (MEI, ME, EPP)
+
+- [NotaFácil para ME e EPP](https://www.emitirnotafacil.com.br/me): emissão pelo painel, clientes salvos, "emitir outra igual", envio do PDF e do XML oficial ao tomador por e-mail, notas recorrentes nos planos acima do Start.
+- [NotaFácil para MEI](https://www.emitirnotafacil.com.br/mei): emissão de NFS-e para microempreendedor individual.
+- [Preços](https://www.emitirnotafacil.com.br/precos): planos mensais com cota de notas e teste grátis de 5 notas. Valores atualizados nesta página.
+- [Certificado A1](https://www.emitirnotafacil.com.br/certificado-a1): a emissão exige certificado digital A1 (.pfx) da empresa.
+- [Obrigatoriedade da NFS-e Nacional](https://www.emitirnotafacil.com.br/obrigatoriedade-nfse-mei)
+
+## Para quem integra (API)
+
+- [API de NFS-e Nacional](https://www.emitirnotafacil.com.br/gateway): emitir, consultar, cancelar e substituir NFS-e por REST, com webhooks e chave de API. Pague por nota emitida, sem mensalidade.
+- [Sandbox](https://www.emitirnotafacil.com.br/sandbox): teste a emissão simulada no navegador.
+- [Chave de teste](https://www.emitirnotafacil.com.br/cadastro/dev): cria uma chave sk_test_ para o sandbox.
+- [Documentação](https://www.emitirnotafacil.com.br/docs) e [primeiros passos](https://www.emitirnotafacil.com.br/docs/quickstart)
+- [Erros da API e rejeições reais da Receita](https://www.emitirnotafacil.com.br/docs/erros): E0014, E0121, E0166, E0600, E0625, E0710, E0714.
+- [Webhooks](https://www.emitirnotafacil.com.br/docs/webhooks)
+- [Ambientes](https://www.emitirnotafacil.com.br/docs/ambientes)
+- [SDKs (beta)](https://www.emitirnotafacil.com.br/docs/sdks)
+- [Especificação OpenAPI](https://www.emitirnotafacil.com.br/openapi.yaml)
+
+## Optional
+
+- [Blog](https://www.emitirnotafacil.com.br/blog)
+- [Status da API](https://www.emitirnotafacil.com.br/status)
+- [Termos de uso](https://www.emitirnotafacil.com.br/termos)
