@@ -1,0 +1,189 @@
+/**
+ * #308 — Emissão por horas trabalhadas: cálculo do valor (horas × valor da
+ * hora), trecho padrão da descrição e memória do último valor da hora por
+ * tomador (só no navegador, sem migration).
+ *
+ * O cálculo usa inteiros (centésimos de hora × centavos) para não sofrer com
+ * ponto flutuante: 0,1 h × R$ 0,30 dá R$ 0,03, e não 0,030000000000000002.
+ */
+
+/** Limite do xDescServ (TSDesc2000) no leiaute da DPS da NFS-e Nacional. */
+export const LIMITE_DESCRICAO_DPS = 2000
+
+/** Deixa só dígitos e uma vírgula com até 2 casas. Ponto vira vírgula
+ *  (teclado numérico do celular). */
+export function sanitizarHoras(raw: string): string {
+  const soValidos = raw.replace(/\./g, ',').replace(/[^\d,]/g, '')
+  const partes = soValidos.split(',')
+  if (partes.length === 1) return partes[0]
+  return `${partes[0]},${partes.slice(1).join('').slice(0, 2)}`
+}
+
+/**
+ * Converte o texto das horas ("37,5", "40", "7.25") em centésimos de hora
+ * (3750, 4000, 725). Devolve null para vazio, formato inválido ou mais de
+ * 2 casas decimais.
+ */
+export function parseHorasCentesimos(texto: string): number | null {
+  const t = (texto ?? '').trim().replace('.', ',')
+  const m = /^(\d+)(?:,(\d{0,2}))?$/.exec(t)
+  if (!m) return null
+  const inteiro = parseInt(m[1], 10)
+  const dec = (m[2] ?? '').padEnd(2, '0')
+  return inteiro * 100 + parseInt(dec, 10)
+}
+
+/**
+ * Converte um valor em reais ("120.00" do MoneyInput, "120,5" ou "1.234,56")
+ * em centavos. Devolve null para vazio ou formato inválido.
+ */
+export function parseValorCentavos(texto: string): number | null {
+  let t = (texto ?? '').trim()
+  if (!t) return null
+  if (t.includes(',')) t = t.replace(/\./g, '').replace(',', '.')
+  const m = /^(\d+)(?:\.(\d{0,2}))?$/.exec(t)
+  if (!m) return null
+  return parseInt(m[1], 10) * 100 + parseInt((m[2] ?? '').padEnd(2, '0'), 10)
+}
+
+/** horas × valor da hora, em centavos, arredondado a 2 casas (meio para cima). */
+export function calcularCentavos(horasCentesimos: number, valorHoraCentavos: number): number {
+  const produto = horasCentesimos * valorHoraCentavos // em 1/10.000 de real
+  return Math.floor((produto + 50) / 100)
+}
+
+export interface ErrosHoras {
+  horas?: string
+  valorHora?: string
+}
+
+/** Valida as entradas; sem erro, devolve também o valor calculado em centavos. */
+export function validarHoras(horasTexto: string, valorHoraTexto: string): {
+  erros: ErrosHoras
+  horasCentesimos: number | null
+  valorHoraCentavos: number | null
+  totalCentavos: number | null
+} {
+  const erros: ErrosHoras = {}
+  const h = parseHorasCentesimos(horasTexto)
+  const v = parseValorCentavos(valorHoraTexto)
+  if (!horasTexto.trim()) erros.horas = 'Informe as horas trabalhadas'
+  else if (h === null) erros.horas = 'Use até 2 casas decimais (ex.: 37,5)'
+  else if (h <= 0) erros.horas = 'As horas devem ser maiores que zero'
+  if (!valorHoraTexto.trim()) erros.valorHora = 'Informe o valor da hora'
+  else if (v === null) erros.valorHora = 'Valor da hora inválido'
+  else if (v <= 0) erros.valorHora = 'O valor da hora deve ser maior que zero'
+  const ok = !erros.horas && !erros.valorHora && h !== null && v !== null
+  return {
+    erros,
+    horasCentesimos: h,
+    valorHoraCentavos: v,
+    totalCentavos: ok ? calcularCentavos(h, v) : null,
+  }
+}
+
+/** Centavos → "1.234,56" (sem "R$" e sem espaço especial do Intl). */
+export function formatarCentavos(centavos: number): string {
+  const inteiro = Math.floor(centavos / 100)
+  const dec = String(centavos % 100).padStart(2, '0')
+  return `${String(inteiro).replace(/\B(?=(\d{3})+(?!\d))/g, '.')},${dec}`
+}
+
+/** Centésimos de hora → "37,5", "40", "7,25". */
+export function formatarHoras(centesimos: number): string {
+  const inteiro = Math.floor(centesimos / 100)
+  const dec = String(centesimos % 100).padStart(2, '0').replace(/0+$/, '')
+  return dec ? `${inteiro},${dec}` : String(inteiro)
+}
+
+/** Centavos → "1234.56", o formato que o MoneyInput e o payload usam. */
+export function centavosParaValorUS(centavos: number): string {
+  return `${Math.floor(centavos / 100)}.${String(centavos % 100).padStart(2, '0')}`
+}
+
+/** "2026-12" → "12/2026". */
+export function formatarCompetencia(competencia: string): string {
+  const m = /^(\d{4})-(\d{2})$/.exec(competencia ?? '')
+  return m ? `${m[2]}/${m[1]}` : ''
+}
+
+/** Texto padrão da descrição, ex.:
+ *  "QUANTIDADE DE HORAS TRABALHADAS: 37,5 HORAS. VALOR DA HORA: R$ 120,00. COMPETÊNCIA: 12/2026." */
+export function montarTrechoHoras(horasCentesimos: number, valorHoraCentavos: number, competencia: string): string {
+  const comp = formatarCompetencia(competencia)
+  return (
+    `QUANTIDADE DE HORAS TRABALHADAS: ${formatarHoras(horasCentesimos)} HORAS. ` +
+    `VALOR DA HORA: R$ ${formatarCentavos(valorHoraCentavos)}.` +
+    (comp ? ` COMPETÊNCIA: ${comp}.` : '')
+  )
+}
+
+// Trecho padrão já presente no início da descrição (gerado antes, talvez com
+// outros números), no formato exato que montarTrechoHoras gera.
+const TRECHO_NO_INICIO =
+  /^QUANTIDADE DE HORAS TRABALHADAS: \d+(?:,\d{1,2})? HORAS\. VALOR DA HORA: R\$ \d{1,3}(?:\.\d{3})*,\d{2}\.(?: COMPETÊNCIA: \d{2}\/\d{4}\.)?/
+
+/**
+ * Coloca o trecho padrão no início da descrição sem apagar o texto do
+ * usuário. Se a descrição já começa com um trecho padrão, ele é trocado
+ * pelo novo (horas, valor ou competência mudaram).
+ */
+export function aplicarTrechoHoras(descricao: string, trecho: string): string {
+  const atual = descricao ?? ''
+  if (TRECHO_NO_INICIO.test(atual)) return atual.replace(TRECHO_NO_INICIO, trecho)
+  if (!atual.trim()) return trecho
+  return `${trecho}\n${atual}`
+}
+
+// ── Último valor da hora por tomador (localStorage) ──────────────────────────
+
+const CHAVE_STORAGE = 'notafacil:valor-hora-por-tomador'
+const MAX_TOMADORES = 200
+
+type Mapa = Record<string, { v: string; t: number }>
+
+function lerMapa(storage: Storage | undefined): Mapa {
+  if (!storage) return {}
+  try {
+    const raw = storage.getItem(CHAVE_STORAGE)
+    const obj = raw ? JSON.parse(raw) : {}
+    return obj && typeof obj === 'object' ? (obj as Mapa) : {}
+  } catch {
+    return {}
+  }
+}
+
+function storagePadrao(): Storage | undefined {
+  try {
+    return typeof window !== 'undefined' ? window.localStorage : undefined
+  } catch {
+    return undefined
+  }
+}
+
+/** Último valor da hora ("120.00") usado para o tomador (CPF/CNPJ), ou null. */
+export function lerValorHoraTomador(documento: string, storage = storagePadrao()): string | null {
+  const doc = (documento ?? '').replace(/\D/g, '')
+  if (!doc) return null
+  return lerMapa(storage)[doc]?.v ?? null
+}
+
+/** Guarda o valor da hora usado para o tomador. Falha em silêncio (modo privado, cota). */
+export function salvarValorHoraTomador(documento: string, valorHoraUS: string, storage = storagePadrao()): void {
+  const doc = (documento ?? '').replace(/\D/g, '')
+  if (!doc || !storage) return
+  try {
+    const mapa = lerMapa(storage)
+    mapa[doc] = { v: valorHoraUS, t: Date.now() }
+    const docs = Object.keys(mapa)
+    if (docs.length > MAX_TOMADORES) {
+      docs
+        .sort((a, b) => mapa[a].t - mapa[b].t)
+        .slice(0, docs.length - MAX_TOMADORES)
+        .forEach(d => delete mapa[d])
+    }
+    storage.setItem(CHAVE_STORAGE, JSON.stringify(mapa))
+  } catch {
+    /* silencioso */
+  }
+}

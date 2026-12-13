@@ -14,6 +14,20 @@ import { Button } from '@/components/ui/Button'
 import MoneyInput from '@/components/ui/MoneyInput'
 import { Select } from '@/components/ui/Select'
 import { hasFeature } from '@/lib/plans'
+import {
+  LIMITE_DESCRICAO_DPS,
+  aplicarTrechoHoras,
+  centavosParaValorUS,
+  formatarCentavos,
+  formatarHoras,
+  lerValorHoraTomador,
+  montarTrechoHoras,
+  parseValorCentavos,
+  salvarValorHoraTomador,
+  sanitizarHoras,
+  validarHoras,
+  type ErrosHoras,
+} from '@/lib/horas'
 import type { NotaTemplate } from '@/app/api/templates/route'
 import type { Cliente, ClienteAutocomplete } from '@/lib/types-cliente'
 import type { RegimeTributario } from '@/lib/types'
@@ -63,6 +77,8 @@ interface FormErrors {
   municipioIbge?: string
   competencia?: string
   aliquotaIss?: string
+  horas?: string
+  valorHora?: string
 }
 
 export default function NovaNota() {
@@ -75,6 +91,15 @@ export default function NovaNota() {
   const [valorServico, setValorServico] = useState('')
   const [aliquotaIss, setAliquotaIss] = useState('2.0')
   const [competencia, setCompetencia] = useState(currentMonth())
+
+  // #308 — Calcular por horas: horas × valor da hora → valor do serviço,
+  // com o trecho padrão no início da descrição.
+  const [modoHoras, setModoHoras] = useState(false)
+  const [horasTexto, setHorasTexto] = useState('')
+  const [valorHora, setValorHora] = useState('') // formato US ("120.00"), como o MoneyInput devolve
+  const [errosHoras, setErrosHoras] = useState<ErrosHoras>({})
+  // Documento do tomador de onde veio o valor da hora lembrado (null = digitado)
+  const [valorHoraLembradoDe, setValorHoraLembradoDe] = useState<string | null>(null)
 
   // Tomador
   const [tipoPessoa, setTipoPessoa] = useState<TipoDoc>('PJ')
@@ -243,6 +268,48 @@ export default function NovaNota() {
     if (tpl) applyTemplate(tpl)
   }
 
+  // #308 — recalcula valor e trecho padrão da descrição. Com horas ou valor
+  // inválidos não mexe em nada e mostra o erro no campo (campo vazio só
+  // acusa erro no envio, com `forcar`).
+  function recalcularHoras(h: string, v: string, comp: string, forcar = false): boolean {
+    const r = validarHoras(h, v)
+    setErrosHoras({
+      horas: h.trim() || forcar ? r.erros.horas : undefined,
+      valorHora: v.trim() || forcar ? r.erros.valorHora : undefined,
+    })
+    const { totalCentavos, horasCentesimos, valorHoraCentavos } = r
+    if (totalCentavos === null || horasCentesimos === null || valorHoraCentavos === null) return false
+    setValorServico(centavosParaValorUS(totalCentavos))
+    const trecho = montarTrechoHoras(horasCentesimos, valorHoraCentavos, comp)
+    setDiscriminacao(d => aplicarTrechoHoras(d, trecho))
+    return true
+  }
+
+  function alternarModoHoras(ativo: boolean) {
+    setModoHoras(ativo)
+    setErrosHoras({})
+    if (ativo && (horasTexto || valorHora)) recalcularHoras(horasTexto, valorHora, competencia)
+  }
+
+  // #308 — traz o último valor da hora usado para o tomador (guardado no
+  // navegador), sem sobrescrever o que o usuário digitou.
+  const docDigits = documento.replace(/\D/g, '')
+  useEffect(() => {
+    if (!modoHoras) return
+    if (docDigits.length !== 11 && docDigits.length !== 14) return
+    if (valorHora && valorHoraLembradoDe === null) return
+    if (valorHoraLembradoDe === docDigits) return
+    const lembrado = lerValorHoraTomador(docDigits)
+    if (!lembrado) return
+    setValorHoraLembradoDe(docDigits)
+    setValorHora(lembrado)
+    recalcularHoras(horasTexto, lembrado, competencia)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [modoHoras, docDigits])
+
+  const calculoHoras = modoHoras ? validarHoras(horasTexto, valorHora) : null
+  const descricaoPassouLimite = discriminacao.length > LIMITE_DESCRICAO_DPS
+
   // ISS preview
   const issEstimado = (() => {
     const v = parseFloat(valorServico.replace(',', '.'))
@@ -260,6 +327,15 @@ export default function NovaNota() {
     const errs: FormErrors = {}
     if (!codigoNbs.trim()) errs.codigoNbs = 'Selecione o serviço prestado'
     if (!discriminacao.trim()) errs.discriminacao = 'Discriminação obrigatória'
+    else if (discriminacao.trim().length > LIMITE_DESCRICAO_DPS) {
+      errs.discriminacao = `A descrição passou do limite de ${LIMITE_DESCRICAO_DPS} caracteres da nota — encurte o texto`
+    }
+    if (modoHoras) {
+      const r = validarHoras(horasTexto, valorHora)
+      if (r.erros.horas) errs.horas = r.erros.horas
+      if (r.erros.valorHora) errs.valorHora = r.erros.valorHora
+      setErrosHoras(r.erros)
+    }
     const v = parseFloat(valorServico.replace(',', '.'))
     if (isNaN(v) || v <= 0) errs.valorServico = 'Valor deve ser maior que zero'
     if (!competencia) errs.competencia = 'Competência obrigatória'
@@ -325,6 +401,9 @@ export default function NovaNota() {
       // (antes vinha 202 e caía no toast verde de "enviada").
       if (res.ok && data.status !== 'REJEITADA') {
         setNotaId(data.nota_id ?? '')
+        // #308 — lembra o valor da hora para a próxima nota deste tomador
+        const vh = modoHoras ? parseValorCentavos(valorHora) : null
+        if (vh !== null && vh > 0) salvarValorHoraTomador(documento, centavosParaValorUS(vh))
         if (data.regime_tributario) {
           setUserRegime(data.regime_tributario as RegimeTributario)
         }
@@ -527,28 +606,107 @@ export default function NovaNota() {
             </p>
           </Field>
 
+          {/* #308 — Como cobrar: valor fixo ou calculado por horas */}
+          <div>
+            <p className="text-sm font-medium text-text-1 mb-2">Como calcular o valor</p>
+            <div className="flex gap-2" role="radiogroup" aria-label="Como calcular o valor">
+              {([
+                { label: 'Valor fixo', ativo: false },
+                { label: 'Calcular por horas', ativo: true },
+              ] as const).map(({ label, ativo }) => (
+                <button
+                  key={label}
+                  type="button"
+                  role="radio"
+                  aria-checked={modoHoras === ativo}
+                  onClick={() => alternarModoHoras(ativo)}
+                  className={`flex-1 sm:flex-none px-4 py-2 rounded-lg text-sm font-semibold transition ${
+                    modoHoras === ativo
+                      ? 'bg-brand-cyan text-navy-900'
+                      : 'border border-navy-600 text-text-2 hover:border-brand-cyan'
+                  }`}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          {modoHoras && (
+            <div className="rounded-lg border border-brand-cyan/30 bg-brand-cyan/5 p-4 flex flex-col gap-3">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <Field label="Horas trabalhadas" error={errosHoras.horas ?? errors.horas}>
+                  <input
+                    type="text"
+                    inputMode="decimal"
+                    autoComplete="off"
+                    className={inputCls}
+                    placeholder="37,5"
+                    value={horasTexto}
+                    onChange={e => {
+                      const h = sanitizarHoras(e.target.value)
+                      setHorasTexto(h)
+                      recalcularHoras(h, valorHora, competencia)
+                    }}
+                  />
+                </Field>
+                <Field label="Valor da hora (R$)" error={errosHoras.valorHora ?? errors.valorHora}>
+                  <MoneyInput
+                    className={inputCls}
+                    value={valorHora}
+                    onChange={v => {
+                      setValorHora(v)
+                      setValorHoraLembradoDe(null)
+                      recalcularHoras(horasTexto, v, competencia)
+                    }}
+                    aria-label="Valor da hora"
+                  />
+                  {valorHoraLembradoDe && valorHoraLembradoDe === docDigits && (
+                    <p className="text-xs text-text-2">Último valor usado para este tomador.</p>
+                  )}
+                </Field>
+              </div>
+              <p className="text-xs text-text-2">
+                {calculoHoras?.totalCentavos != null && calculoHoras.horasCentesimos != null && calculoHoras.valorHoraCentavos != null
+                  ? <>{formatarHoras(calculoHoras.horasCentesimos)} h × R$ {formatarCentavos(calculoHoras.valorHoraCentavos)} = <strong className="text-text-1">R$ {formatarCentavos(calculoHoras.totalCentavos)}</strong>. O valor e o início da descrição são preenchidos automaticamente; você pode editar a descrição antes de emitir.</>
+                  : 'Informe as horas (até 2 casas, ex.: 37,5) e o valor da hora para calcular o valor do serviço.'}
+              </p>
+            </div>
+          )}
+
           <Field label="Discriminação do serviço" error={errors.discriminacao}>
             <div className="relative">
               <textarea
-                className={`${inputCls} w-full resize-none h-24`}
+                className={`${inputCls} w-full resize-y min-h-24 pb-6 ${descricaoPassouLimite ? 'border-nota-rejeitada' : ''}`}
                 placeholder="Descreva o serviço prestado conforme o contrato..."
-                maxLength={500}
                 value={discriminacao}
                 onChange={e => setDiscriminacao(e.target.value)}
+                aria-invalid={descricaoPassouLimite || undefined}
               />
-              <span className="absolute bottom-2 right-3 text-xs text-text-2">
-                {discriminacao.length}/500
+              <span className={`absolute bottom-2 right-3 text-xs ${descricaoPassouLimite ? 'text-nota-rejeitada font-semibold' : 'text-text-2'}`}>
+                {discriminacao.length}/{LIMITE_DESCRICAO_DPS}
               </span>
             </div>
+            {descricaoPassouLimite && !errors.discriminacao && (
+              <p className="text-xs text-nota-rejeitada" role="alert">
+                A descrição passou do limite de {LIMITE_DESCRICAO_DPS} caracteres da nota (DPS) em{' '}
+                {discriminacao.length - LIMITE_DESCRICAO_DPS}. Encurte o texto antes de emitir.
+              </p>
+            )}
           </Field>
 
           <div className={`grid grid-cols-1 ${pedeAliquota ? 'sm:grid-cols-2' : ''} gap-4`}>
             <Field label="Valor do serviço (R$)" error={errors.valorServico}>
               <MoneyInput
-                className={inputCls}
+                className={`${inputCls} ${modoHoras ? 'opacity-70 cursor-not-allowed' : ''}`}
                 value={valorServico}
                 onChange={setValorServico}
+                disabled={modoHoras}
+                aria-label="Valor do serviço"
               />
+              {modoHoras && (
+                <p className="text-xs text-text-2">Calculado pelas horas. Para digitar o valor, escolha &quot;Valor fixo&quot;.</p>
+              )}
             </Field>
             {/* Alíquota ISS — só pra LP/LR. MEI e SN recolhem ISS via DAS, alíquota não se aplica.
                 Espera empresaResolved pra evitar flash do campo. */}
@@ -595,7 +753,10 @@ export default function NovaNota() {
               type="month"
               className={inputCls}
               value={competencia}
-              onChange={e => setCompetencia(e.target.value)}
+              onChange={e => {
+                setCompetencia(e.target.value)
+                if (modoHoras) recalcularHoras(horasTexto, valorHora, e.target.value)
+              }}
             />
           </Field>
         </section>

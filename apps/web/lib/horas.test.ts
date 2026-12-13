@@ -1,0 +1,156 @@
+import { describe, it, expect, beforeEach } from 'vitest'
+import {
+  LIMITE_DESCRICAO_DPS,
+  sanitizarHoras,
+  parseHorasCentesimos,
+  parseValorCentavos,
+  calcularCentavos,
+  validarHoras,
+  formatarCentavos,
+  formatarHoras,
+  centavosParaValorUS,
+  montarTrechoHoras,
+  aplicarTrechoHoras,
+  lerValorHoraTomador,
+  salvarValorHoraTomador,
+} from './horas'
+
+describe('parseHorasCentesimos — vírgula decimal e até 2 casas', () => {
+  it('aceita vírgula e ponto como separador', () => {
+    expect(parseHorasCentesimos('37,5')).toBe(3750)
+    expect(parseHorasCentesimos('37.5')).toBe(3750)
+    expect(parseHorasCentesimos('7,25')).toBe(725)
+    expect(parseHorasCentesimos('40')).toBe(4000)
+    expect(parseHorasCentesimos(' 0,01 ')).toBe(1)
+  })
+
+  it('recusa mais de 2 casas, vazio e texto', () => {
+    expect(parseHorasCentesimos('1,255')).toBeNull()
+    expect(parseHorasCentesimos('')).toBeNull()
+    expect(parseHorasCentesimos('abc')).toBeNull()
+    expect(parseHorasCentesimos('-3')).toBeNull()
+  })
+})
+
+describe('sanitizarHoras', () => {
+  it('troca ponto por vírgula, tira letras e corta em 2 casas', () => {
+    expect(sanitizarHoras('37.5')).toBe('37,5')
+    expect(sanitizarHoras('3a7,567')).toBe('37,56')
+    expect(sanitizarHoras('1,2,3')).toBe('1,23')
+  })
+})
+
+describe('parseValorCentavos', () => {
+  it('lê o formato do MoneyInput e o formato BR', () => {
+    expect(parseValorCentavos('120.00')).toBe(12000)
+    expect(parseValorCentavos('120,5')).toBe(12050)
+    expect(parseValorCentavos('1.234,56')).toBe(123456)
+    expect(parseValorCentavos('')).toBeNull()
+  })
+})
+
+describe('calcularCentavos — horas × valor arredondado a 2 casas', () => {
+  it('caso da issue: 37,5 h × R$ 120,00 = R$ 4.500,00', () => {
+    expect(calcularCentavos(3750, 12000)).toBe(450000)
+  })
+
+  it('arredonda meio centavo para cima', () => {
+    // 0,25 h × R$ 0,10 = R$ 0,025 → R$ 0,03
+    expect(calcularCentavos(25, 10)).toBe(3)
+    // 0,01 h × R$ 0,49 = R$ 0,0049 → R$ 0,00
+    expect(calcularCentavos(1, 49)).toBe(0)
+    // 33,33 h × R$ 97,77 = R$ 3.258,6741 → R$ 3.258,67
+    expect(calcularCentavos(3333, 9777)).toBe(325867)
+  })
+
+  it('não sofre com ponto flutuante', () => {
+    // 0,1 × 0,3 em float dá 0,030000000000000002
+    expect(calcularCentavos(10, 30)).toBe(3)
+    // 1,15 × 100 em float dá 114,99999999999999
+    expect(calcularCentavos(115, 10000)).toBe(11500)
+  })
+})
+
+describe('validarHoras', () => {
+  it('calcula quando horas e valor são válidos', () => {
+    const r = validarHoras('37,5', '120.00')
+    expect(r.erros).toEqual({})
+    expect(r.totalCentavos).toBe(450000)
+  })
+
+  it('não calcula com horas ≤ 0, valor ≤ 0 ou vazio, e aponta o campo', () => {
+    expect(validarHoras('0', '120.00').erros.horas).toBeTruthy()
+    expect(validarHoras('0', '120.00').totalCentavos).toBeNull()
+    expect(validarHoras('10', '0.00').erros.valorHora).toBeTruthy()
+    expect(validarHoras('', '').erros).toEqual({
+      horas: 'Informe as horas trabalhadas',
+      valorHora: 'Informe o valor da hora',
+    })
+    expect(validarHoras('1,555', '10').erros.horas).toMatch(/2 casas/)
+  })
+})
+
+describe('formatação', () => {
+  it('formata valores e horas no padrão brasileiro', () => {
+    expect(formatarCentavos(12000)).toBe('120,00')
+    expect(formatarCentavos(123456789)).toBe('1.234.567,89')
+    expect(formatarCentavos(5)).toBe('0,05')
+    expect(formatarHoras(3750)).toBe('37,5')
+    expect(formatarHoras(4000)).toBe('40')
+    expect(formatarHoras(725)).toBe('7,25')
+    expect(centavosParaValorUS(450000)).toBe('4500.00')
+    expect(centavosParaValorUS(3)).toBe('0.03')
+  })
+})
+
+describe('trecho padrão da descrição', () => {
+  const trecho = montarTrechoHoras(3750, 12000, '2026-12')
+
+  it('segue o texto da issue', () => {
+    expect(trecho).toBe(
+      'QUANTIDADE DE HORAS TRABALHADAS: 37,5 HORAS. VALOR DA HORA: R$ 120,00. COMPETÊNCIA: 12/2026.',
+    )
+  })
+
+  it('descrição vazia recebe só o trecho', () => {
+    expect(aplicarTrechoHoras('', trecho)).toBe(trecho)
+  })
+
+  it('acrescenta no início sem apagar o texto do usuário', () => {
+    expect(aplicarTrechoHoras('Suporte mensal ao sistema', trecho)).toBe(`${trecho}\nSuporte mensal ao sistema`)
+  })
+
+  it('troca o trecho antigo quando horas, valor ou competência mudam', () => {
+    const antes = aplicarTrechoHoras('Suporte mensal', trecho)
+    const novo = montarTrechoHoras(4000, 120000, '2027-01')
+    expect(novo).toContain('VALOR DA HORA: R$ 1.200,00. COMPETÊNCIA: 01/2027.')
+    const depois = aplicarTrechoHoras(antes, novo)
+    expect(depois).toBe(`${novo}\nSuporte mensal`)
+    // de novo, a partir de um valor com milhar
+    expect(aplicarTrechoHoras(depois, trecho)).toBe(`${trecho}\nSuporte mensal`)
+  })
+
+  it('o limite da DPS é o do xDescServ (2000)', () => {
+    expect(LIMITE_DESCRICAO_DPS).toBe(2000)
+  })
+})
+
+describe('último valor da hora por tomador', () => {
+  beforeEach(() => window.localStorage.clear())
+
+  it('guarda e lê pelo documento, com ou sem máscara', () => {
+    expect(lerValorHoraTomador('11.222.333/0001-81')).toBeNull()
+    salvarValorHoraTomador('11.222.333/0001-81', '120.00')
+    expect(lerValorHoraTomador('11222333000181')).toBe('120.00')
+    salvarValorHoraTomador('11222333000181', '150.00')
+    expect(lerValorHoraTomador('11.222.333/0001-81')).toBe('150.00')
+    expect(lerValorHoraTomador('000.000.001-91')).toBeNull()
+  })
+
+  it('não quebra com storage corrompido', () => {
+    window.localStorage.setItem('notafacil:valor-hora-por-tomador', '{quebrado')
+    expect(lerValorHoraTomador('11222333000181')).toBeNull()
+    salvarValorHoraTomador('11222333000181', '99.90')
+    expect(lerValorHoraTomador('11222333000181')).toBe('99.90')
+  })
+})
