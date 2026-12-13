@@ -107,13 +107,13 @@ const ME_META: CardMeta[] = [
   },
   {
     key: 'business', name: 'ME Business', dbName: 'ME Business', highlight: false, badge: 'Alto volume',
-    features: ['Tudo do Pro', 'Chaves de API (integração)', 'Notificações automáticas (webhooks)', 'SLA 99,9% contratual', 'Suporte por chat'],
+    features: ['Tudo do Pro', 'Chaves de API (integração)', 'Notificações automáticas (webhooks)', 'Suporte por chat'],
     cta: 'Assinar Business', ctaHref: '/cadastro/me?plano=business', ctaVariant: 'secondary',
     fixed: { price: 'R$ 299,90', period: '/mês', limit: '300 notas/mês' },
   },
   {
     key: 'scale', name: 'EPP Scale', dbName: null, highlight: false, badge: null,
-    features: ['Volume sob consulta (300+)', 'Tudo do Business', 'IP dedicado na Receita Federal', 'Onboarding técnico dedicado', 'SLA com crédito por descumprimento', 'Suporte 24/7'],
+    features: ['Volume sob consulta (300+)', 'Tudo do Business', 'Onboarding técnico dedicado'],
     cta: 'Falar com vendas', ctaHref: 'mailto:vendas@emitirnotafacil.com.br?subject=EPP Scale - Cotação', ctaVariant: 'secondary',
     fixed: { price: 'Sob consulta', period: '', limit: '300+ notas/mês' },
   },

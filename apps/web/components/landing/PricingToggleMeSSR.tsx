@@ -23,7 +23,7 @@ const EPP_SCALE_FIXED: Plan = {
   priceLabel: 'Sob consulta',
   period: '',
   limit: '300+ notas/mês',
-  desc: 'EPP com volume alto + multi-empresa + SLA dedicado.',
+  desc: 'EPP com volume alto + multi-empresa.',
   extra: null,
   cta: 'Falar com vendas',
   ctaHref: 'mailto:vendas@emitirnotafacil.com.br?subject=EPP Scale - Cotação',

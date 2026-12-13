@@ -35,8 +35,7 @@ const FEATURE_TABLE_STATIC = [
   { feature: 'Chaves de API',           trial: '—',    starter: '—',       basic: '—',          pro: '✓',         business: '✓' },
   { feature: 'Notificações automáticas', trial: '—',   starter: '—',       basic: '—',          pro: '✓',         business: '✓' },
   { feature: 'Histórico de notas',      trial: '3m',   starter: '12m',     basic: 'Ilimitado',  pro: 'Ilimitado', business: 'Ilimitado' },
-  { feature: 'SLA contratual',          trial: '—',    starter: '—',       basic: '—',          pro: '99,9%',     business: '99,9%+crédito' },
-  { feature: 'Suporte',                 trial: 'E-mail', starter: 'E-mail', basic: 'Prioritário', pro: 'Chat',    business: '24/7' },
+  { feature: 'Suporte',                 trial: 'E-mail', starter: 'E-mail', basic: 'Prioritário', pro: 'Chat',    business: 'Chat' },
 ]
 
 // ── FAQ ───────────────────────────────────────────────────────────────────────

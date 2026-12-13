@@ -6,7 +6,7 @@ import { useReducedMotion } from 'framer-motion'
 // ── Métricas ─────────────────────────────────────────────────────────────────
 // Cada stat tem um rótulo inteiro (display) e um valor numérico para animação.
 // A animação substitui apenas a parte numérica — prefix/suffix ficam fixos,
-// garantindo que nunca apareça "0.9%" em vez de "99.9%".
+// garantindo que nunca apareça "000+" em vez de "5.000+".
 const stats = [
   {
     prefix: '< ',
@@ -17,10 +17,10 @@ const stats = [
   },
   {
     prefix: '',
-    value: 99,
-    suffix: '.9%',
-    display: '99.9%',
-    label: 'uptime SLA',
+    value: 5,
+    suffix: '',
+    display: '5',
+    label: 'notas grátis para testar',
   },
   {
     prefix: '',

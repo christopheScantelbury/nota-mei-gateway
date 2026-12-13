@@ -59,10 +59,9 @@ const TIERS: Tier[] = [
     name: 'Enterprise',
     priceLabel: 'Sob consulta',
     priceSub: null,
-    pitch: 'Para alto volume, SLA dedicado e integração assistida.',
+    pitch: 'Para alto volume e integração assistida.',
     features: [
       'Preço por nota com desconto progressivo',
-      'SLA 99.95% com suporte 24/7',
       'Múltiplas API Keys e ambientes isolados',
       'Onboarding e integração assistida',
       'Contrato anual com NF-e',
