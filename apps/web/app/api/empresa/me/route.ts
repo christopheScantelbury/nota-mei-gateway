@@ -14,6 +14,8 @@ import { createClient } from '@/lib/supabase/server'
 //   · LP/LR → mostra tudo (ISS retido na fonte é decisão por nota)
 
 interface EmpresaInfo {
+  /** id da empresa (no legado meis, o id do usuário, que é o mesmo UUID). */
+  id: string
   tipo: 'MEI' | 'ME' | 'EPP'
   regime_tributario: 'SIMPLES_MEI' | 'SIMPLES_NACIONAL' | 'LUCRO_PRESUMIDO' | 'LUCRO_REAL'
   isMei: boolean
@@ -43,9 +45,10 @@ export async function GET(): Promise<NextResponse> {
   // empresas primeiro (modelo unificado)
   const { data: emp } = await supabase
     .from('empresas')
-    .select('cnpj, razao_social, tipo, regime_tributario, regime_apuracao_sn')
+    .select('id, cnpj, razao_social, tipo, regime_tributario, regime_apuracao_sn')
     .eq('user_id', user.id)
     .maybeSingle<{
+      id: string
       cnpj: string
       razao_social: string
       tipo: 'MEI' | 'ME' | 'EPP'
@@ -57,6 +60,7 @@ export async function GET(): Promise<NextResponse> {
     const isMei = emp.tipo === 'MEI'
     const plano = await getPlano(supabase)
     return NextResponse.json<EmpresaInfo>({
+      id: emp.id,
       tipo: emp.tipo,
       regime_tributario: emp.regime_tributario,
       isMei,
@@ -78,6 +82,7 @@ export async function GET(): Promise<NextResponse> {
   if (mei) {
     const plano = await getPlano(supabase)
     return NextResponse.json<EmpresaInfo>({
+      id: user.id,
       tipo: 'MEI',
       regime_tributario: 'SIMPLES_MEI',
       isMei: true,

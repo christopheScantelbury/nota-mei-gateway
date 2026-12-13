@@ -118,40 +118,63 @@ export function montarTrechoHoras(horasCentesimos: number, valorHoraCentavos: nu
   )
 }
 
-// Trecho padrão já presente no início da descrição (gerado antes, talvez com
-// outros números), no formato exato que montarTrechoHoras gera.
+// Trecho padrão no início da descrição, no formato exato que
+// montarTrechoHoras gera (talvez com outros números).
 const TRECHO_NO_INICIO =
   /^QUANTIDADE DE HORAS TRABALHADAS: \d+(?:,\d{1,2})? HORAS\. VALOR DA HORA: R\$ \d{1,3}(?:\.\d{3})*,\d{2}\.(?: COMPETÊNCIA: \d{2}\/\d{4}\.)?/
+const PREFIXO_TRECHO = 'QUANTIDADE DE HORAS TRABALHADAS'
 
 /**
- * Coloca o trecho padrão no início da descrição sem apagar o texto do
- * usuário. Se a descrição já começa com um trecho padrão, ele é trocado
- * pelo novo (horas, valor ou competência mudaram).
+ * Coloca o trecho padrão no início da descrição sem apagar o texto livre.
+ * - Começa com um trecho no formato padrão: troca só o trecho.
+ * - A primeira linha começa com "QUANTIDADE DE HORAS TRABALHADAS" mas foi
+ *   alterada: troca essa primeira linha (é o "Reaplicar texto padrão").
+ * - Senão: acrescenta o trecho numa linha acima do texto.
+ * Também serve para descrições copiadas de uma nota anterior por horas.
  */
 export function aplicarTrechoHoras(descricao: string, trecho: string): string {
   const atual = descricao ?? ''
   if (TRECHO_NO_INICIO.test(atual)) return atual.replace(TRECHO_NO_INICIO, trecho)
+  if (atual.startsWith(PREFIXO_TRECHO)) {
+    const quebra = atual.indexOf('\n')
+    return quebra === -1 ? trecho : trecho + atual.slice(quebra)
+  }
   if (!atual.trim()) return trecho
   return `${trecho}\n${atual}`
 }
 
-// ── Último valor da hora por tomador (localStorage) ──────────────────────────
+/**
+ * Atualiza a descrição quando horas, valor ou competência mudam.
+ * - ultimoTrecho null (primeiro cálculo): aplica o trecho (aplicarTrechoHoras).
+ * - O último trecho gerado ainda está no texto: troca só ele.
+ * - O usuário mexeu no trecho: não mexe na descrição (nada de um segundo
+ *   trecho com valores conflitantes) e devolve editado = true, para a tela
+ *   avisar e oferecer "Reaplicar texto padrão".
+ */
+export function atualizarDescricaoHoras(
+  descricao: string,
+  ultimoTrecho: string | null,
+  novoTrecho: string,
+): { descricao: string; editado: boolean } {
+  const atual = descricao ?? ''
+  if (ultimoTrecho === null) return { descricao: aplicarTrechoHoras(atual, novoTrecho), editado: false }
+  const i = atual.indexOf(ultimoTrecho)
+  if (i === -1) return { descricao: atual, editado: true }
+  return { descricao: atual.slice(0, i) + novoTrecho + atual.slice(i + ultimoTrecho.length), editado: false }
+}
 
-const CHAVE_STORAGE = 'notafacil:valor-hora-por-tomador'
-const MAX_TOMADORES = 200
+// ── Último valor da hora por tomador (localStorage) ──────────────────────────
+//
+// A chave de cada tomador é o SHA-256 de `empresaId:documento`: o CPF/CNPJ
+// não fica em claro no navegador e uma conta não enxerga a outra. No máximo
+// 50 tomadores; entradas com mais de 180 dias são descartadas. A chave toda
+// é apagada no logout (limparValoresHora).
+
+export const CHAVE_STORAGE_VALOR_HORA = 'notafacil:valor-hora'
+export const MAX_TOMADORES_VALOR_HORA = 50
+export const VALIDADE_VALOR_HORA_MS = 180 * 24 * 60 * 60 * 1000
 
 type Mapa = Record<string, { v: string; t: number }>
-
-function lerMapa(storage: Storage | undefined): Mapa {
-  if (!storage) return {}
-  try {
-    const raw = storage.getItem(CHAVE_STORAGE)
-    const obj = raw ? JSON.parse(raw) : {}
-    return obj && typeof obj === 'object' ? (obj as Mapa) : {}
-  } catch {
-    return {}
-  }
-}
 
 function storagePadrao(): Storage | undefined {
   try {
@@ -161,28 +184,80 @@ function storagePadrao(): Storage | undefined {
   }
 }
 
-/** Último valor da hora ("120.00") usado para o tomador (CPF/CNPJ), ou null. */
-export function lerValorHoraTomador(documento: string, storage = storagePadrao()): string | null {
+function lerMapa(storage: Storage, agora: number): Mapa {
+  try {
+    const raw = storage.getItem(CHAVE_STORAGE_VALOR_HORA)
+    const obj: unknown = raw ? JSON.parse(raw) : {}
+    if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return {}
+    const mapa: Mapa = {}
+    for (const [k, e] of Object.entries(obj as Record<string, unknown>)) {
+      const ent = e as { v?: unknown; t?: unknown }
+      if (typeof ent?.v !== 'string' || typeof ent?.t !== 'number') continue
+      if (agora - ent.t > VALIDADE_VALOR_HORA_MS) continue
+      mapa[k] = { v: ent.v, t: ent.t }
+    }
+    return mapa
+  } catch {
+    return {}
+  }
+}
+
+/** SHA-256 (hex) de `empresaId:documento`, só com os dígitos do documento.
+ *  Devolve null sem empresa, sem documento ou sem Web Crypto. */
+export async function chaveTomador(empresaId: string, documento: string): Promise<string | null> {
   const doc = (documento ?? '').replace(/\D/g, '')
-  if (!doc) return null
-  return lerMapa(storage)[doc]?.v ?? null
+  const emp = (empresaId ?? '').trim()
+  const subtle = globalThis.crypto?.subtle
+  if (!doc || !emp || !subtle) return null
+  const bytes = new TextEncoder().encode(`${emp}:${doc}`)
+  const hash = await subtle.digest('SHA-256', bytes)
+  return Array.from(new Uint8Array(hash), b => b.toString(16).padStart(2, '0')).join('')
+}
+
+/** Último valor da hora ("120.00") usado pela conta para o tomador, ou null. */
+export async function lerValorHoraTomador(
+  empresaId: string,
+  documento: string,
+  storage = storagePadrao(),
+  agora = Date.now(),
+): Promise<string | null> {
+  if (!storage) return null
+  const chave = await chaveTomador(empresaId, documento)
+  if (!chave) return null
+  return lerMapa(storage, agora)[chave]?.v ?? null
 }
 
 /** Guarda o valor da hora usado para o tomador. Falha em silêncio (modo privado, cota). */
-export function salvarValorHoraTomador(documento: string, valorHoraUS: string, storage = storagePadrao()): void {
-  const doc = (documento ?? '').replace(/\D/g, '')
-  if (!doc || !storage) return
+export async function salvarValorHoraTomador(
+  empresaId: string,
+  documento: string,
+  valorHoraUS: string,
+  storage = storagePadrao(),
+  agora = Date.now(),
+): Promise<void> {
+  if (!storage) return
   try {
-    const mapa = lerMapa(storage)
-    mapa[doc] = { v: valorHoraUS, t: Date.now() }
-    const docs = Object.keys(mapa)
-    if (docs.length > MAX_TOMADORES) {
-      docs
+    const chave = await chaveTomador(empresaId, documento)
+    if (!chave) return
+    const mapa = lerMapa(storage, agora) // já sem as vencidas
+    mapa[chave] = { v: valorHoraUS, t: agora }
+    const chaves = Object.keys(mapa)
+    if (chaves.length > MAX_TOMADORES_VALOR_HORA) {
+      chaves
         .sort((a, b) => mapa[a].t - mapa[b].t)
-        .slice(0, docs.length - MAX_TOMADORES)
-        .forEach(d => delete mapa[d])
+        .slice(0, chaves.length - MAX_TOMADORES_VALOR_HORA)
+        .forEach(k => delete mapa[k])
     }
-    storage.setItem(CHAVE_STORAGE, JSON.stringify(mapa))
+    storage.setItem(CHAVE_STORAGE_VALOR_HORA, JSON.stringify(mapa))
+  } catch {
+    /* silencioso */
+  }
+}
+
+/** Apaga os valores da hora guardados neste navegador (chamado no logout). */
+export function limparValoresHora(storage = storagePadrao()): void {
+  try {
+    storage?.removeItem(CHAVE_STORAGE_VALOR_HORA)
   } catch {
     /* silencioso */
   }

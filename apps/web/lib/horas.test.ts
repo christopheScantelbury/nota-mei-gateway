@@ -11,9 +11,16 @@ import {
   centavosParaValorUS,
   montarTrechoHoras,
   aplicarTrechoHoras,
+  atualizarDescricaoHoras,
+  chaveTomador,
   lerValorHoraTomador,
   salvarValorHoraTomador,
+  limparValoresHora,
+  CHAVE_STORAGE_VALOR_HORA,
+  MAX_TOMADORES_VALOR_HORA,
+  VALIDADE_VALOR_HORA_MS,
 } from './horas'
+import { createHash } from 'node:crypto'
 
 describe('parseHorasCentesimos — vírgula decimal e até 2 casas', () => {
   it('aceita vírgula e ponto como separador', () => {
@@ -135,22 +142,86 @@ describe('trecho padrão da descrição', () => {
   })
 })
 
-describe('último valor da hora por tomador', () => {
-  beforeEach(() => window.localStorage.clear())
+describe('trecho editado pelo usuário', () => {
+  const t1 = montarTrechoHoras(3750, 12000, '2026-12')
+  const t2 = montarTrechoHoras(4000, 12000, '2026-12')
 
-  it('guarda e lê pelo documento, com ou sem máscara', () => {
-    expect(lerValorHoraTomador('11.222.333/0001-81')).toBeNull()
-    salvarValorHoraTomador('11.222.333/0001-81', '120.00')
-    expect(lerValorHoraTomador('11222333000181')).toBe('120.00')
-    salvarValorHoraTomador('11222333000181', '150.00')
-    expect(lerValorHoraTomador('11.222.333/0001-81')).toBe('150.00')
-    expect(lerValorHoraTomador('000.000.001-91')).toBeNull()
+  it('primeiro cálculo aplica o trecho no início', () => {
+    expect(atualizarDescricaoHoras('Suporte', null, t1)).toEqual({ descricao: `${t1}\nSuporte`, editado: false })
   })
 
-  it('não quebra com storage corrompido', () => {
-    window.localStorage.setItem('notafacil:valor-hora-por-tomador', '{quebrado')
-    expect(lerValorHoraTomador('11222333000181')).toBeNull()
-    salvarValorHoraTomador('11222333000181', '99.90')
-    expect(lerValorHoraTomador('11222333000181')).toBe('99.90')
+  it('troca o último trecho quando ele continua no texto', () => {
+    expect(atualizarDescricaoHoras(`${t1}\nSuporte`, t1, t2)).toEqual({ descricao: `${t2}\nSuporte`, editado: false })
+  })
+
+  it('trecho editado: não acrescenta outro e não mexe no texto', () => {
+    const editada = `${t1.replace('37,5', '38')}\nSuporte`
+    expect(atualizarDescricaoHoras(editada, t1, t2)).toEqual({ descricao: editada, editado: true })
+    const apagada = 'Só o texto livre'
+    expect(atualizarDescricaoHoras(apagada, t1, t2)).toEqual({ descricao: apagada, editado: true })
+  })
+
+  it('reaplicar troca a primeira linha editada e mantém o texto livre', () => {
+    const editada = `QUANTIDADE DE HORAS TRABALHADAS: 38 HORAS (ajustado). VALOR: 120\nSuporte\nObs.: final`
+    expect(aplicarTrechoHoras(editada, t2)).toBe(`${t2}\nSuporte\nObs.: final`)
+  })
+
+  it('reaplicar com o trecho apagado acrescenta no início, sem apagar a primeira linha do usuário', () => {
+    expect(aplicarTrechoHoras('Suporte\nObs.', t2)).toBe(`${t2}\nSuporte\nObs.`)
+  })
+})
+
+describe('último valor da hora por tomador', () => {
+  const EMP = '00000000-0000-4000-8000-000000000001'
+  const OUTRA = '00000000-0000-4000-8000-000000000002'
+  const DOC = '11.222.333/0001-81'
+  const AGORA = Date.UTC(2026, 11, 13)
+
+  beforeEach(() => window.localStorage.clear())
+
+  it('a chave é o SHA-256 de empresaId:documento (só dígitos)', async () => {
+    const esperado = createHash('sha256').update(`${EMP}:11222333000181`).digest('hex')
+    expect(await chaveTomador(EMP, DOC)).toBe(esperado)
+    expect(await chaveTomador('', DOC)).toBeNull()
+    expect(await chaveTomador(EMP, '')).toBeNull()
+  })
+
+  it('não grava o documento em claro e separa por conta', async () => {
+    await salvarValorHoraTomador(EMP, DOC, '120.00', window.localStorage, AGORA)
+    const raw = window.localStorage.getItem(CHAVE_STORAGE_VALOR_HORA) ?? ''
+    expect(raw).not.toContain('11222333000181')
+    expect(raw).not.toContain('11.222.333')
+    expect(await lerValorHoraTomador(EMP, '11222333000181', window.localStorage, AGORA)).toBe('120.00')
+    expect(await lerValorHoraTomador(OUTRA, DOC, window.localStorage, AGORA)).toBeNull()
+  })
+
+  it('descarta entradas com mais de 180 dias', async () => {
+    await salvarValorHoraTomador(EMP, DOC, '120.00', window.localStorage, AGORA)
+    expect(await lerValorHoraTomador(EMP, DOC, window.localStorage, AGORA + VALIDADE_VALOR_HORA_MS)).toBe('120.00')
+    expect(await lerValorHoraTomador(EMP, DOC, window.localStorage, AGORA + VALIDADE_VALOR_HORA_MS + 1)).toBeNull()
+    // e some do storage na próxima gravação
+    await salvarValorHoraTomador(EMP, '000.000.001-91', '90.00', window.localStorage, AGORA + VALIDADE_VALOR_HORA_MS + 1)
+    const mapa = JSON.parse(window.localStorage.getItem(CHAVE_STORAGE_VALOR_HORA) ?? '{}')
+    expect(Object.keys(mapa)).toHaveLength(1)
+  })
+
+  it('guarda no máximo 50 tomadores, descartando os mais antigos', async () => {
+    for (let i = 0; i < MAX_TOMADORES_VALOR_HORA + 5; i++) {
+      await salvarValorHoraTomador(EMP, String(10000000000 + i), `${i}.00`, window.localStorage, AGORA + i)
+    }
+    const mapa = JSON.parse(window.localStorage.getItem(CHAVE_STORAGE_VALOR_HORA) ?? '{}')
+    expect(Object.keys(mapa)).toHaveLength(MAX_TOMADORES_VALOR_HORA)
+    expect(await lerValorHoraTomador(EMP, '10000000000', window.localStorage, AGORA + 100)).toBeNull()
+    expect(await lerValorHoraTomador(EMP, '10000000004', window.localStorage, AGORA + 100)).toBeNull()
+    expect(await lerValorHoraTomador(EMP, '10000000005', window.localStorage, AGORA + 100)).toBe('5.00')
+  })
+
+  it('não quebra com storage corrompido e o logout apaga tudo', async () => {
+    window.localStorage.setItem(CHAVE_STORAGE_VALOR_HORA, '{quebrado')
+    expect(await lerValorHoraTomador(EMP, DOC)).toBeNull()
+    await salvarValorHoraTomador(EMP, DOC, '99.90')
+    expect(await lerValorHoraTomador(EMP, DOC)).toBe('99.90')
+    limparValoresHora()
+    expect(window.localStorage.getItem(CHAVE_STORAGE_VALOR_HORA)).toBeNull()
   })
 })

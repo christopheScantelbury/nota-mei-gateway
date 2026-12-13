@@ -1,64 +1,193 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
-import { render, screen } from '@testing-library/react'
+import { render, screen, waitFor, act } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 
+// Parâmetros da URL trocados por teste (?de=, ?template=)
+let params = new URLSearchParams()
 vi.mock('next/navigation', () => ({
-  useSearchParams: () => new URLSearchParams(),
+  useSearchParams: () => params,
   useRouter: () => ({ push: vi.fn(), replace: vi.fn(), refresh: vi.fn() }),
   usePathname: () => '/notas/nova',
 }))
 
 import NovaNota from './page'
+import { salvarValorHoraTomador } from '@/lib/horas'
 
 const TRECHO = 'QUANTIDADE DE HORAS TRABALHADAS: 37,5 HORAS. VALOR DA HORA: R$ 120,00. COMPETÊNCIA: 12/2026.'
+const EMPRESA_ID = '00000000-0000-4000-8000-000000000001'
+// Dados fictícios (CNPJ de exemplo com dígitos válidos)
+const TOMADOR = {
+  tipo: 'PJ' as const,
+  documento: '11222333000181',
+  razao_social: 'Cliente Exemplo LTDA',
+  email: 'financeiro@exemplo.com',
+  municipio_ibge: '3550308',
+}
+
+type Rotas = Record<string, () => Promise<Response> | Response>
+let rotas: Rotas = {}
+const enviados: { url: string; body: Record<string, unknown> }[] = []
+
+function json(body: unknown, status = 200) {
+  return new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } })
+}
+
+function adiado() {
+  let resolver!: (r: Response) => void
+  const promessa = new Promise<Response>(r => { resolver = r })
+  return { promessa, resolver }
+}
+
+beforeEach(() => {
+  vi.useFakeTimers({ toFake: ['Date'] })
+  vi.setSystemTime(new Date(2026, 11, 13))
+  window.localStorage.clear()
+  params = new URLSearchParams()
+  enviados.length = 0
+  rotas = {}
+  global.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = String(input)
+    if (url === '/api/nfse' && init?.method === 'POST') {
+      enviados.push({ url, body: JSON.parse(String(init.body)) })
+      return json({ nota_id: 'nota-teste', status: 'PROCESSANDO' }, 202)
+    }
+    const rota = Object.keys(rotas).find(r => url.startsWith(r))
+    return rota ? rotas[rota]() : json({}, 404)
+  }) as unknown as typeof fetch
+})
+
+async function ligarHoras(user: ReturnType<typeof userEvent.setup>, horas = '37,5', valor = '120') {
+  await user.click(screen.getByRole('radio', { name: 'Calcular por horas' }))
+  await user.type(screen.getByPlaceholderText('37,5'), horas)
+  await user.type(screen.getByLabelText('Valor da hora'), valor)
+}
+
+const descricao = () => screen.getByPlaceholderText(/Descreva o serviço/) as HTMLTextAreaElement
+const valorServico = () => (screen.getByLabelText('Valor do serviço') as HTMLInputElement).value
 
 describe('#308 — nova nota calculada por horas', () => {
-  beforeEach(() => {
-    vi.useFakeTimers({ toFake: ['Date'] })
-    vi.setSystemTime(new Date(2026, 11, 13))
-    window.localStorage.clear()
-    global.fetch = vi.fn(async () => new Response('{}', { status: 404 })) as unknown as typeof fetch
-  })
-
   it('calcula o valor, põe o trecho padrão no início e atualiza quando as horas mudam', async () => {
     const user = userEvent.setup()
     render(<NovaNota />)
 
-    const descricao = screen.getByPlaceholderText(/Descreva o serviço/) as HTMLTextAreaElement
-    await user.type(descricao, 'Suporte ao sistema')
+    await user.type(descricao(), 'Suporte ao sistema')
+    await ligarHoras(user)
 
-    await user.click(screen.getByRole('radio', { name: 'Calcular por horas' }))
-    await user.type(screen.getByPlaceholderText('37,5'), '37,5')
-    await user.type(screen.getByLabelText('Valor da hora'), '120')
-
-    expect(descricao.value).toBe(`${TRECHO}\nSuporte ao sistema`)
-    expect((screen.getByLabelText('Valor do serviço') as HTMLInputElement).value).toBe('4.500,00')
+    expect(descricao().value).toBe(`${TRECHO}\nSuporte ao sistema`)
+    expect(valorServico()).toBe('4.500,00')
 
     const horas = screen.getByPlaceholderText('37,5')
     await user.clear(horas)
     await user.type(horas, '40')
-    expect(descricao.value).toBe(
+    expect(descricao().value).toBe(
       'QUANTIDADE DE HORAS TRABALHADAS: 40 HORAS. VALOR DA HORA: R$ 120,00. COMPETÊNCIA: 12/2026.\nSuporte ao sistema',
     )
-    expect((screen.getByLabelText('Valor do serviço') as HTMLInputElement).value).toBe('4.800,00')
+    expect(valorServico()).toBe('4.800,00')
   })
 
   it('horas zero mostra erro no campo e não calcula', async () => {
     const user = userEvent.setup()
     render(<NovaNota />)
-    await user.click(screen.getByRole('radio', { name: 'Calcular por horas' }))
-    await user.type(screen.getByPlaceholderText('37,5'), '0')
-    await user.type(screen.getByLabelText('Valor da hora'), '120')
+    await ligarHoras(user, '0')
     expect(screen.getByText('As horas devem ser maiores que zero')).toBeTruthy()
-    expect((screen.getByPlaceholderText(/Descreva o serviço/) as HTMLTextAreaElement).value).toBe('')
+    expect(descricao().value).toBe('')
   })
 
   it('avisa quando a descrição passa do limite da DPS', async () => {
     render(<NovaNota />)
-    const descricao = screen.getByPlaceholderText(/Descreva o serviço/) as HTMLTextAreaElement
     const user = userEvent.setup()
-    await user.click(descricao)
+    await user.click(descricao())
     await user.paste('x'.repeat(2001))
     expect(screen.getByRole('alert').textContent).toMatch(/limite de 2000 caracteres/)
+  })
+
+  it('template escolhido no modo horas não troca o valor calculado, e o payload leva a multiplicação', async () => {
+    rotas['/api/templates'] = () => json({
+      templates: [{
+        id: 'tpl-1', mei_id: 'x', nome: 'Mensal', descricao: null,
+        servico: { codigo_nbs: '01.01.01.10', discriminacao: 'Desenvolvimento de software', valor: 999, aliquota_iss: 2 },
+        tomador: TOMADOR, webhook_url: null, ativo: true, created_at: '', updated_at: '',
+      }],
+    })
+    const user = userEvent.setup()
+    render(<NovaNota />)
+    await ligarHoras(user)
+
+    await user.click(await screen.findByRole('button', { name: 'Usar template' }))
+    await user.click(screen.getByRole('button', { name: 'Mensal' }))
+
+    expect(descricao().value).toBe(`${TRECHO}\nDesenvolvimento de software`)
+    expect(valorServico()).toBe('4.500,00')
+
+    await user.click(screen.getByRole('button', { name: 'Emitir nota' }))
+    await waitFor(() => expect(enviados).toHaveLength(1))
+    const servico = enviados[0].body.servico as { valor: number; discriminacao: string }
+    expect(servico.valor).toBe(4500)
+    expect(servico.discriminacao).toBe(`${TRECHO}\nDesenvolvimento de software`)
+  })
+
+  it('nota copiada (?de=) que chega com o modo horas ligado mantém a multiplicação e o trecho', async () => {
+    params = new URLSearchParams('de=nota-anterior')
+    const rascunho = adiado()
+    rotas['/api/nfse/nota-anterior/rascunho'] = () => rascunho.promessa
+    const user = userEvent.setup()
+    render(<NovaNota />)
+    await ligarHoras(user)
+
+    await act(async () => {
+      rascunho.resolver(json({
+        servico: { codigo_nbs: '01.01.01.10', discriminacao: 'Suporte mensal', valor: 999, aliquota_iss: null },
+        tomador: TOMADOR, competencia: '2026-11', iss_retido: null, completo: true,
+      }))
+    })
+
+    const trechoNov = TRECHO.replace('12/2026', '11/2026')
+    await waitFor(() => expect(descricao().value).toBe(`${trechoNov}\nSuporte mensal`))
+    expect(valorServico()).toBe('4.500,00')
+
+    await user.click(screen.getByRole('button', { name: 'Emitir nota' }))
+    await waitFor(() => expect(enviados).toHaveLength(1))
+    expect((enviados[0].body.servico as { valor: number }).valor).toBe(4500)
+    expect(enviados[0].body.competencia).toBe('2026-11')
+  })
+
+  it('trecho editado: não acrescenta outro, avisa e reaplica sem apagar o texto livre', async () => {
+    const user = userEvent.setup()
+    render(<NovaNota />)
+    await user.type(descricao(), 'Suporte')
+    await ligarHoras(user)
+    expect(descricao().value).toBe(`${TRECHO}\nSuporte`)
+
+    // usuário mexe no trecho gerado
+    const editada = `${TRECHO.replace('37,5 HORAS', '37,5 HORAS (ajuste)')}\nSuporte`
+    await user.clear(descricao())
+    await user.click(descricao())
+    await user.paste(editada)
+    expect(screen.getByText('O texto das horas foi editado; atualize a descrição.')).toBeTruthy()
+
+    // nova mudança de horas não acrescenta um segundo trecho
+    const horas = screen.getByPlaceholderText('37,5')
+    await user.clear(horas)
+    await user.type(horas, '40')
+    expect(descricao().value).toBe(editada)
+    expect(descricao().value.match(/QUANTIDADE DE HORAS TRABALHADAS/g)).toHaveLength(1)
+    expect(valorServico()).toBe('4.800,00')
+
+    await user.click(screen.getByRole('button', { name: 'Reaplicar texto padrão' }))
+    expect(descricao().value).toBe(
+      'QUANTIDADE DE HORAS TRABALHADAS: 40 HORAS. VALOR DA HORA: R$ 120,00. COMPETÊNCIA: 12/2026.\nSuporte',
+    )
+    expect(screen.queryByText('O texto das horas foi editado; atualize a descrição.')).toBeNull()
+  })
+
+  it('traz o último valor da hora da conta para o tomador', async () => {
+    rotas['/api/empresa/me'] = () => json({ id: EMPRESA_ID, tipo: 'MEI', regime_tributario: 'SIMPLES_MEI', plano: 'Pro' })
+    await salvarValorHoraTomador(EMPRESA_ID, TOMADOR.documento, '150.00')
+    const user = userEvent.setup()
+    render(<NovaNota />)
+    await user.click(screen.getByRole('radio', { name: 'Calcular por horas' }))
+    await user.type(screen.getByPlaceholderText('00.000.000/0000-00'), TOMADOR.documento)
+    await waitFor(() => expect(screen.getByText('Último valor usado para este tomador.')).toBeTruthy())
+    expect((screen.getByLabelText('Valor da hora') as HTMLInputElement).value).toBe('150,00')
   })
 })

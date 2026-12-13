@@ -1,6 +1,6 @@
 'use client'
 
-import { useState, useEffect } from 'react'
+import { useState, useEffect, useRef } from 'react'
 import Link from 'next/link'
 import { useSearchParams } from 'next/navigation'
 import { CepMunicipioInput } from '@/components/ui/CepMunicipioInput'
@@ -17,6 +17,7 @@ import { hasFeature } from '@/lib/plans'
 import {
   LIMITE_DESCRICAO_DPS,
   aplicarTrechoHoras,
+  atualizarDescricaoHoras,
   centavosParaValorUS,
   formatarCentavos,
   formatarHoras,
@@ -100,6 +101,15 @@ export default function NovaNota() {
   const [errosHoras, setErrosHoras] = useState<ErrosHoras>({})
   // Documento do tomador de onde veio o valor da hora lembrado (null = digitado)
   const [valorHoraLembradoDe, setValorHoraLembradoDe] = useState<string | null>(null)
+  // Último trecho padrão posto na descrição. Se o usuário mexer nele, o
+  // próximo cálculo não acrescenta outro: a tela avisa e oferece reaplicar.
+  const [ultimoTrecho, setUltimoTrecho] = useState<string | null>(null)
+  // Escopo da memória do valor da hora (vem de /api/empresa/me)
+  const [empresaId, setEmpresaId] = useState<string | null>(null)
+  // Valores atuais para os carregamentos assíncronos (?de=, ?template=,
+  // valor lembrado), cujos callbacks enxergariam o estado da montagem.
+  const horasRef = useRef({ modoHoras, horasTexto, valorHora, competencia, discriminacao, ultimoTrecho, valorHoraLembradoDe })
+  horasRef.current = { modoHoras, horasTexto, valorHora, competencia, discriminacao, ultimoTrecho, valorHoraLembradoDe }
 
   // Tomador
   const [tipoPessoa, setTipoPessoa] = useState<TipoDoc>('PJ')
@@ -157,7 +167,8 @@ export default function NovaNota() {
     // Carrega o regime da empresa pra ajustar a UI
     fetch('/api/empresa/me')
       .then(r => r.ok ? r.json() : null)
-      .then((d: { tipo?: 'MEI' | 'ME' | 'EPP'; regime_tributario?: RegimeTributario; plano?: string; regime_apuracao_sn?: 1 | 2 | 3 } | null) => {
+      .then((d: { id?: string; tipo?: 'MEI' | 'ME' | 'EPP'; regime_tributario?: RegimeTributario; plano?: string; regime_apuracao_sn?: 1 | 2 | 3 } | null) => {
+        if (d?.id) setEmpresaId(d.id)
         if (d?.tipo) setEmpresaTipo(d.tipo)
         if (d?.regime_tributario) setEmpresaRegime(d.regime_tributario)
         if (d?.plano) setPlanoNome(d.plano)
@@ -202,8 +213,13 @@ export default function NovaNota() {
       .then((r: RascunhoNota | null) => {
         if (!r) return
         if (r.servico.codigo_nbs) setCodigoNbs(r.servico.codigo_nbs)
-        if (r.servico.discriminacao) setDiscriminacao(r.servico.discriminacao)
-        if (r.servico.valor != null) setValorServico(String(r.servico.valor))
+        // #308: no modo horas, o valor continua sendo horas × valor da hora
+        // e o trecho padrão é mantido na descrição copiada.
+        aplicarServicoBase(
+          r.servico.discriminacao || horasRef.current.discriminacao,
+          r.servico.valor != null ? String(r.servico.valor) : null,
+          r.competencia || horasRef.current.competencia,
+        )
         if (r.servico.aliquota_iss != null && r.servico.aliquota_iss > 0) setAliquotaIss(String(r.servico.aliquota_iss))
         if (r.competencia) setCompetencia(r.competencia)
         setTipoPessoa(r.tomador.tipo)
@@ -249,8 +265,8 @@ export default function NovaNota() {
     setSelectedTemplate(tpl.id)
     setCodigoNbs(tpl.servico.codigo_nbs)
     setNbsDescricao('')
-    setDiscriminacao(tpl.servico.discriminacao)
-    setValorServico(String(tpl.servico.valor))
+    // #308: no modo horas, o valor fixo do template não substitui o cálculo
+    aplicarServicoBase(tpl.servico.discriminacao, String(tpl.servico.valor), horasRef.current.competencia)
     setAliquotaIss(String(tpl.servico.aliquota_iss))
     if (tpl.webhook_url) setWebhookUrl(tpl.webhook_url)
     if (tpl.tomador) {
@@ -281,8 +297,47 @@ export default function NovaNota() {
     if (totalCentavos === null || horasCentesimos === null || valorHoraCentavos === null) return false
     setValorServico(centavosParaValorUS(totalCentavos))
     const trecho = montarTrechoHoras(horasCentesimos, valorHoraCentavos, comp)
-    setDiscriminacao(d => aplicarTrechoHoras(d, trecho))
+    const { discriminacao: descAtual, ultimoTrecho: ultimo } = horasRef.current
+    const res = atualizarDescricaoHoras(descAtual, ultimo, trecho)
+    if (!res.editado) {
+      setDiscriminacao(res.descricao)
+      setUltimoTrecho(trecho)
+    }
+    // editado: a descrição fica como está e a tela mostra o aviso
     return true
+  }
+
+  // Trecho padrão para os valores atuais (null se horas/valor inválidos)
+  function trechoCalculado(comp: string): { trecho: string; totalCentavos: number } | null {
+    const { horasTexto: h, valorHora: v } = horasRef.current
+    const r = validarHoras(h, v)
+    if (r.totalCentavos === null || r.horasCentesimos === null || r.valorHoraCentavos === null) return null
+    return { trecho: montarTrechoHoras(r.horasCentesimos, r.valorHoraCentavos, comp), totalCentavos: r.totalCentavos }
+  }
+
+  // Serviço vindo de template ou de nota copiada (?de=). Fora do modo horas,
+  // usa descrição e valor como vieram. No modo horas, o valor é horas × valor
+  // da hora e o trecho padrão entra no início da descrição recebida.
+  function aplicarServicoBase(descricaoBase: string, valorBase: string | null, comp: string) {
+    const calc = horasRef.current.modoHoras ? trechoCalculado(comp) : null
+    if (calc) {
+      setDiscriminacao(aplicarTrechoHoras(descricaoBase, calc.trecho))
+      setUltimoTrecho(calc.trecho)
+      setValorServico(centavosParaValorUS(calc.totalCentavos))
+      return
+    }
+    setDiscriminacao(descricaoBase)
+    setUltimoTrecho(null) // descrição nova: o próximo cálculo aplica o trecho do zero
+    // No modo horas com cálculo incompleto, esse valor só aparece se o usuário
+    // voltar para "Valor fixo" (valorEfetivo usa a multiplicação).
+    if (valorBase !== null) setValorServico(valorBase)
+  }
+
+  function reaplicarTrechoPadrao() {
+    const calc = trechoCalculado(competencia)
+    if (!calc) return
+    setDiscriminacao(aplicarTrechoHoras(discriminacao, calc.trecho))
+    setUltimoTrecho(calc.trecho)
   }
 
   function alternarModoHoras(ativo: boolean) {
@@ -291,28 +346,40 @@ export default function NovaNota() {
     if (ativo && (horasTexto || valorHora)) recalcularHoras(horasTexto, valorHora, competencia)
   }
 
-  // #308 — traz o último valor da hora usado para o tomador (guardado no
-  // navegador), sem sobrescrever o que o usuário digitou.
+  // #308 — traz o último valor da hora usado pela conta para o tomador
+  // (guardado no navegador com chave SHA-256), sem sobrescrever o que o
+  // usuário digitou.
   const docDigits = documento.replace(/\D/g, '')
   useEffect(() => {
-    if (!modoHoras) return
+    if (!modoHoras || !empresaId) return
     if (docDigits.length !== 11 && docDigits.length !== 14) return
     if (valorHora && valorHoraLembradoDe === null) return
     if (valorHoraLembradoDe === docDigits) return
-    const lembrado = lerValorHoraTomador(docDigits)
-    if (!lembrado) return
-    setValorHoraLembradoDe(docDigits)
-    setValorHora(lembrado)
-    recalcularHoras(horasTexto, lembrado, competencia)
+    let cancelado = false
+    lerValorHoraTomador(empresaId, docDigits).then(lembrado => {
+      if (cancelado || !lembrado) return
+      const atual = horasRef.current
+      if (!atual.modoHoras || (atual.valorHora && atual.valorHoraLembradoDe === null)) return
+      setValorHoraLembradoDe(docDigits)
+      setValorHora(lembrado)
+      recalcularHoras(atual.horasTexto, lembrado, atual.competencia)
+    }).catch(() => {/* silencioso */})
+    return () => { cancelado = true }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [modoHoras, docDigits])
+  }, [modoHoras, docDigits, empresaId])
 
   const calculoHoras = modoHoras ? validarHoras(horasTexto, valorHora) : null
+  // No modo horas, o valor da nota é sempre o da multiplicação (o que a tela
+  // mostra é o que vai no payload), seja qual for a origem do valorServico.
+  const valorEfetivo = modoHoras
+    ? (calculoHoras?.totalCentavos != null ? centavosParaValorUS(calculoHoras.totalCentavos) : '')
+    : valorServico
+  const trechoEditado = modoHoras && ultimoTrecho !== null && !discriminacao.includes(ultimoTrecho)
   const descricaoPassouLimite = discriminacao.length > LIMITE_DESCRICAO_DPS
 
   // ISS preview
   const issEstimado = (() => {
-    const v = parseFloat(valorServico.replace(',', '.'))
+    const v = parseFloat(valorEfetivo.replace(',', '.'))
     const a = parseFloat(aliquotaIss.replace(',', '.'))
     if (isNaN(v) || isNaN(a) || v <= 0 || a < 0) return null
     return (v * a) / 100
@@ -336,7 +403,7 @@ export default function NovaNota() {
       if (r.erros.valorHora) errs.valorHora = r.erros.valorHora
       setErrosHoras(r.erros)
     }
-    const v = parseFloat(valorServico.replace(',', '.'))
+    const v = parseFloat(valorEfetivo.replace(',', '.'))
     if (isNaN(v) || v <= 0) errs.valorServico = 'Valor deve ser maior que zero'
     if (!competencia) errs.competencia = 'Competência obrigatória'
 
@@ -370,7 +437,7 @@ export default function NovaNota() {
         servico: {
           codigo_nbs: codigoNbs.trim(),
           discriminacao: discriminacao.trim(),
-          valor: parseFloat(valorServico.replace(',', '.')),
+          valor: parseFloat(valorEfetivo.replace(',', '.')),
           // MEI/SN: alíquota não se aplica (recolhe ISS via DAS). Envia 0
           // para o backend manter o campo no DPS sem cobrar nada.
           aliquota_iss: pedeAliquota ? parseFloat(aliquotaIss.replace(',', '.')) : 0,
@@ -403,7 +470,9 @@ export default function NovaNota() {
         setNotaId(data.nota_id ?? '')
         // #308 — lembra o valor da hora para a próxima nota deste tomador
         const vh = modoHoras ? parseValorCentavos(valorHora) : null
-        if (vh !== null && vh > 0) salvarValorHoraTomador(documento, centavosParaValorUS(vh))
+        if (vh !== null && vh > 0 && empresaId) {
+          void salvarValorHoraTomador(empresaId, documento, centavosParaValorUS(vh))
+        }
         if (data.regime_tributario) {
           setUserRegime(data.regime_tributario as RegimeTributario)
         }
@@ -693,13 +762,29 @@ export default function NovaNota() {
                 {discriminacao.length - LIMITE_DESCRICAO_DPS}. Encurte o texto antes de emitir.
               </p>
             )}
+            {trechoEditado && (
+              <div className="flex flex-col sm:flex-row sm:items-center gap-2 rounded-lg border border-nota-processando/40 bg-nota-processando/10 px-3 py-2">
+                <p className="text-xs text-text-1 flex-1" role="status">
+                  O texto das horas foi editado; atualize a descrição.
+                </p>
+                <Button
+                  type="button"
+                  variant="secondary"
+                  size="sm"
+                  onClick={reaplicarTrechoPadrao}
+                  disabled={!calculoHoras?.totalCentavos}
+                >
+                  Reaplicar texto padrão
+                </Button>
+              </div>
+            )}
           </Field>
 
           <div className={`grid grid-cols-1 ${pedeAliquota ? 'sm:grid-cols-2' : ''} gap-4`}>
             <Field label="Valor do serviço (R$)" error={errors.valorServico}>
               <MoneyInput
                 className={`${inputCls} ${modoHoras ? 'opacity-70 cursor-not-allowed' : ''}`}
-                value={valorServico}
+                value={valorEfetivo}
                 onChange={setValorServico}
                 disabled={modoHoras}
                 aria-label="Valor do serviço"
