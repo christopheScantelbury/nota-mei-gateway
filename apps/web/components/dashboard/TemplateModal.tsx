@@ -106,6 +106,8 @@ export default function TemplateModal({ open, onClose, onSaved, initial }: Props
   const [isMei, setIsMei] = useState<boolean | null>(null)
   const [isSimplesNacional, setIsSimplesNacional] = useState<boolean | null>(null)
   const empresaResolved = isMei !== null
+  // 409 de /api/empresa/me: várias empresas e nenhuma escolhida (#308)
+  const [empresaNaoSelecionada, setEmpresaNaoSelecionada] = useState(false)
 
   // Detecta se o template está pronto pra usar em Link de Emissão
   const tomadorCompleto =
@@ -137,6 +139,7 @@ export default function TemplateModal({ open, onClose, onSaved, initial }: Props
         return r.ok ? r.json() : null
       })
       .then((d: { isMei?: boolean; isSimplesNacional?: boolean } | null | undefined) => {
+        setEmpresaNaoSelecionada(d === undefined)
         if (d === undefined) return
         setIsMei(Boolean(d?.isMei))
         setIsSimplesNacional(Boolean(d?.isSimplesNacional))
@@ -195,6 +198,14 @@ export default function TemplateModal({ open, onClose, onSaved, initial }: Props
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault()
     setApiError('')
+    // Sem persona resolvida, alíquota e webhook sairiam de valores que a
+    // pessoa não viu (ex.: alíquota padrão 2,0): não salva.
+    if (!empresaResolved) {
+      setApiError(empresaNaoSelecionada
+        ? 'Selecione a empresa antes de criar o template.'
+        : 'Aguarde carregar os dados da empresa.')
+      return
+    }
     if (!validate() || submitting) return
 
     setSubmit(true)
@@ -269,6 +280,11 @@ export default function TemplateModal({ open, onClose, onSaved, initial }: Props
           id="template-modal-form"
           className="flex-1 overflow-y-auto overscroll-contain px-6 py-4 space-y-4"
         >
+          {empresaNaoSelecionada && !apiError && (
+            <p role="alert" className="text-xs text-nota-rejeitada bg-nota-rejeitada/10 border border-nota-rejeitada/30 rounded-lg px-3 py-2">
+              Selecione a empresa antes de criar o template.
+            </p>
+          )}
           {apiError && (
             <p className="text-xs text-nota-rejeitada bg-nota-rejeitada/10 border border-nota-rejeitada/30 rounded-lg px-3 py-2">
               {apiError}
@@ -467,6 +483,7 @@ export default function TemplateModal({ open, onClose, onSaved, initial }: Props
             variant="primary"
             className="flex-1"
             loading={submitting}
+            disabled={submitting || !empresaResolved}
           >
             {submitting ? 'Salvando…' : isEdit ? 'Salvar alterações' : 'Criar template'}
           </Button>
