@@ -187,12 +187,14 @@ export default function StatusPage() {
           ))}
         </div>
 
-        {/* Incident history (static — no incidents) */}
+        {/* Incident history: ainda sem histórico publicado */}
         <div>
           <h2 className="font-display text-lg font-bold mb-4">Histórico de incidentes</h2>
           <div className="rounded-xl border border-navy-600 p-8 text-center">
-            <p className="text-nota-autorizada font-semibold text-sm">✓ Nenhum incidente nos últimos 30 dias</p>
-            <p className="text-text-2 text-xs mt-1">Uptime de 99,9% em todos os componentes críticos.</p>
+            <p className="text-text-2 text-sm">
+              Ainda não publicamos o histórico de incidentes nesta página. O estado acima vem do health check da API
+              e é atualizado a cada minuto.
+            </p>
           </div>
         </div>
 

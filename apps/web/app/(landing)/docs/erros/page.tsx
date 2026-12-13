@@ -1,3 +1,12 @@
+import type { Metadata } from 'next'
+
+export const metadata: Metadata = {
+  title: 'Erros da API e rejeições da NFS-e Nacional (E0014, E0166, E0625, E0714)',
+  description:
+    'Códigos de erro da API do NotaFácil e rejeições reais da Receita no padrão nacional da NFS-e: E0014, E0121, E0166, E0600, E0625, E0710 e E0714, com a causa e o que fazer.',
+  alternates: { canonical: '/docs/erros' },
+}
+
 export default function ErrosPage() {
   const errors = [
     {
@@ -80,19 +89,45 @@ export default function ErrosPage() {
     },
   ]
 
+  // Códigos reais da SEFIN Nacional já vistos em produção e tratados pelo
+  // NotaFácil na montagem da DPS (apps/api/internal/document/dps_builder.go,
+  // xmldsig.go e apps/api/internal/nfse/nacional_client.go).
   const receita = [
-    { codigo: 'E001', desc: 'CNPJ do prestador não habilitado para NFS-e Nacional' },
-    { codigo: 'E002', desc: 'Certificado digital inválido ou expirado' },
-    { codigo: 'E010', desc: 'CNPJ do tomador inválido ou não encontrado' },
-    { codigo: 'E011', desc: 'CPF do tomador inválido' },
-    { codigo: 'E020', desc: 'Código NBS inválido ou não autorizado para o prestador' },
-    { codigo: 'E021', desc: 'Discriminação do serviço muito curta (mínimo 10 caracteres)' },
-    { codigo: 'E030', desc: 'Valor do serviço menor que o mínimo permitido' },
-    { codigo: 'E031', desc: 'Alíquota ISS fora do intervalo permitido pelo município' },
-    { codigo: 'E040', desc: 'Competência inválida ou fora do período permitido' },
-    { codigo: 'E055', desc: 'Número RPS duplicado para este prestador' },
-    { codigo: 'E077', desc: 'Nota já cancelada — não é possível cancelar novamente' },
-    { codigo: 'E099', desc: 'Erro interno da Receita Federal — tente novamente' },
+    {
+      codigo: 'E0014',
+      quando: 'DPS já existe: a combinação de série, número, município e CNPJ desta DPS já gerou uma NFS-e. Costuma aparecer quando a mesma DPS é reenviada depois de um timeout.',
+      acao: 'O NotaFácil confere na Receita se a NFS-e existente é desta DPS e, se for, marca a nota como AUTORIZADA em vez de rejeitada. Não reemita a nota.',
+    },
+    {
+      codigo: 'E0121',
+      quando: 'Nome ou e-mail do prestador informados no grupo do prestador quando o próprio prestador emite a DPS. Esses dados já estão no cadastro do CNPJ.',
+      acao: 'O NotaFácil não envia nome nem e-mail do prestador. Nenhuma ação sua.',
+    },
+    {
+      codigo: 'E0166',
+      quando: 'ME ou EPP optante do Simples Nacional sem o regime de apuração dos tributos do Simples (regApTribSN).',
+      acao: 'O NotaFácil preenche o campo a partir do cadastro da empresa. Confira o regime tributário em Configurações.',
+    },
+    {
+      codigo: 'E0600',
+      quando: 'MEI informou a alíquota do ISS. O MEI recolhe o ISS em valor fixo no DAS, e o campo não pode ser enviado.',
+      acao: 'O NotaFácil omite a alíquota para MEI, mesmo que servico.aliquota_iss venha preenchido.',
+    },
+    {
+      codigo: 'E0625',
+      quando: 'ME ou EPP do Simples, com ISS apurado pelo Simples e sem retenção, informou a alíquota do ISS. Com ISS retido pelo tomador, a alíquota passa a ser obrigatória.',
+      acao: 'O NotaFácil envia ou omite a alíquota conforme a retenção do ISS na nota.',
+    },
+    {
+      codigo: 'E0710',
+      quando: 'MEI informou o percentual aproximado dos tributos do Simples Nacional. Para MEI esse percentual não pode ser informado.',
+      acao: 'O NotaFácil envia o indicador de tributos sem percentual para MEI.',
+    },
+    {
+      codigo: 'E0714',
+      quando: 'Arquivo enviado com erro na assinatura: o resumo assinado não confere com o XML. Acontece quando a canonicalização (C14N) trata errado quebras de linha e aspas, por exemplo numa discriminação com várias linhas.',
+      acao: 'O NotaFácil assina com a canonicalização correta. Discriminação com quebra de linha e aspas é aceita.',
+    },
   ]
 
   return (
@@ -143,31 +178,24 @@ export default function ErrosPage() {
 
       {/* Erros da Receita Federal */}
       <section className="space-y-4">
-        <h2 className="text-xl font-semibold">Erros da Receita Federal</h2>
+        <h2 className="text-xl font-semibold">Rejeições da Receita Federal (NFS-e Nacional)</h2>
         <p className="text-sm text-[#8AA0B8]">
-          Quando a Receita rejeita uma NFS-e, o campo <code className="text-[#00E8FF]">erro_codigo</code> no
-          webhook (e em <code className="text-[#00E8FF]">GET /v1/nfse/:id</code>) contém o código abaixo.
-          Lista completa em <code className="font-mono text-[#8AA0B8]">docs/receita-erros.md</code>.
+          Quando a Receita rejeita uma NFS-e, a resposta <code className="text-[#00E8FF]">RECEITA_REJECTION</code>,
+          o webhook e <code className="text-[#00E8FF]">GET /v1/nfse/:id</code> trazem{' '}
+          <code className="text-[#00E8FF]">erro_codigo</code> e <code className="text-[#00E8FF]">erro_descricao</code>{' '}
+          exatamente como a Receita devolveu. Os códigos abaixo são rejeições reais do ambiente nacional que já
+          vimos em produção e que o NotaFácil trata ao montar a DPS.
         </p>
-        <div className="overflow-x-auto">
-          <table className="w-full text-sm border-collapse">
-            <thead>
-              <tr className="border-b border-[#1E3050]">
-                <th className="text-left py-2 pr-6 text-[#8AA0B8] font-medium w-24">Código</th>
-                <th className="text-left py-2 text-[#8AA0B8] font-medium">Descrição</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-[#1E3050]">
-              {receita.map((r) => (
-                <tr key={r.codigo} className="hover:bg-[#142035]/40 transition-colors">
-                  <td className="py-2.5 pr-6">
-                    <code className="text-[#FF3232] font-mono">{r.codigo}</code>
-                  </td>
-                  <td className="py-2.5 text-[#8AA0B8]">{r.desc}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
+        <div className="space-y-2">
+          {receita.map((r) => (
+            <div key={r.codigo} className="bg-[#142035] border border-[#1E3050] rounded-xl p-4 space-y-2">
+              <code className="text-[#FF3232] font-mono text-sm font-bold">{r.codigo}</code>
+              <p className="text-sm text-[#EEF4FF]">{r.quando}</p>
+              <p className="text-sm text-[#8AA0B8]">
+                <span className="text-[#00C85A] font-medium">No NotaFácil: </span>{r.acao}
+              </p>
+            </div>
+          ))}
         </div>
       </section>
     </div>
