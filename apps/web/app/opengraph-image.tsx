@@ -117,7 +117,7 @@ export default async function OGImage() {
           <div style={{ display: 'flex', gap: 32, marginTop: 16 }}>
             {[
               { value: '< 2s', label: 'tempo médio emissão' },
-              { value: '99.9%', label: 'uptime SLA' },
+              { value: 'Padrão nacional', label: 'direto na Receita' },
               { value: '5 planos', label: 'a partir de grátis' },
             ].map((m) => (
               <div key={m.label} style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>

@@ -300,7 +300,7 @@ export default function GatewayLandingPage() {
                   'Atualizações automáticas quando a Receita muda',
                   'Certificado A1 cifrado com AES-256-GCM',
                   '5.000+ municípios cobertos',
-                  '99,9% uptime SLA monitorado',
+                  'Página de status pública',
                   'Suporte técnico em português',
                 ].map(item => (
                   <li key={item} className="flex items-start gap-2.5 text-sm text-text-2">
