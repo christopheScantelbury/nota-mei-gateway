@@ -35,8 +35,7 @@ const FEATURE_TABLE_STATIC = [
   { feature: 'Chaves de API',           trial: '—',    starter: '—',       basic: '—',          pro: '✓',         business: '✓' },
   { feature: 'Notificações automáticas', trial: '—',   starter: '—',       basic: '—',          pro: '✓',         business: '✓' },
   { feature: 'Histórico de notas',      trial: '3m',   starter: '12m',     basic: 'Ilimitado',  pro: 'Ilimitado', business: 'Ilimitado' },
-  { feature: 'SLA contratual',          trial: '—',    starter: '—',       basic: '—',          pro: '99,9%',     business: '99,9%+crédito' },
-  { feature: 'Suporte',                 trial: 'E-mail', starter: 'E-mail', basic: 'Prioritário', pro: 'Chat',    business: '24/7' },
+  { feature: 'Suporte',                 trial: 'E-mail', starter: 'E-mail', basic: 'Prioritário', pro: 'Chat',    business: 'Chat' },
 ]
 
 // ── FAQ ───────────────────────────────────────────────────────────────────────
@@ -60,7 +59,7 @@ const FAQ = [
   },
   {
     q: 'Como funciona o certificado digital A1?',
-    a: 'O certificado A1 (.pfx/.p12) é necessário para assinar os XMLs de NFS-e. Você faz o upload uma vez no cadastro. Ele é armazenado cifrado no AWS Secrets Manager e nunca é salvo em disco.',
+    a: 'O certificado A1 (.pfx/.p12) é necessário para assinar os XMLs de NFS-e. Você faz o upload uma vez no cadastro. Ele fica cifrado com AES-256-GCM no nosso banco de dados e só é aberto em memória para assinar as notas.',
   },
   {
     q: 'O serviço cobre todos os municípios?',

@@ -6,7 +6,7 @@ import { useReducedMotion } from 'framer-motion'
 // ── Métricas ─────────────────────────────────────────────────────────────────
 // Cada stat tem um rótulo inteiro (display) e um valor numérico para animação.
 // A animação substitui apenas a parte numérica — prefix/suffix ficam fixos,
-// garantindo que nunca apareça "0.9%" em vez de "99.9%".
+// garantindo que nunca apareça "000+" em vez de "5.000+".
 const stats = [
   {
     prefix: '< ',
@@ -17,10 +17,10 @@ const stats = [
   },
   {
     prefix: '',
-    value: 99,
-    suffix: '.9%',
-    display: '99.9%',
-    label: 'uptime SLA',
+    value: 5,
+    suffix: '',
+    display: '5',
+    label: 'notas grátis para testar',
   },
   {
     prefix: '',
@@ -75,7 +75,7 @@ function StatCard({
 }
 
 const securityItems = [
-  { icon: '🔒', label: 'Certificado A1 nunca em disco', desc: 'Armazenado e decriptado em memória via AWS Secrets Manager' },
+  { icon: '🔒', label: 'Certificado A1 cifrado', desc: 'Cifrado com AES-256-GCM e aberto só em memória para assinar' },
   { icon: '🛡️', label: 'API Keys hasheadas (SHA-256)',  desc: 'A chave real nunca é armazenada no banco de dados' },
   { icon: '⚖️', label: 'Conforme LGPD',                desc: 'Dados processados exclusivamente no território nacional' },
   { icon: '🔐', label: 'mTLS com a Receita Federal',   desc: 'Conexão mutuamente autenticada com o serviço federal' },

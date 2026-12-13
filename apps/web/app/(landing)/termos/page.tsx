@@ -9,7 +9,7 @@ export const metadata: Metadata = {
   robots: { index: true, follow: true },
 }
 
-const LAST_UPDATE = '03 de maio de 2026'
+const LAST_UPDATE = '28 de novembro de 2026'
 const COMPANY = 'ScantelburyDevs'
 const EMAIL   = 'legal@emitirnotafacil.com.br'
 const SITE    = 'emitirnotafacil.com.br'
@@ -117,7 +117,8 @@ export default function TermosPage() {
             <h2 className="text-text-1 text-lg font-semibold font-display mb-3">6. Certificado digital</h2>
             <p>
               Para emissão de NFS-e, é necessário o upload do certificado digital A1 do MEI. O certificado
-              é armazenado de forma cifrada no AWS Secrets Manager. Você é responsável pela validade e
+              é armazenado cifrado (AES-256-GCM) no nosso banco de dados e só é aberto em memória para
+              assinar as notas. Você é responsável pela validade e
               autorização de uso do certificado. Não nos responsabilizamos por emissões rejeitadas por
               certificado expirado, revogado ou com dados divergentes.
             </p>
@@ -127,7 +128,7 @@ export default function TermosPage() {
             <h2 className="text-text-1 text-lg font-semibold font-display mb-3">7. Disponibilidade</h2>
             <p>
               Buscamos manter disponibilidade de 99,9% mensais. No entanto, o Serviço pode ficar
-              temporariamente indisponível por manutenção, falhas de terceiros (Receita Federal, AWS,
+              temporariamente indisponível por manutenção, falhas de terceiros (Receita Federal, Railway,
               Supabase) ou eventos fora de nosso controle. Não nos responsabilizamos por emissões não
               realizadas durante indisponibilidades.
             </p>

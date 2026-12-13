@@ -225,7 +225,7 @@ export default function MeiLandingPage() {
               {
                 icon: '🔒',
                 title: 'Seguro igual banco',
-                desc: 'Seu certificado fica criptografado com AWS KMS. Ninguém, nem nossa equipe, acessa o conteúdo.',
+                desc: 'Seu certificado fica criptografado e só é aberto na hora de assinar a sua nota.',
               },
               {
                 icon: '⚖️',
