@@ -275,4 +275,56 @@ describe('#308 — nova nota calculada por horas', () => {
     expect((enviados[0].body.servico as { valor: number }).valor).toBe(4500)
     expect(window.localStorage.getItem(CHAVE_STORAGE_VALOR_HORA)).toBeNull()
   })
+
+  describe('"Manter minha descrição como está" vale só para o estado confirmado', () => {
+    const caixa = () => screen.getByRole('checkbox', { name: /Manter minha descrição/ }) as HTMLInputElement
+
+    it('marcar e editar a descrição: desmarca e bloqueia', async () => {
+      const user = userEvent.setup()
+      await formularioCompletoComHoras(user)
+      await editarTrechoEMudarHoras(user, '40')
+      await user.click(caixa())
+      expect(caixa().checked).toBe(true)
+
+      await user.type(descricao(), ' extra')
+      expect(caixa().checked).toBe(false)
+      await user.click(screen.getByRole('button', { name: 'Emitir nota' }))
+      expect(screen.getByText(BLOQUEIO)).toBeTruthy()
+      expect(enviados).toHaveLength(0)
+    })
+
+    it('marcar e voltar as horas ao valor original (de uma vez): desmarca e continua bloqueado', async () => {
+      const user = userEvent.setup()
+      await formularioCompletoComHoras(user)
+      await editarTrechoEMudarHoras(user, '40')
+      await user.click(caixa())
+
+      const horas = screen.getByPlaceholderText('37,5')
+      await user.clear(horas)
+      await user.click(horas)
+      await user.paste('37,5') // mesmo trecho do último gerado: não passa por trecho !== ultimo
+      expect(caixa().checked).toBe(false)
+      expect(valorServico()).toBe('4.500,00')
+      await user.click(screen.getByRole('button', { name: 'Emitir nota' }))
+      expect(enviados).toHaveLength(0)
+
+      // confirmando de novo, libera com o estado coerente
+      await user.click(caixa())
+      await user.click(screen.getByRole('button', { name: 'Emitir nota' }))
+      await waitFor(() => expect(enviados).toHaveLength(1))
+      const servico = enviados[0].body.servico as { valor: number; discriminacao: string }
+      expect(servico.valor).toBe(4500)
+      expect(servico.discriminacao).toBe(EDITADA)
+    })
+
+    it('marcar e enviar sem mudar nada: libera', async () => {
+      const user = userEvent.setup()
+      await formularioCompletoComHoras(user)
+      await editarTrechoEMudarHoras(user, '40')
+      await user.click(caixa())
+      await user.click(screen.getByRole('button', { name: 'Emitir nota' }))
+      await waitFor(() => expect(enviados).toHaveLength(1))
+      expect((enviados[0].body.servico as { valor: number }).valor).toBe(4800)
+    })
+  })
 })

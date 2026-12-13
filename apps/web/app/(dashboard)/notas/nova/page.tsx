@@ -23,6 +23,7 @@ import {
   formatarHoras,
   lerValorHoraTomador,
   montarTrechoHoras,
+  parseHorasCentesimos,
   parseValorCentavos,
   salvarValorHoraTomador,
   sanitizarHoras,
@@ -48,6 +49,28 @@ function validarCPF(cpf: string): boolean {
   const r1 = (calc(9) * 10) % 11
   const r2 = (calc(10) * 10) % 11
   return parseInt(d[9]) === (r1 > 9 ? 0 : r1) && parseInt(d[10]) === (r2 > 9 ? 0 : r2)
+}
+
+// #308 — estado confirmado em "Manter minha descrição como está"
+interface RetratoConfirmacao {
+  descricao: string
+  horas: string
+  valorHora: string
+  competencia: string
+}
+
+// Horas e valor comparados pelo número (o MoneyInput troca "120" por
+// "120.00" no blur, e isso não é mudança); descrição e competência, pelo texto.
+function mesmoRetrato(a: RetratoConfirmacao, b: RetratoConfirmacao): boolean {
+  const mesmoNumero = (x: string, y: string, parse: (t: string) => number | null) => {
+    const nx = parse(x)
+    const ny = parse(y)
+    return nx !== null && ny !== null ? nx === ny : x === y
+  }
+  return a.descricao === b.descricao
+    && a.competencia === b.competencia
+    && mesmoNumero(a.horas, b.horas, parseHorasCentesimos)
+    && mesmoNumero(a.valorHora, b.valorHora, parseValorCentavos)
 }
 
 // ── Field + Label ─────────────────────────────────────────────────────────────
@@ -108,7 +131,10 @@ export default function NovaNota() {
   // a descrição e o valor podem divergir, então a emissão fica bloqueada até
   // reaplicar o texto padrão ou marcar "Manter minha descrição como está".
   const [mudouAposEdicao, setMudouAposEdicao] = useState(false)
-  const [manterDescricao, setManterDescricao] = useState(false)
+  // "Manter minha descrição como está" vale só para o estado confirmado:
+  // retrato de descrição, horas, valor da hora e competência no momento em
+  // que a caixa foi marcada. Qualquer diferença desmarca a caixa.
+  const [confirmacaoManter, setConfirmacaoManter] = useState<RetratoConfirmacao | null>(null)
   // Escopo da memória do valor da hora (vem de /api/empresa/me)
   const [empresaId, setEmpresaId] = useState<string | null>(null)
   // Valores atuais para os carregamentos assíncronos (?de=, ?template=,
@@ -311,7 +337,7 @@ export default function NovaNota() {
       // editado e os números mudaram: a descrição fica como está, a tela
       // avisa e a emissão fica bloqueada; a caixa "manter" volta a desmarcar
       setMudouAposEdicao(true)
-      setManterDescricao(false)
+      setConfirmacaoManter(null)
     }
     return true
   }
@@ -333,14 +359,14 @@ export default function NovaNota() {
       setDiscriminacao(aplicarTrechoHoras(descricaoBase, calc.trecho))
       setUltimoTrecho(calc.trecho)
       setMudouAposEdicao(false)
-      setManterDescricao(false)
+      setConfirmacaoManter(null)
       setValorServico(centavosParaValorUS(calc.totalCentavos))
       return
     }
     setDiscriminacao(descricaoBase)
     setUltimoTrecho(null) // descrição nova: o próximo cálculo aplica o trecho do zero
     setMudouAposEdicao(false)
-    setManterDescricao(false)
+    setConfirmacaoManter(null)
     // No modo horas com cálculo incompleto, esse valor só aparece se o usuário
     // voltar para "Valor fixo" (valorEfetivo usa a multiplicação).
     if (valorBase !== null) setValorServico(valorBase)
@@ -352,7 +378,7 @@ export default function NovaNota() {
     setDiscriminacao(aplicarTrechoHoras(discriminacao, calc.trecho))
     setUltimoTrecho(calc.trecho)
     setMudouAposEdicao(false)
-    setManterDescricao(false)
+    setConfirmacaoManter(null)
   }
 
   function alternarModoHoras(ativo: boolean) {
@@ -390,12 +416,14 @@ export default function NovaNota() {
     ? (calculoHoras?.totalCentavos != null ? centavosParaValorUS(calculoHoras.totalCentavos) : '')
     : valorServico
   const trechoEditado = modoHoras && ultimoTrecho !== null && !discriminacao.includes(ultimoTrecho)
+  const retratoAtual: RetratoConfirmacao = { descricao: discriminacao, horas: horasTexto, valorHora, competencia }
+  const manterDescricao = confirmacaoManter !== null && mesmoRetrato(confirmacaoManter, retratoAtual)
   const emissaoBloqueadaPorTrecho = trechoEditado && mudouAposEdicao && !manterDescricao
   // Se o usuário desfaz a edição (o trecho volta ao texto), some o bloqueio
   useEffect(() => {
     if (!trechoEditado) {
       setMudouAposEdicao(false)
-      setManterDescricao(false)
+      setConfirmacaoManter(null)
     }
   }, [trechoEditado])
   const descricaoPassouLimite = discriminacao.length > LIMITE_DESCRICAO_DPS
@@ -799,7 +827,7 @@ export default function NovaNota() {
                         type="checkbox"
                         className="mt-0.5 h-4 w-4 accent-brand-cyan"
                         checked={manterDescricao}
-                        onChange={e => setManterDescricao(e.target.checked)}
+                        onChange={e => setConfirmacaoManter(e.target.checked ? retratoAtual : null)}
                       />
                       <span>
                         Manter minha descrição como está

@@ -130,8 +130,14 @@ export default function TemplateModal({ open, onClose, onSaved, initial }: Props
     // Só re-fetch se ainda não temos a persona resolvida (mantém cache entre aberturas)
     if (empresaResolved) return
     fetch('/api/empresa/me')
-      .then(r => r.ok ? r.json() : null)
-      .then((d: { isMei?: boolean; isSimplesNacional?: boolean } | null) => {
+      .then(r => {
+        // 409 EMPRESA_NAO_SELECIONADA (várias empresas, nenhuma escolhida):
+        // a persona fica não resolvida (null), sem mostrar campos de não-MEI.
+        if (r.status === 409) return undefined
+        return r.ok ? r.json() : null
+      })
+      .then((d: { isMei?: boolean; isSimplesNacional?: boolean } | null | undefined) => {
+        if (d === undefined) return
         setIsMei(Boolean(d?.isMei))
         setIsSimplesNacional(Boolean(d?.isSimplesNacional))
       })
