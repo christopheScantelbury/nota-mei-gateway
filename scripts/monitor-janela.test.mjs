@@ -2,7 +2,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import {
-  calcularJanela, lerCobertura, marcadorCobertura, planejarContagem, ultimaExecucaoOk, unirTrechos, MAX_TRECHOS, TETO_HORAS, TITULO_AUTOMATICO,
+  calcularJanela, coberturaContinua, execucoesAutomaticas, lerCobertura, marcadorCobertura, planejarContagem, ultimaExecucaoOk, unirTrechos, MAX_TRECHOS, TETO_HORAS, TITULO_AUTOMATICO,
 } from './monitor-janela.mjs'
 
 // Execução agendada para :23, atrasada para 14:41 UTC.
@@ -164,6 +164,54 @@ test('ultimaExecucaoOk: limite de páginas esgotado → erro (o script sai com e
   const { gh, paginas } = ghPaginado([...manuais(500), run(10, TITULO_AUTOMATICO, '2026-12-01T09:23:00Z')])
   await assert.rejects(ultimaExecucaoOk(gh, 'dono/repo', 1), /nenhuma execução automática verde nas últimas 500/)
   assert.deepEqual(paginas, [1, 2, 3, 4, 5])
+})
+
+// ─── Cobertura contínua provada pela lista de execuções (Revisor, 8793d3a) ───
+
+const hh = (n) => new Date(Date.UTC(2026, 11, 13) + n * 3600_000)
+const continua = (horas, F, D) => coberturaContinua(horas.map(hh), hh(F), hh(D))
+
+test('coberturaContinua: automáticas verdes de h0 ≤ F até D, saltos ≤ 48 h → liga', () => {
+  assert.equal(continua([10, 11, 12, 13], 10, 13), true)
+  assert.equal(continua([16, 33], 16, 33), true) // um salto de 17 h
+  assert.equal(continua([8, 12], 10, 12), true) // h0 antes de F
+  assert.equal(continua([13, 11, 12, 10, 12], 10, 13), true) // fora de ordem e repetida
+  assert.equal(continua([0, 48], 0, 48), true) // exatamente 48 h ainda não corta
+  assert.equal(continua([], 13, 13), true) // nada entre F e D
+})
+
+test('coberturaContinua: sem execução em h0 ≤ F, salto > 48 h ou D fora da lista → não liga', () => {
+  assert.equal(continua([13], 10, 13), false) // caso do Revisor: só a primeira automática (sem histórico)
+  assert.equal(continua([11, 12, 13], 10, 13), false) // falta a execução que leu até F
+  assert.equal(continua([0, 49, 50], 0, 50), false) // salto de 49 h: janela cortada
+  assert.equal(continua([10, 11, 12], 10, 13), false) // D não é uma automática verde
+})
+
+test('execucoesAutomaticas: pagina sob demanda até F e reaproveita as páginas lidas', async () => {
+  const automaticas = Array.from({ length: 250 }, (_, i) => run(9000 - i, TITULO_AUTOMATICO, hh(300 - i).toISOString()))
+  const { gh, paginas } = ghPaginado(automaticas)
+  const ex = execucoesAutomaticas(gh, 'dono/repo', 1)
+  assert.equal(await ex.ultima(), hh(300).toISOString())
+  assert.deepEqual(paginas, [1])
+  assert.equal(await ex.continua(hh(290), hh(300)), true)
+  assert.deepEqual(paginas, [1]) // já estava na primeira página
+  assert.equal(await ex.continua(hh(120), hh(300)), true)
+  assert.deepEqual(paginas, [1, 2])
+})
+
+test('execucoesAutomaticas: paginação que não alcança F ou API fora → não liga', async () => {
+  const automaticas = Array.from({ length: 600 }, (_, i) => run(9000 - i, TITULO_AUTOMATICO, hh(600 - i).toISOString()))
+  const { gh, paginas } = ghPaginado(automaticas)
+  const ex = execucoesAutomaticas(gh, 'dono/repo', 1)
+  assert.equal(await ex.ultima(), hh(600).toISOString())
+  assert.equal(await ex.continua(hh(50), hh(600)), false) // F está na página 6
+  assert.deepEqual(paginas, [1, 2, 3, 4, 5])
+
+  let chamadas = 0
+  const ghFalha = async () => (++chamadas === 1 ? { status: 200, body: { workflow_runs: automaticas.slice(0, 100) } } : { status: 502, body: null })
+  const ex2 = execucoesAutomaticas(ghFalha, 'dono/repo', 1)
+  await ex2.ultima()
+  assert.equal(await ex2.continua(hh(50), hh(600)), false)
 })
 
 // ─── Falha da API e intervalo já contado ────────────────────────────────────

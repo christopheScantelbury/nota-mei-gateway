@@ -333,3 +333,71 @@ test('janela cortada em 48 h não liga: a releitura manual que cobre o buraco so
   assert.equal(total(r.estado.issues[0]), 3)
   assert.equal(contado(r.estado.issues[0]), cob([hora(10, 10), hora(13, 10)]))
 })
+
+// ─── Ligar só com cobertura contínua provada pelas execuções (Revisor, 8793d3a) ─
+// A automática só liga o fim da cobertura (F) ao `desde` quando há automáticas
+// verdes de h0 ≤ F até `desde`, com saltos de no máximo 48 h.
+
+test('primeira automática sem histórico com a issue quieta: a seguinte não liga; a releitura de 24 h soma [10 h, 12 h)', () => {
+  const { executar } = cenario({ eventos: eventos('K', 9.5, 11.5, 13.5) })
+  const m = executar(hora(13, 10.4), { horas: '1' }) // manual [9 h, 10 h): abre K
+  assert.equal(total(m.estado.issues[0]), 1)
+  const a1 = executar(hora(13, 13.4)) // primeira automática, sem histórico: [12 h, 13 h), K quieto
+  assert.equal(a1.status, 0)
+  assert.match(a1.saida, /\(1 h, sem-execucao-anterior\)/)
+  assert.equal(contado(a1.estado.issues[0]), cob([hora(13, 9), hora(13, 10)])) // não tocou na issue
+  const a2 = executar(hora(13, 14.4)) // [13 h, 14 h): K volta
+  assert.equal(a2.status, 0)
+  assert.match(a2.saida, /\(1 h, ultima-execucao\)/)
+  assert.equal(total(a2.estado.issues[0]), 2)
+  assert.equal(contado(a2.estado.issues[0]), cob([hora(13, 9), hora(13, 10)], [hora(13, 13), hora(13, 14)]))
+
+  const r = executar(hora(13, 14.6), { horas: '24' }) // [12/12 14 h, 13/12 14 h): soma o 11h30
+  assert.equal(r.status, 0)
+  assert.equal(total(r.estado.issues[0]), 3)
+  assert.equal(contado(r.estado.issues[0]), cob([hora(12, 14), hora(13, 14)]))
+})
+
+test('janela cortada em 48 h seguida de automática normal: a normal não liga o buraco', () => {
+  const C = (d, h) => ({ fp: 'C', t: hora(d, h) })
+  const { executar } = cenario({ eventos: [C(10, 21.5), C(11, 5.5), C(13, 10.5)] })
+  assert.equal(executar(hora(10, 22.4)).status, 0) // [10/12 21 h, 22 h): abre C
+  const corte = executar(hora(13, 10.4)) // corta em [11/12 10 h, 13/12 10 h): C quieto
+  assert.match(corte.saida, /a janela foi cortada em 48 h/)
+  assert.equal(contado(corte.estado.issues[0]), cob([hora(10, 21), hora(10, 22)]))
+  const a = executar(hora(13, 11.4)) // [13/12 10 h, 11 h): C volta; o salto de 60 h quebra a cadeia
+  assert.equal(a.status, 0)
+  assert.equal(total(a.estado.issues[0]), 2)
+  assert.equal(contado(a.estado.issues[0]), cob([hora(10, 21), hora(10, 22)], [hora(13, 10), hora(13, 11)]))
+
+  const r = executar(hora(13, 11.6), { horas: '72' }) // soma o 11/12 5h30, que estava no buraco
+  assert.equal(r.status, 0)
+  assert.equal(total(r.estado.issues[0]), 3)
+  assert.equal(contado(r.estado.issues[0]), cob([hora(10, 11), hora(13, 11)]))
+})
+
+// Issue coberta em [1/12 0 h, 1 h); automáticas verdes de 1/12 0h24 em diante,
+// sem salto acima de 48 h; o erro volta em [D, D + 1 h).
+function cadeiaLonga(n, passo) {
+  const issue = {
+    number: 1, state: 'open',
+    body: `<!-- prod-monitor:fp=T -->\n<!-- stats -->\n<!-- total=3 -->\n<!-- contado=[${hora(1, 0)},${hora(1, 1)}) -->\n<!-- /stats -->`,
+  }
+  const ultimo = 1.4 + (n - 1) * passo
+  const D = Math.floor(ultimo)
+  const c = cenario({ eventos: [{ fp: 'T', t: hora(1, D + 0.5) }], issues: [issue] })
+  c.adicionarRuns([0.4, ...Array.from({ length: n }, (_, i) => 1.4 + i * passo)]
+    .map((h, i) => ({ id: 10000 + i, display_title: 'Monitor de produção', run_started_at: hora(1, h) })))
+  const r = c.executar(hora(1, D + 1.4))
+  assert.equal(r.status, 0)
+  assert.equal(total(r.estado.issues[0]), 4)
+  return { r, D }
+}
+
+test('paginação das execuções que não alcança F: não liga', () => {
+  const { r, D } = cadeiaLonga(600, 0.5) // 601 automáticas; 5 páginas de 100 não chegam a 1/12
+  assert.equal(contado(r.estado.issues[0]), cob([hora(1, 0), hora(1, 1)], [hora(1, D), hora(1, D + 1)]))
+  // Controle: a mesma cadeia em 100 execuções cabe nas páginas e liga.
+  const c = cadeiaLonga(100, 3)
+  assert.equal(contado(c.r.estado.issues[0]), cob([hora(1, 0), hora(1, c.D + 1)]))
+})

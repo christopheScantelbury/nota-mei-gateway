@@ -22,7 +22,7 @@
 
 import { resolve4 } from 'node:dns/promises'
 import https from 'node:https'
-import { calcularJanela, lerCobertura, marcadorCobertura, planejarContagem, ultimaExecucaoOk } from './monitor-janela.mjs'
+import { calcularJanela, execucoesAutomaticas, lerCobertura, marcadorCobertura, planejarContagem } from './monitor-janela.mjs'
 
 const {
   MONITOR_URL = 'https://www.emitirnotafacil.com.br',
@@ -72,9 +72,10 @@ const automatica = !HORAS?.trim()
 let ultimaExecucao = null
 let semHistorico = false
 let falhaApi = false
+const execucoes = execucoesAutomaticas(gh, GITHUB_REPOSITORY, GITHUB_RUN_ID)
 if (automatica) {
   try {
-    ultimaExecucao = await ultimaExecucaoOk(gh, GITHUB_REPOSITORY, GITHUB_RUN_ID)
+    ultimaExecucao = await execucoes.ultima()
     semHistorico = !ultimaExecucao
   } catch (e) {
     falhaApi = true
@@ -89,8 +90,9 @@ try {
 }
 const { desde, ate } = janela
 // Só a automática emendada na execução verde anterior, e não cortada em 48 h,
-// liga a cobertura das issues até `desde` (ver planejarContagem).
-const JANELA_LIGA = janela.origem === 'ultima-execucao' && !janela.cortada
+// pode ligar a cobertura de uma issue até `desde`, e só quando a lista de
+// execuções prova que o buraco foi lido (ver coberturaContinua).
+const JANELA_PODE_LIGAR = janela.origem === 'ultima-execucao' && !janela.cortada
 if (janela.aviso) console.log(`::warning title=Janela do monitor::${janela.aviso}`)
 if (semHistorico) {
   console.log('::warning title=Janela do monitor::Nenhuma execução automática bem-sucedida anterior encontrada; usando 1 h.')
@@ -297,7 +299,10 @@ for (const a of achados) {
     let ocorrencias = a.ocorrencias ?? 1
     let cobertos = [[desde, ate]]
     if (a.total_absoluto == null && !a.instantaneo) {
-      const plano = planejarContagem({ desde, ate, cobertos: lerCobertura(issue.body ?? ''), liga: JANELA_LIGA })
+      const cobertura = lerCobertura(issue.body ?? '')
+      const fim = cobertura?.at(-1)?.[1]
+      const liga = JANELA_PODE_LIGAR && fim != null && fim < desde && await execucoes.continua(fim, desde)
+      const plano = planejarContagem({ desde, ate, cobertos: cobertura, liga })
       try {
         ocorrencias = 0
         for (const [de, ateTrecho] of plano.aSomar) {

@@ -98,16 +98,16 @@ export function calcularJanela({ agora, horasManual, ultimaExecucao, falhaApi = 
  *   48 h viram trechos separados: o buraco antes delas continua "não contado",
  *   e uma releitura que o cubra soma o que houver nele.
  *
- * Única janela que `liga`: a automática 'ultima-execucao' não cortada. Ela é
- * emendada na execução verde anterior, então o buraco entre o fim do último
- * trecho e `desde` já foi lido sem este erro (ele ficou quieto): esse buraco
- * entra na cobertura sem somar nada.
+ * Ligar (`liga`): o buraco entre o fim do último trecho (F) e `desde` (D) entra
+ * na cobertura sem somar nada só quando a lista de execuções PROVA que ele foi
+ * lido sem este erro (ele ficou quieto): ver coberturaContinua. Só a janela
+ * automática 'ultima-execucao' não cortada pode ligar; as outras nunca ligam.
  *
  * Limitação residual: a lista guarda no máximo MAX_TRECHOS trechos; passando
  * disso, os dois mais antigos são unidos e o buraco entre eles passa a contar
- * como coberto. O mesmo vale para o período que o corte de 48 h pulou (já
- * avisado como perdido) quando uma janela posterior liga sobre ele. Nos dois
- * casos, uma releitura manual futura daquele buraco não soma nada: o total pode
+ * como coberto. Quando a paginação das execuções não alcança F, a janela não
+ * liga e vira trecho separado, o que aproxima a lista desse limite. Nos dois
+ * casos, uma releitura manual futura do buraco unido não soma nada: o total pode
  * ficar a menos, nunca a mais, e a criação de issues não é afetada.
  *
  * Compatibilidade: sem marca (issue de antes desta versão) soma a janela
@@ -155,7 +155,7 @@ export function marcadorCobertura(trechos) {
  * @param {Date} p.desde
  * @param {Date} p.ate
  * @param {[Date, Date][]|null} [p.cobertos] cobertura atual (lerCobertura)
- * @param {boolean} [p.liga] janela 'ultima-execucao' não cortada
+ * @param {boolean} [p.liga] buraco até `desde` provado lido (coberturaContinua)
  * @returns {{ aSomar: [Date, Date][], cobertos: [Date, Date][] }}
  */
 export function planejarContagem({ desde, ate, cobertos = null, liga = false }) {
@@ -180,19 +180,78 @@ export function planejarContagem({ desde, ate, cobertos = null, liga = false }) 
 }
 
 /**
- * Início da última execução automática bem-sucedida do monitor, sem contar a atual.
+ * O buraco [F, D) foi lido por execuções automáticas verdes?
+ *
+ * Cada automática verde em hi leu [h(i-1), hi), em que h(i-1) é a hora cheia da
+ * automática verde anterior, desde que hi − h(i-1) ≤ TETO_HORAS (acima disso a
+ * janela foi cortada e o começo não foi lido). Então [F, D) está provado lido
+ * quando há horas h0 ≤ F < h1 < … < hn = D, todas de automáticas verdes
+ * consecutivas, com cada salto ≤ TETO_HORAS. Sem isso (falta uma execução em
+ * h0 ≤ F, há um salto maior ou a lista não chega até F), não liga.
+ *
+ * @param {Date[]} horas horas cheias das automáticas verdes (qualquer ordem)
+ * @param {Date} F fim do último trecho da cobertura
+ * @param {Date} D `desde` da janela atual
+ */
+export function coberturaContinua(horas, F, D) {
+  if (!(F < D)) return true // nada entre os dois
+  const ts = [...new Set(horas.map((x) => x.getTime()).filter(Number.isFinite))].sort((a, b) => b - a)
+  let i = ts.indexOf(D.getTime())
+  if (i < 0) return false
+  for (; i + 1 < ts.length; i++) {
+    if (ts[i] - ts[i + 1] > TETO_HORAS * HORA_MS) return false
+    if (ts[i + 1] <= F.getTime()) return true
+  }
+  return false
+}
+
+/**
+ * Lista paginada das execuções automáticas verdes do monitor, sem a atual, lida
+ * sob demanda (mais recentes primeiro) e compartilhada entre as issues.
  * @param {(path: string) => Promise<{status: number, body: any}|null>} gh
+ */
+export function execucoesAutomaticas(gh, repo, runIdAtual, { porPagina = RUNS_POR_PAGINA, maxPaginas = RUNS_MAX_PAGINAS } = {}) {
+  const inicios = [] // run_started_at, na ordem da API
+  let pagina = 0
+  let fim = false
+  async function proxima() {
+    const r = await gh(`/repos/${repo}/actions/workflows/monitor-prod.yml/runs?status=success&per_page=${porPagina}&page=${pagina + 1}`)
+    if (r?.status !== 200) throw new Error(`lista de execuções respondeu ${r?.status ?? 'vazio'}`)
+    pagina++
+    const lista = r.body?.workflow_runs ?? []
+    for (const x of lista) {
+      if (String(x.id) !== String(runIdAtual ?? '') && x.display_title === TITULO_AUTOMATICO) inicios.push(x.run_started_at ?? x.created_at ?? null)
+    }
+    if (lista.length < porPagina) fim = true
+  }
+  const horas = () => inicios.filter(Boolean).map(horaCheia)
+  return {
+    /** @returns {Promise<string|null>} início da última automática verde, ou null se nunca houve */
+    async ultima() {
+      while (!inicios.length) {
+        if (fim) return null
+        // Muitas execuções manuais/dry run seguidas: não dá para saber onde parou.
+        if (pagina >= maxPaginas) throw new Error(`nenhuma execução automática verde nas últimas ${porPagina * maxPaginas} execuções bem-sucedidas`)
+        await proxima()
+      }
+      return inicios[0]
+    },
+    /** coberturaContinua com a lista; pagina até F se preciso. Erro ou limite de páginas = não liga. */
+    async continua(F, D) {
+      try {
+        while (!fim && pagina < maxPaginas && !horas().some((x) => x <= F)) await proxima()
+      } catch {
+        return false
+      }
+      return coberturaContinua(horas(), F, D)
+    },
+  }
+}
+
+/**
+ * Início da última execução automática bem-sucedida do monitor, sem contar a atual.
  * @returns {Promise<string|null>} ISO de run_started_at, ou null se não houver
  */
-export async function ultimaExecucaoOk(gh, repo, runIdAtual, { porPagina = RUNS_POR_PAGINA, maxPaginas = RUNS_MAX_PAGINAS } = {}) {
-  for (let pagina = 1; pagina <= maxPaginas; pagina++) {
-    const r = await gh(`/repos/${repo}/actions/workflows/monitor-prod.yml/runs?status=success&per_page=${porPagina}&page=${pagina}`)
-    if (r?.status !== 200) throw new Error(`lista de execuções respondeu ${r?.status ?? 'vazio'}`)
-    const lista = r.body?.workflow_runs ?? []
-    const run = lista.find((x) => String(x.id) !== String(runIdAtual ?? '') && x.display_title === TITULO_AUTOMATICO)
-    if (run) return run.run_started_at ?? run.created_at ?? null
-    if (lista.length < porPagina) return null // fim da lista: nunca houve execução automática verde
-  }
-  // Muitas execuções manuais/dry run seguidas: não dá para saber onde parou.
-  throw new Error(`nenhuma execução automática verde nas últimas ${porPagina * maxPaginas} execuções bem-sucedidas`)
+export async function ultimaExecucaoOk(gh, repo, runIdAtual, opcoes) {
+  return execucoesAutomaticas(gh, repo, runIdAtual, opcoes).ultima()
 }
