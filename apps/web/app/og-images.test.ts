@@ -11,7 +11,10 @@ type ModuloImagem = { default: () => Response | Promise<Response> }
 const modulos = import.meta.glob<ModuloImagem>('./**/{opengraph,twitter}-image.tsx', { eager: true })
 const ASSINATURA_PNG = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]
 
-describe('imagens de compartilhamento', () => {
+// Pulado só no Windows (#323): o @vercel/og embutido no Next monta a URL file://
+// da fonte noto-sans com path.join, que no Windows usa "\" e gera "Invalid URL".
+// No Linux (CI e Vercel) roda normalmente.
+describe.skipIf(process.platform === 'win32')('imagens de compartilhamento', () => {
   it('encontra as imagens da raiz', () => {
     expect(Object.keys(modulos)).toEqual(
       expect.arrayContaining(['./opengraph-image.tsx', './twitter-image.tsx']),
