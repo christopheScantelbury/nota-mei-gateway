@@ -285,7 +285,8 @@ test('issue antiga sem marca (criada pela versão em produção) continua somand
   const issue = executar(hora(13, 22.4)).estado.issues[0]
   assert.equal(total(issue), 10)
   assert.equal(ultimaVista(issue), fmtSP(hora(13, 20.5)))
-  assert.equal(contado(issue), cob([hora(13, 14), hora(13, 21)])) // a última volta caiu na janela [20 h, 21 h)
+  // Sem marca: tudo antes da primeira janela conta como já contado pela versão anterior.
+  assert.equal(contado(issue), cob([new Date(0).toISOString(), hora(13, 21)])) // a última volta caiu na janela [20 h, 21 h)
 })
 
 test('marca antiga contado-desde/contado-ate continua valendo', () => {
@@ -395,9 +396,72 @@ function cadeiaLonga(n, passo) {
 }
 
 test('paginação das execuções que não alcança F: não liga', () => {
-  const { r, D } = cadeiaLonga(600, 0.5) // 601 automáticas; 5 páginas de 100 não chegam a 1/12
+  const { r, D } = cadeiaLonga(600, 0.25) // 601 automáticas em ~150 h; 5 páginas de 100 não chegam a 1/12
   assert.equal(contado(r.estado.issues[0]), cob([hora(1, 0), hora(1, 1)], [hora(1, D), hora(1, D + 1)]))
   // Controle: a mesma cadeia em 100 execuções cabe nas páginas e liga.
   const c = cadeiaLonga(100, 3)
   assert.equal(contado(c.r.estado.issues[0]), cob([hora(1, 0), hora(1, c.D + 1)]))
+})
+
+// ─── Reprovação do QA no 8793d3a ─────────────────────────────────────────────
+const issueVelha = (total, marcas = '') => ({
+  number: 1, state: 'open',
+  body: `<!-- prod-monitor:fp=a -->\n<!-- stats -->\n<!-- total=${total} -->\n${marcas}- **Ocorrências:** ${total}\n<!-- /stats -->`,
+})
+const ea = (d, h) => ({ fp: 'a', t: hora(d, h) })
+const totalA = (s) => total(s.issues.find((i) => fpDe(i) === 'a'))
+const M502 = { env: { SIM_RUNS_STATUS: '502' } }
+const porHora = (de, ate) => Array.from({ length: ate - de }, (_, i) => ea(13, de + i + 0.2))
+
+test('QA A: marca antiga, sem histórico com a issue quieta, automática com o erro e manual de 168 h → 3', () => {
+  const marcas = `<!-- contado-desde=${hora(8, 9)} -->\n<!-- contado-ate=${hora(8, 10)} -->\n`
+  const { executar } = cenario({ eventos: [ea(8, 9.5), ea(11, 12), ea(13, 10.5)], issues: [issueVelha(1, marcas)] })
+  executar(hora(13, 10.4))
+  assert.equal(totalA(executar(hora(13, 11.4)).estado), 2)
+  const r = executar(hora(13, 12.4), { horas: '168' })
+  assert.equal(r.status, 0)
+  assert.equal(totalA(r.estado), 3)
+})
+
+test('QA C3c: parado 72 h, janela cortada sem o erro, erro volta numa automática, manual de 168 h → 3', () => {
+  const { executar } = cenario({ eventos: [ea(10, 9.5), ea(10, 14), ea(13, 10.5)] })
+  executar(hora(10, 10.4)); executar(hora(13, 10.4))
+  assert.equal(totalA(executar(hora(13, 11.4)).estado), 2)
+  const r = executar(hora(13, 12.4), { horas: '168' })
+  assert.equal(r.status, 0)
+  assert.equal(totalA(r.estado), 3)
+})
+
+for (const n of [4, 5, 6, 8]) {
+  test(`QA B: API de execuções em 502 em ${n} execuções espaçadas de 3 h, depois volta → total igual ao real`, () => {
+    const horas = Array.from({ length: n }, (_, i) => 13 + 3 * i)
+    const fim = horas.at(-1) + 2
+    const { executar } = cenario({ eventos: porHora(9, fim) })
+    executar(hora(13, 10.4))
+    for (const h of horas) assert.equal(executar(hora(13, h + 0.4), M502).status, 1)
+    const r = executar(hora(13, fim + 0.4))
+    assert.equal(r.status, 0)
+    assert.equal(totalA(r.estado), fim - 9)
+  })
+}
+
+test('QA E: 6 manuais de 1 h separadas, a automática e uma manual de 168 h → 21/21', () => {
+  const { executar } = cenario({ eventos: porHora(9, 30) })
+  executar(hora(13, 10.4))
+  for (const h of [13, 16, 19, 22, 25, 28]) assert.equal(executar(hora(13, h + 0.4), { horas: '1' }).status, 0)
+  assert.equal(totalA(executar(hora(13, 30.4)).estado), 21)
+  const r = executar(hora(13, 31.4), { horas: '168' })
+  assert.equal(r.status, 0)
+  assert.equal(totalA(r.estado), 21)
+})
+
+test('QA D3: issue sem marca e depois manual de 168 h não conta a mais', () => {
+  // total=1 é o evento de 8/12, contado pela versão anterior; 4 eventos reais.
+  const { executar } = cenario({ eventos: [ea(8, 9.5), ea(9, 12), ea(11, 12), ea(13, 9.5)], issues: [issueVelha(1)] })
+  assert.equal(totalA(executar(hora(13, 10.4)).estado), 2)
+  executar(hora(13, 11.4))
+  const r = executar(hora(13, 12.4), { horas: '168' })
+  assert.equal(r.status, 0)
+  assert.equal(totalA(r.estado), 2) // o que a versão anterior não leu (9/12 e 11/12) já estava perdido
+  assert.ok(totalA(r.estado) <= 4)
 })

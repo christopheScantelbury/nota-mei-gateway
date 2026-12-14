@@ -2,7 +2,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import {
-  calcularJanela, coberturaContinua, execucoesAutomaticas, lerCobertura, marcadorCobertura, planejarContagem, ultimaExecucaoOk, unirTrechos, MAX_TRECHOS, TETO_HORAS, TITULO_AUTOMATICO,
+  calcularJanela, coberturaContinua, execucoesAutomaticas, lerCobertura, marcadorCobertura, planejarContagem, ultimaExecucaoOk, unirTrechos, HORAS_MAX, MAX_TRECHOS, TETO_HORAS, TITULO_AUTOMATICO,
 } from './monitor-janela.mjs'
 
 // Execução agendada para :23, atrasada para 14:41 UTC.
@@ -235,8 +235,12 @@ test('janela cortada em 48 h vem marcada como cortada; a normal não', () => {
   assert.equal(calcularJanela({ agora: AGORA, ultimaExecucao: '2026-12-14T04:47:05Z' }).cortada, undefined)
 })
 
-test('cobertura: sem marca soma a janela inteira e a grava como trecho', () => {
-  assert.deepEqual(plano(10, 14, null), { aSomar: [[10, 14]], cobertos: [[10, 14]] })
+test('cobertura: sem marca soma a janela inteira; tudo antes dela conta como já contado', () => {
+  const p = planejarContagem({ desde: h(10), ate: h(14), cobertos: null })
+  assert.deepEqual(hs(p.aSomar), [[10, 14]])
+  assert.deepEqual(p.cobertos, [[new Date(0), h(14)]])
+  // Uma releitura de 168 h depois disso não soma de novo o que a versão anterior já contou.
+  assert.deepEqual(plano(-150, 18, [[-1e6, 14]]).aSomar, [[14, 18]])
 })
 
 test('cobertura: releitura soma só o que está fora; mesma janela não soma nada', () => {
@@ -263,10 +267,24 @@ test('cobertura: une trechos adjacentes e sobrepostos', () => {
   assert.deepEqual(hs(unirTrechos([[h(5), h(6)], [h(1), h(3)], [h(3), h(4)], [h(2), h(3.5)]])), [[1, 4], [5, 6]])
 })
 
-test(`cobertura: no máximo ${MAX_TRECHOS} trechos; passando disso une os dois mais antigos`, () => {
-  const p = plano(20, 21, [[0, 1], [2, 3], [4, 5], [6, 7], [8, 9]])
-  assert.deepEqual(p.aSomar, [[20, 21]])
-  assert.deepEqual(p.cobertos, [[0, 3], [4, 5], [6, 7], [8, 9], [20, 21]])
+test('cobertura: trechos que terminam antes de ate − 168 h saem (nenhuma janela futura os alcança)', () => {
+  assert.equal(MAX_TRECHOS, HORAS_MAX / 2)
+  assert.deepEqual(plano(200, 201, [[0, 1], [32, 33], [33.5, 34], [40, 41]]), { aSomar: [[200, 201]], cobertos: [[33.5, 34], [40, 41], [200, 201]] })
+})
+
+test(`cobertura: o pior caso em 168 h (1 h sim, 1 h não) cabe em ${MAX_TRECHOS} trechos, sem fundir`, () => {
+  const alternados = Array.from({ length: 83 }, (_, k) => [2 * k, 2 * k + 1]) // [0,1) … [164,165)
+  const p = plano(167, 168, alternados)
+  assert.deepEqual(p.aSomar, [[167, 168]])
+  assert.equal(p.cobertos.length, MAX_TRECHOS)
+  assert.deepEqual(p.cobertos.slice(0, 2), [[0, 1], [2, 3]])
+})
+
+test('cobertura: se o limite fosse passado (bordas fora da hora cheia), une os dois mais antigos', () => {
+  const meias = Array.from({ length: MAX_TRECHOS + 1 }, (_, k) => [k, k + 0.5])
+  const p = plano(100, 101, meias)
+  assert.equal(p.cobertos.length, MAX_TRECHOS)
+  assert.deepEqual(p.cobertos[0], [0, 2.5])
 })
 
 test('cobertura: grava e lê de volta o marcador; marcas antigas continuam valendo', () => {

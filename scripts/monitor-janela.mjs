@@ -103,18 +103,23 @@ export function calcularJanela({ agora, horasManual, ultimaExecucao, falhaApi = 
  * lido sem este erro (ele ficou quieto): ver coberturaContinua. Só a janela
  * automática 'ultima-execucao' não cortada pode ligar; as outras nunca ligam.
  *
- * Limitação residual: a lista guarda no máximo MAX_TRECHOS trechos; passando
- * disso, os dois mais antigos são unidos e o buraco entre eles passa a contar
- * como coberto. Quando a paginação das execuções não alcança F, a janela não
- * liga e vira trecho separado, o que aproxima a lista desse limite. Nos dois
- * casos, uma releitura manual futura do buraco unido não soma nada: o total pode
- * ficar a menos, nunca a mais, e a criação de issues não é afetada.
+ * Tamanho da lista: nenhuma janela futura começa antes de `ate − HORAS_MAX`
+ * (a manual vai até HORAS_MAX h para trás; a automática, até TETO_HORAS). Por
+ * isso os trechos que terminam antes disso são descartados: não mudam nenhuma
+ * soma futura. Como todas as bordas são horas cheias, cada trecho e cada buraco
+ * têm pelo menos 1 h, e em HORAS_MAX h cabem no máximo HORAS_MAX / 2 trechos
+ * separados. MAX_TRECHOS é esse máximo, então o limite nunca é atingido (no pior
+ * caso, ~4,5 KB no corpo da issue). Se fosse, os dois mais antigos seriam unidos,
+ * o que só poderia contar a menos.
  *
- * Compatibilidade: sem marca (issue de antes desta versão) soma a janela
- * inteira; a marca antiga `contado-desde`/`contado-ate` vira um trecho só
- * (sem contado-desde, tudo antes de contado-ate conta como coberto).
+ * Compatibilidade: a marca antiga `contado-desde`/`contado-ate` vira um trecho
+ * só (sem contado-desde, tudo antes de contado-ate conta como coberto). Issue
+ * sem marca (criada pela versão anterior): tudo antes do `desde` da primeira
+ * janela que a tocar conta como já contado. A versão anterior somava cada janela
+ * que lia, e o que ela não leu já se perdeu; assim o total pode ficar a menos
+ * nessa issue, nunca a mais.
  */
-export const MAX_TRECHOS = 5
+export const MAX_TRECHOS = HORAS_MAX / 2
 const ISO = '[\\dT:.Z-]+'
 const COBERTURA_RE = new RegExp(`<!-- contado=((?:\\[${ISO},${ISO}\\);?)+) -->`)
 const TRECHO_RE = new RegExp(`\\[(${ISO}),(${ISO})\\)`, 'g')
@@ -159,8 +164,8 @@ export function marcadorCobertura(trechos) {
  * @returns {{ aSomar: [Date, Date][], cobertos: [Date, Date][] }}
  */
 export function planejarContagem({ desde, ate, cobertos = null, liga = false }) {
-  if (!cobertos?.length) return { aSomar: desde < ate ? [[desde, ate]] : [], cobertos: unirTrechos([[desde, ate]]) }
-  const base = unirTrechos(cobertos.map(([a, b]) => [a, b]))
+  // Sem marca: tudo antes de `desde` já está no total (ver Compatibilidade).
+  const base = cobertos?.length ? unirTrechos(cobertos.map(([a, b]) => [a, b])) : [[new Date(0), desde]]
   if (liga && desde > base.at(-1)[1]) base.at(-1)[1] = desde
 
   // Janela menos a cobertura.
@@ -174,7 +179,9 @@ export function planejarContagem({ desde, ate, cobertos = null, liga = false }) 
   }
   if (cursor < ate) aSomar.push([cursor, ate])
 
-  let novos = unirTrechos([...base, [desde, ate]])
+  // Trechos fora do alcance de qualquer janela futura saem da lista.
+  const alcance = ate.getTime() - HORAS_MAX * HORA_MS
+  let novos = unirTrechos([...base, [desde, ate]]).filter(([, b]) => b.getTime() > alcance)
   while (novos.length > MAX_TRECHOS) novos = [[novos[0][0], novos[1][1]], ...novos.slice(2)]
   return { aSomar, cobertos: novos }
 }
