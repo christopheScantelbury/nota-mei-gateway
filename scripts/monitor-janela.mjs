@@ -42,9 +42,10 @@ export function horaCheia(data) {
  * @param {Date} p.agora
  * @param {string|number|null|undefined} [p.horasManual] HORAS do workflow_dispatch; vazio = automático
  * @param {string|Date|null|undefined} [p.ultimaExecucao] início da última execução automática bem-sucedida
- * @returns {{ desde: Date, ate: Date, origem: 'manual'|'ultima-execucao'|'sem-execucao-anterior', aviso?: string }}
+ * @param {boolean} [p.falhaApi] a lista de execuções não pôde ser lida (fallback de 1 h)
+ * @returns {{ desde: Date, ate: Date, origem: 'manual'|'ultima-execucao'|'sem-execucao-anterior'|'falha-api', aviso?: string }}
  */
-export function calcularJanela({ agora, horasManual, ultimaExecucao }) {
+export function calcularJanela({ agora, horasManual, ultimaExecucao, falhaApi = false }) {
   const ate = horaCheia(agora)
 
   const texto = horasManual == null ? '' : String(horasManual).trim()
@@ -58,6 +59,7 @@ export function calcularJanela({ agora, horasManual, ultimaExecucao }) {
     return { desde: new Date(ate.getTime() - horas * HORA_MS), ate, origem: 'manual' }
   }
 
+  if (falhaApi) return { desde: new Date(ate.getTime() - HORA_MS), ate, origem: 'falha-api' }
   if (!ultimaExecucao) {
     return { desde: new Date(ate.getTime() - HORA_MS), ate, origem: 'sem-execucao-anterior' }
   }
@@ -80,6 +82,42 @@ export function calcularJanela({ agora, horasManual, ultimaExecucao }) {
     }
   }
   return { desde, ate, origem: 'ultima-execucao' }
+}
+
+/**
+ * Que trechos da janela ainda não entraram no total de uma issue.
+ *
+ * Cada issue guarda o intervalo já somado, [contadoDesde, contadoAte). Uma janela
+ * [desde, ate) soma só o que fica fora dele, e o intervalo passa a cobrir os dois.
+ * Assim reler uma janela (execução vermelha) não soma de novo, e uma janela
+ * manual curta ou o fallback de 1 h não "pulam" o trecho entre a marca e o
+ * início da janela: se a janela começa depois de contadoAte, sobraria um buraco
+ * dentro do intervalo, então a issue não soma nem mexe na marca; a próxima
+ * execução automática, que começa antes, conta o trecho inteiro.
+ *
+ * - Sem marca (issue de antes desta versão): soma a janela inteira.
+ * - Só contadoAte (sem contadoDesde): tudo antes de contadoAte já foi somado.
+ *
+ * @param {object} p
+ * @param {Date} p.desde
+ * @param {Date} p.ate
+ * @param {Date|null} [p.contadoDesde]
+ * @param {Date|null} [p.contadoAte]
+ * @returns {{ pular: true } | { pular: false, trechos: [Date, Date][], contadoDesde: Date|null, contadoAte: Date }}
+ */
+export function trechosNaoContados({ desde, ate, contadoDesde = null, contadoAte = null }) {
+  if (!contadoAte) return { pular: false, trechos: desde < ate ? [[desde, ate]] : [], contadoDesde: desde, contadoAte: ate }
+  // Janela separada do intervalo (buraco no meio): o intervalo deixaria de ser contínuo.
+  if (desde > contadoAte || (contadoDesde && ate < contadoDesde)) return { pular: true }
+  const trechos = []
+  if (contadoDesde && desde < contadoDesde) trechos.push([desde, contadoDesde])
+  if (contadoAte < ate) trechos.push([contadoAte, ate])
+  return {
+    pular: false,
+    trechos,
+    contadoDesde: contadoDesde && (desde < contadoDesde ? desde : contadoDesde),
+    contadoAte: ate > contadoAte ? ate : contadoAte,
+  }
 }
 
 /**

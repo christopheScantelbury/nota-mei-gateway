@@ -102,6 +102,8 @@ test('API do GitHub falha ao listar execuções: varre 1 h, cria o que deu e sai
   const r1 = executar(hora(13, 20.4), { env: { SIM_RUNS_STATUS: '502' } })
   assert.equal(r1.status, 1)
   assert.match(r1.saida, /::error::Não deu para ler a última execução \(GitHub GET .*: 502\): só a última hora foi varrida; a execução termina com erro/)
+  assert.match(r1.saida, /\(1 h, falha-api\)/)
+  assert.doesNotMatch(r1.saida, /sem-execucao-anterior/)
   assert.deepEqual(r1.estado.chamadas.at(-1), { desde: hora(13, 19), ate: hora(13, 20) })
   assert.deepEqual(r1.estado.issues.map(fpDe), ['H'])
 
@@ -184,4 +186,66 @@ test('limite de páginas esgotado sem automática: trata como falha da API (exit
   const r = executar(hora(13, 15.4))
   assert.equal(r.status, 1)
   assert.match(r.saida, /::error::Não deu para ler a última execução \(nenhuma execução automática verde nas últimas 500 execuções bem-sucedidas\): só a última hora foi varrida/)
+})
+
+// ─── Janela que começa depois da marca (Revisor) ─────────────────────────────
+// Issue com marca às 10 h e 11 ocorrências entre 10 h e 21 h. Uma janela de 1 h
+// às 21 h (manual ou fallback) não pode somar 1 e mover a marca para 21 h: a
+// automática seguinte, que começa às 10 h, precisa contar as 11 (total 12).
+
+const ONZE = [10.5, 11.5, 12.5, 13.5, 14.5, 15.5, 16.5, 17.5, 18.5, 19.5, 20.5]
+const contado = (issue) => /<!-- contado-ate=([\dT:.Z-]+) -->/.exec(issue.body)?.[1]
+
+function issueComMarcaAs10() {
+  const c = cenario({ eventos: eventos('Z', 9.5, ...ONZE) })
+  assert.equal(c.executar(hora(13, 9.4)).status, 0)
+  const r = c.executar(hora(13, 10.4)) // janela [9 h, 10 h): abre Z com total 1
+  assert.equal(r.status, 0)
+  assert.equal(total(r.estado.issues[0]), 1)
+  assert.equal(contado(r.estado.issues[0]), hora(13, 10))
+  return c
+}
+
+test('janela manual curta depois da marca: não soma nem move a marca; a automática conta tudo', () => {
+  const { executar } = issueComMarcaAs10()
+  const m = executar(hora(13, 21.4), { horas: '1' })
+  assert.equal(m.status, 0)
+  assert.match(m.saida, /\(1 h, manual\)/)
+  assert.match(m.saida, /sem soma #100: janela começa depois do trecho já contado/)
+  assert.equal(total(m.estado.issues[0]), 1)
+  assert.equal(contado(m.estado.issues[0]), hora(13, 10))
+
+  const r = executar(hora(13, 22.4))
+  assert.equal(r.status, 0)
+  assert.match(r.saida, /\(12 h, ultima-execucao\)/)
+  assert.equal(total(r.estado.issues[0]), 12)
+  assert.equal(contado(r.estado.issues[0]), hora(13, 22))
+})
+
+test('fallback de 1 h (API de execuções 502) depois da marca: não soma nem move a marca', () => {
+  const { executar } = issueComMarcaAs10()
+  const f = executar(hora(13, 21.4), { env: { SIM_RUNS_STATUS: '502' } })
+  assert.equal(f.status, 1)
+  assert.match(f.saida, /\(1 h, falha-api\)/)
+  assert.match(f.saida, /sem soma #100/)
+  assert.equal(total(f.estado.issues[0]), 1)
+  assert.equal(contado(f.estado.issues[0]), hora(13, 10))
+
+  const r = executar(hora(13, 22.4))
+  assert.equal(r.status, 0)
+  assert.equal(total(r.estado.issues[0]), 12)
+})
+
+test('issue aberta por janela manual curta: a automática soma também o trecho antes dela', () => {
+  const { executar } = cenario({ eventos: eventos('W', 12.5, 20.5) })
+  assert.equal(executar(hora(13, 10.4)).status, 0)
+  const m = executar(hora(13, 21.4), { horas: '1' }) // [20 h, 21 h): abre W com total 1
+  assert.equal(total(m.estado.issues[0]), 1)
+  assert.match(m.estado.issues[0].body, /<!-- contado-desde=2026-12-13T20:00:00\.000Z -->/)
+
+  const r = executar(hora(13, 22.4)) // [10 h, 22 h): soma [10 h, 20 h) e [21 h, 22 h)
+  assert.equal(r.status, 0)
+  assert.equal(total(r.estado.issues[0]), 2)
+  assert.match(r.estado.issues[0].body, /<!-- contado-desde=2026-12-13T10:00:00\.000Z -->/)
+  assert.equal(contado(r.estado.issues[0]), hora(13, 22))
 })

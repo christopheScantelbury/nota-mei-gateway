@@ -1,7 +1,7 @@
 // Testes da janela do monitor de produção (#316). Rodar: node --test scripts/
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { calcularJanela, ultimaExecucaoOk, TETO_HORAS, TITULO_AUTOMATICO } from './monitor-janela.mjs'
+import { calcularJanela, trechosNaoContados, ultimaExecucaoOk, TETO_HORAS, TITULO_AUTOMATICO } from './monitor-janela.mjs'
 
 // Execução agendada para :23, atrasada para 14:41 UTC.
 const AGORA = new Date('2026-12-14T14:41:12Z')
@@ -162,4 +162,58 @@ test('ultimaExecucaoOk: limite de páginas esgotado → erro (o script sai com e
   const { gh, paginas } = ghPaginado([...manuais(500), run(10, TITULO_AUTOMATICO, '2026-12-01T09:23:00Z')])
   await assert.rejects(ultimaExecucaoOk(gh, 'dono/repo', 1), /nenhuma execução automática verde nas últimas 500/)
   assert.deepEqual(paginas, [1, 2, 3, 4, 5])
+})
+
+// ─── Falha da API e intervalo já contado ────────────────────────────────────
+
+test('API de execuções fora: 1 h com rótulo próprio (falha-api)', () => {
+  const j = calcularJanela({ agora: AGORA, ultimaExecucao: null, falhaApi: true })
+  assert.equal(iso(j.desde), '2026-12-14T13:00:00.000Z')
+  assert.equal(j.origem, 'falha-api')
+  assert.equal(calcularJanela({ agora: AGORA, horasManual: '3', falhaApi: true }).origem, 'manual')
+})
+
+const h = (n) => new Date(Date.UTC(2026, 11, 13) + n * 3600_000)
+const trechos = (p) => p.trechos.map(([a, b]) => [a.getUTCHours(), b.getUTCHours()])
+
+test('trechos: sem marca soma a janela inteira e grava o intervalo dela', () => {
+  const p = trechosNaoContados({ desde: h(10), ate: h(14) })
+  assert.deepEqual(trechos(p), [[10, 14]])
+  assert.deepEqual([p.contadoDesde, p.contadoAte], [h(10), h(14)])
+})
+
+test('trechos: janela emendada na marca soma tudo e avança a marca', () => {
+  const p = trechosNaoContados({ desde: h(10), ate: h(14), contadoDesde: h(9), contadoAte: h(10) })
+  assert.deepEqual(trechos(p), [[10, 14]])
+  assert.deepEqual([p.contadoDesde, p.contadoAte], [h(9), h(14)])
+})
+
+test('trechos: releitura soma só depois da marca; mesma janela não soma nada', () => {
+  const p = trechosNaoContados({ desde: h(10), ate: h(20), contadoDesde: h(10), contadoAte: h(18) })
+  assert.deepEqual(trechos(p), [[18, 20]])
+  const q = trechosNaoContados({ desde: h(10), ate: h(14), contadoDesde: h(10), contadoAte: h(14) })
+  assert.deepEqual(trechos(q), [])
+  assert.deepEqual([q.contadoDesde, q.contadoAte], [h(10), h(14)])
+})
+
+test('trechos: janela que começa depois da marca não soma nem move a marca', () => {
+  // Marca às 10 h; janela manual de 1 h (ou fallback) às 21 h.
+  assert.deepEqual(trechosNaoContados({ desde: h(20), ate: h(21), contadoDesde: h(9), contadoAte: h(10) }), { pular: true })
+  assert.deepEqual(trechosNaoContados({ desde: h(20), ate: h(21), contadoAte: h(10) }), { pular: true })
+})
+
+test('trechos: issue aberta por janela manual curta; a automática soma o trecho antes dela', () => {
+  const p = trechosNaoContados({ desde: h(10), ate: h(22), contadoDesde: h(20), contadoAte: h(21) })
+  assert.deepEqual(trechos(p), [[10, 20], [21, 22]])
+  assert.deepEqual([p.contadoDesde, p.contadoAte], [h(10), h(22)])
+})
+
+test('trechos: janela inteira antes do intervalo também é pulada (buraco no meio)', () => {
+  assert.deepEqual(trechosNaoContados({ desde: h(5), ate: h(8), contadoDesde: h(10), contadoAte: h(12) }), { pular: true })
+})
+
+test('trechos: marca antiga só com contado-ate trata o que vem antes como contado', () => {
+  const p = trechosNaoContados({ desde: h(10), ate: h(20), contadoAte: h(18) })
+  assert.deepEqual(trechos(p), [[18, 20]])
+  assert.deepEqual([p.contadoDesde, p.contadoAte], [null, h(20)])
 })

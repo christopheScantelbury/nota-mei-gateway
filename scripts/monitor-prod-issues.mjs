@@ -22,7 +22,7 @@
 
 import { resolve4 } from 'node:dns/promises'
 import https from 'node:https'
-import { calcularJanela, ultimaExecucaoOk } from './monitor-janela.mjs'
+import { calcularJanela, trechosNaoContados, ultimaExecucaoOk } from './monitor-janela.mjs'
 
 const {
   MONITOR_URL = 'https://www.emitirnotafacil.com.br',
@@ -71,17 +71,19 @@ const RELER = 'a execução termina com erro para que a próxima releia a janela
 const automatica = !HORAS?.trim()
 let ultimaExecucao = null
 let semHistorico = false
+let falhaApi = false
 if (automatica) {
   try {
     ultimaExecucao = await ultimaExecucaoOk(gh, GITHUB_REPOSITORY, GITHUB_RUN_ID)
     semHistorico = !ultimaExecucao
   } catch (e) {
+    falhaApi = true
     pendencias.push(`Não deu para ler a última execução (${e.message}): só a última hora foi varrida; ${RELER}`)
   }
 }
 let janela
 try {
-  janela = calcularJanela({ agora: new Date(), horasManual: HORAS, ultimaExecucao })
+  janela = calcularJanela({ agora: new Date(), horasManual: HORAS, ultimaExecucao, falhaApi })
 } catch (e) {
   fail(e.message)
 }
@@ -95,14 +97,18 @@ const fmt = (iso) => new Date(iso).toLocaleString('pt-BR', { timeZone: 'America/
 const marcadorFp = (fp) => `<!-- prod-monitor:fp=${fp} -->`
 const STATS_RE = /<!-- stats -->[\s\S]*<!-- \/stats -->/
 const TOTAL_RE = /<!-- total=(\d+) -->/
-// Até onde as ocorrências já foram somadas no total. Sem isso, reler uma janela
-// depois de uma execução com erro somaria de novo o que já foi contado.
+// Intervalo [contado-desde, contado-ate) cujas ocorrências já estão no total. Sem
+// isso, reler uma janela depois de uma execução com erro somaria de novo o que já
+// foi contado, e uma janela manual curta pularia o trecho antes dela (ver
+// trechosNaoContados em monitor-janela.mjs).
 const CONTADO_RE = /<!-- contado-ate=([\dT:.Z-]+) -->/
+const CONTADO_DESDE_RE = /<!-- contado-desde=([\dT:.Z-]+) -->/
 
-function blocoStats(a, total, contadoAte) {
+function blocoStats(a, total, contadoDesde, contadoAte) {
   return [
     '<!-- stats -->',
     `<!-- total=${total} -->`,
+    ...(contadoDesde ? [`<!-- contado-desde=${contadoDesde.toISOString()} -->`] : []),
     `<!-- contado-ate=${contadoAte.toISOString()} -->`,
     `- **Ocorrências:** ${total}${a.total_absoluto != null ? ' (contagem da fonte)' : ''}`,
     `- **Primeira vista:** ${fmt(a.primeira)}`,
@@ -124,7 +130,7 @@ function corpo(a, regressaoDe) {
     ...(ctx.length ? ['', '| Campo | Valor |', '|---|---|', ...ctx.map(([k, v]) => `| ${k} | \`${String(v).replace(/\|/g, '\\|')}\` |`)] : []),
     '',
     '## Ocorrências',
-    blocoStats(a, a.total_absoluto ?? a.ocorrencias ?? 1, ate),
+    blocoStats(a, a.total_absoluto ?? a.ocorrencias ?? 1, desde, ate),
     '',
     '## Por onde começar',
     ...a.onde_investigar.map((s) => `- ${s}`),
@@ -230,13 +236,14 @@ async function coletar(de, ateJanela) {
   return { achados: dados.achados ?? [], falhas: dados.falhas ?? [] }
 }
 
-// Ocorrências de um achado só no trecho [de, ate) que ainda não foi somado na
-// issue. Uma chamada por ponto de corte (em geral um só: o fim da execução que
-// falhou); se uma fonte falhar no trecho, a issue fica para a próxima execução.
+// Ocorrências de um achado num trecho [de, ateTrecho) que ainda não foi somado na
+// issue. Uma chamada por trecho distinto (em geral nenhuma ou uma: o pedaço depois
+// da execução que falhou); se uma fonte falhar no trecho, a issue fica para a
+// próxima execução.
 const recontagens = new Map()
-async function ocorrenciasNaoContadas(de, fp) {
-  const chave = de.toISOString()
-  if (!recontagens.has(chave)) recontagens.set(chave, coletar(de, ate))
+async function ocorrenciasNoTrecho(de, ateTrecho, fp) {
+  const chave = `${de.toISOString()}|${ateTrecho.toISOString()}`
+  if (!recontagens.has(chave)) recontagens.set(chave, coletar(de, ateTrecho))
   const { achados: parcial, falhas: falhasParcial } = await recontagens.get(chave)
   if (falhasParcial.length) throw new Error(`fonte indisponível: ${falhasParcial.join('; ')}`)
   return parcial.find((x) => x.fp === fp)?.ocorrencias ?? 0
@@ -290,26 +297,38 @@ for (const a of achados) {
   if (issue?.state === 'open') {
     const anterior = Number(TOTAL_RE.exec(issue.body ?? '')?.[1] ?? 0)
     let ocorrencias = a.ocorrencias ?? 1
+    let contadoDesde = desde
     let contadoAte = ate
-    const marca = CONTADO_RE.exec(issue.body ?? '')?.[1]
-    if (a.total_absoluto == null && !a.instantaneo && marca) {
-      const jaContado = new Date(marca)
-      if (jaContado >= ate) {
-        ocorrencias = 0 // janela inteira já somada (releitura na mesma hora)
-        contadoAte = jaContado
-      } else if (jaContado > desde) {
-        try {
-          ocorrencias = await ocorrenciasNaoContadas(jaContado, a.fp)
-        } catch (e) {
-          pendencias.push(`#${issue.number} não foi atualizada (${e.message}); ${RELER}`)
-          continue
-        }
+    if (a.total_absoluto == null && !a.instantaneo) {
+      const marca = (re) => {
+        const v = re.exec(issue.body ?? '')?.[1]
+        return v ? new Date(v) : null
       }
+      const plano = trechosNaoContados({ desde, ate, contadoDesde: marca(CONTADO_DESDE_RE), contadoAte: marca(CONTADO_RE) })
+      if (plano.pular) {
+        // Janela manual curta ou fallback de 1 h começando depois do que já foi
+        // somado: somar aqui deixaria um buraco. A próxima automática conta tudo.
+        console.log(`sem soma #${issue.number}: janela começa depois do trecho já contado`)
+        continue
+      }
+      try {
+        ocorrencias = 0
+        for (const [de, ateTrecho] of plano.trechos) {
+          ocorrencias += de.getTime() === desde.getTime() && ateTrecho.getTime() === ate.getTime()
+            ? a.ocorrencias ?? 1
+            : await ocorrenciasNoTrecho(de, ateTrecho, a.fp)
+        }
+      } catch (e) {
+        pendencias.push(`#${issue.number} não foi atualizada (${e.message}); ${RELER}`)
+        continue
+      }
+      contadoDesde = plano.contadoDesde
+      contadoAte = plano.contadoAte
     }
     const total = a.total_absoluto ?? anterior + ocorrencias
     const body = STATS_RE.test(issue.body ?? '')
-      ? issue.body.replace(STATS_RE, blocoStats(a, total, contadoAte))
-      : `${issue.body}\n\n${blocoStats(a, total, contadoAte)}`
+      ? issue.body.replace(STATS_RE, blocoStats(a, total, contadoDesde, contadoAte))
+      : `${issue.body}\n\n${blocoStats(a, total, contadoDesde, contadoAte)}`
     await gh(`/repos/${GITHUB_REPOSITORY}/issues/${issue.number}`, { method: 'PATCH', body: JSON.stringify({ body }) })
     console.log(`atualizada #${issue.number}: ${a.titulo} (total ${total})`)
     continue
