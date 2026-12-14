@@ -26,7 +26,7 @@ import {
   parseHorasCentesimos,
   parseValorCentavos,
   salvarValorHoraTomador,
-  sanitizarHoras,
+  entradaHoras,
   validarHoras,
   type ErrosHoras,
 } from '@/lib/horas'
@@ -122,6 +122,8 @@ export default function NovaNota() {
   const [horasTexto, setHorasTexto] = useState('')
   const [valorHora, setValorHora] = useState('') // formato US ("120.00"), como o MoneyInput devolve
   const [errosHoras, setErrosHoras] = useState<ErrosHoras>({})
+  // Aviso de entrada recusada no campo de horas (negativo, 3 casas…)
+  const [avisoHoras, setAvisoHoras] = useState<string | null>(null)
   // Documento do tomador de onde veio o valor da hora lembrado (null = digitado)
   const [valorHoraLembradoDe, setValorHoraLembradoDe] = useState<string | null>(null)
   // Último trecho padrão posto na descrição. Se o usuário mexer nele, o
@@ -392,10 +394,21 @@ export default function NovaNota() {
   // sobrescrever o que o usuário digitou.
   const docDigits = documento.replace(/\D/g, '')
   useEffect(() => {
-    if (!modoHoras || !empresaId) return
-    if (docDigits.length !== 11 && docDigits.length !== 14) return
-    if (valorHora && valorHoraLembradoDe === null) return
+    if (!modoHoras) return
     if (valorHoraLembradoDe === docDigits) return
+    // O valor veio da memória de outro tomador: sai da tela antes de qualquer
+    // coisa (senão vira o preço do novo tomador). Valor digitado fica.
+    let valorDigitado = Boolean(valorHora) && valorHoraLembradoDe === null
+    if (valorHoraLembradoDe !== null) {
+      setValorHora('')
+      setValorHoraLembradoDe(null)
+      setValorServico('')
+      recalcularHoras(horasTexto, '', competencia)
+      valorDigitado = false
+    }
+    if (!empresaId) return
+    if (docDigits.length !== 11 && docDigits.length !== 14) return
+    if (valorDigitado) return
     let cancelado = false
     lerValorHoraTomador(empresaId, docDigits).then(lembrado => {
       if (cancelado || !lembrado) return
@@ -757,7 +770,7 @@ export default function NovaNota() {
           {modoHoras && (
             <div className="rounded-lg border border-brand-cyan/30 bg-brand-cyan/5 p-4 flex flex-col gap-3">
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                <Field label="Horas trabalhadas" error={errosHoras.horas ?? errors.horas}>
+                <Field label="Horas trabalhadas" error={avisoHoras ?? errosHoras.horas ?? errors.horas}>
                   <input
                     type="text"
                     inputMode="decimal"
@@ -766,9 +779,11 @@ export default function NovaNota() {
                     placeholder="37,5"
                     value={horasTexto}
                     onChange={e => {
-                      const h = sanitizarHoras(e.target.value)
-                      setHorasTexto(h)
-                      recalcularHoras(h, valorHora, competencia)
+                      const r = entradaHoras(e.target.value, horasTexto)
+                      setAvisoHoras(r.aviso ?? null)
+                      if (r.texto === horasTexto) return
+                      setHorasTexto(r.texto)
+                      recalcularHoras(r.texto, valorHora, competencia)
                     }}
                   />
                 </Field>

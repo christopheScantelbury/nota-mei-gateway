@@ -276,6 +276,127 @@ describe('#308 — nova nota calculada por horas', () => {
     expect(window.localStorage.getItem(CHAVE_STORAGE_VALOR_HORA)).toBeNull()
   })
 
+  describe('valor da hora lembrado não passa de um tomador para outro (QA da PR #312)', () => {
+    // Segundo tomador fictício, sem valor salvo (CNPJ de exemplo com dígitos válidos)
+    const OUTRO_DOC = '11444777000161'
+    const valorHoraCampo = () => (screen.getByLabelText('Valor da hora') as HTMLInputElement).value
+
+    async function notaComValorLembrado(user: ReturnType<typeof userEvent.setup>) {
+      rotas['/api/empresa/me'] = () => json({ id: EMPRESA_ID, tipo: 'MEI', regime_tributario: 'SIMPLES_MEI', plano: 'Pro' })
+      await salvarValorHoraTomador(EMPRESA_ID, TOMADOR.documento, '130.00')
+      params = new URLSearchParams('de=nota-anterior')
+      rotas['/api/nfse/nota-anterior/rascunho'] = () => json({
+        servico: { codigo_nbs: '01.01.01.10', discriminacao: 'Suporte mensal', valor: 999, aliquota_iss: null },
+        tomador: TOMADOR, competencia: '2026-12', iss_retido: null, completo: true,
+      })
+      render(<NovaNota />)
+      await waitFor(() => expect(descricao().value).toBe('Suporte mensal'))
+      await user.click(screen.getByRole('radio', { name: 'Calcular por horas' }))
+      await user.type(screen.getByPlaceholderText('37,5'), '10')
+      await waitFor(() => expect(valorHoraCampo()).toBe('130,00'))
+      expect(valorServico()).toBe('1.300,00')
+    }
+
+    async function trocarTomador(user: ReturnType<typeof userEvent.setup>) {
+      const doc = screen.getByPlaceholderText('00.000.000/0000-00')
+      await user.clear(doc)
+      await user.type(doc, OUTRO_DOC)
+      const nome = screen.getByPlaceholderText('Empresa Cliente LTDA')
+      await user.clear(nome)
+      await user.type(nome, 'Outro Cliente Exemplo LTDA')
+    }
+
+    it('trocar para um tomador sem valor salvo limpa o valor que veio da memória e não emite com ele', async () => {
+      const user = userEvent.setup()
+      await notaComValorLembrado(user)
+      await trocarTomador(user)
+
+      await waitFor(() => expect(valorHoraCampo()).toBe(''))
+      expect(screen.queryByText('Último valor usado para este tomador.')).toBeNull()
+      expect(valorServico()).toBe('')
+
+      await user.click(screen.getByRole('button', { name: 'Emitir nota' }))
+      expect(screen.getByText('Informe o valor da hora')).toBeTruthy()
+      expect(enviados).toHaveLength(0)
+
+      // com o valor digitado para o novo tomador, emite com ele
+      await user.type(screen.getByLabelText('Valor da hora'), '90')
+      await user.click(screen.getByRole('button', { name: 'Emitir nota' }))
+      await waitFor(() => expect(enviados).toHaveLength(1))
+      expect((enviados[0].body.servico as { valor: number }).valor).toBe(900)
+      expect((enviados[0].body.tomador as { documento: string }).documento).toBe(OUTRO_DOC)
+    })
+
+    it('trocar para um tomador com valor salvo traz o valor dele, não o do anterior', async () => {
+      await salvarValorHoraTomador(EMPRESA_ID, OUTRO_DOC, '200.00')
+      const user = userEvent.setup()
+      await notaComValorLembrado(user)
+      await trocarTomador(user)
+      await waitFor(() => expect(valorHoraCampo()).toBe('200,00'))
+      expect(valorServico()).toBe('2.000,00')
+      expect(screen.getByText('Último valor usado para este tomador.')).toBeTruthy()
+    })
+
+    it('valor digitado à mão pelo emissor continua ao trocar de tomador', async () => {
+      const user = userEvent.setup()
+      await notaComValorLembrado(user)
+      const campo = screen.getByLabelText('Valor da hora')
+      await user.clear(campo)
+      await user.type(campo, '140')
+      await trocarTomador(user)
+
+      expect(valorHoraCampo()).toBe('140,00')
+      expect(valorServico()).toBe('1.400,00')
+    })
+  })
+
+  describe('entrada das horas e total zero (QA da PR #312)', () => {
+    const horasCampo = () => screen.getByPlaceholderText('37,5') as HTMLInputElement
+
+    it('"1.000" colado vira 1000 horas (ponto de milhar)', async () => {
+      const user = userEvent.setup()
+      render(<NovaNota />)
+      await user.click(screen.getByRole('radio', { name: 'Calcular por horas' }))
+      await user.click(horasCampo())
+      await user.paste('1.000')
+      expect(horasCampo().value).toBe('1000')
+    })
+
+    it('horas negativas são recusadas com aviso', async () => {
+      const user = userEvent.setup()
+      render(<NovaNota />)
+      await user.click(screen.getByRole('radio', { name: 'Calcular por horas' }))
+      await user.click(horasCampo())
+      await user.paste('-5')
+      expect(horasCampo().value).toBe('')
+      expect(screen.getByText('As horas não podem ser negativas')).toBeTruthy()
+    })
+
+    it('mais de 2 casas decimais é recusado com aviso, sem cortar em silêncio', async () => {
+      const user = userEvent.setup()
+      render(<NovaNota />)
+      await user.click(screen.getByRole('radio', { name: 'Calcular por horas' }))
+      await user.type(horasCampo(), '1,55')
+      await user.type(horasCampo(), '5')
+      expect(horasCampo().value).toBe('1,55')
+      expect(screen.getByText('Use no máximo 2 casas decimais (ex.: 37,5)')).toBeTruthy()
+    })
+
+    it('total R$ 0,00 (0,25 h × R$ 0,01) não é enviado', async () => {
+      const user = userEvent.setup()
+      await formularioCompletoComHoras(user)
+      const horas = horasCampo()
+      await user.clear(horas)
+      await user.type(horas, '0,25')
+      const valor = screen.getByLabelText('Valor da hora')
+      await user.clear(valor)
+      await user.type(valor, '0,01')
+      await user.click(screen.getByRole('button', { name: 'Emitir nota' }))
+      expect(screen.getByText('Horas × valor da hora dá R$ 0,00: aumente as horas ou o valor da hora')).toBeTruthy()
+      expect(enviados).toHaveLength(0)
+    })
+  })
+
   describe('"Manter minha descrição como está" vale só para o estado confirmado', () => {
     const caixa = () => screen.getByRole('checkbox', { name: /Manter minha descrição/ }) as HTMLInputElement
 

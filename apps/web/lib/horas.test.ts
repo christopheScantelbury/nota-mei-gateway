@@ -1,7 +1,10 @@
 import { describe, it, expect, beforeEach } from 'vitest'
 import {
   LIMITE_DESCRICAO_DPS,
-  sanitizarHoras,
+  entradaHoras,
+  AVISO_HORAS_NEGATIVAS,
+  AVISO_HORAS_CASAS,
+  AVISO_HORAS_FORMATO,
   parseHorasCentesimos,
   parseValorCentavos,
   calcularCentavos,
@@ -39,11 +42,24 @@ describe('parseHorasCentesimos — vírgula decimal e até 2 casas', () => {
   })
 })
 
-describe('sanitizarHoras', () => {
-  it('troca ponto por vírgula, tira letras e corta em 2 casas', () => {
-    expect(sanitizarHoras('37.5')).toBe('37,5')
-    expect(sanitizarHoras('3a7,567')).toBe('37,56')
-    expect(sanitizarHoras('1,2,3')).toBe('1,23')
+describe('entradaHoras — nada é cortado ou trocado em silêncio', () => {
+  it('ponto decimal do celular vira vírgula e letras saem', () => {
+    expect(entradaHoras('37.5', '')).toEqual({ texto: '37,5' })
+    expect(entradaHoras('3a7,5', '')).toEqual({ texto: '37,5' })
+    expect(entradaHoras('1.', '')).toEqual({ texto: '1,' })
+  })
+
+  it('ponto de milhar: "1.000" é mil horas', () => {
+    expect(entradaHoras('1.000', '')).toEqual({ texto: '1000' })
+    expect(entradaHoras('1.000,5', '')).toEqual({ texto: '1000,5' })
+    expect(entradaHoras('12.345', '')).toEqual({ texto: '12345' })
+  })
+
+  it('recusa negativo, mais de 2 casas e várias vírgulas, mantendo o anterior', () => {
+    expect(entradaHoras('-5', '')).toEqual({ texto: '', aviso: AVISO_HORAS_NEGATIVAS })
+    expect(entradaHoras('-100', '8')).toEqual({ texto: '8', aviso: AVISO_HORAS_NEGATIVAS })
+    expect(entradaHoras('1,555', '1,55')).toEqual({ texto: '1,55', aviso: AVISO_HORAS_CASAS })
+    expect(entradaHoras('1,2,3', '1,2')).toEqual({ texto: '1,2', aviso: AVISO_HORAS_FORMATO })
   })
 })
 
@@ -94,6 +110,12 @@ describe('validarHoras', () => {
       valorHora: 'Informe o valor da hora',
     })
     expect(validarHoras('1,555', '10').erros.horas).toMatch(/2 casas/)
+  })
+
+  it('total que arredonda para R$ 0,00 é erro (0,25 h × R$ 0,01)', () => {
+    const r = validarHoras('0,25', '0.01')
+    expect(r.totalCentavos).toBeNull()
+    expect(r.erros.valorHora).toMatch(/R\$ 0,00/)
   })
 })
 

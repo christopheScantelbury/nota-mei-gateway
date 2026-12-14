@@ -10,13 +10,28 @@
 /** Limite do xDescServ (TSDesc2000) no leiaute da DPS da NFS-e Nacional. */
 export const LIMITE_DESCRICAO_DPS = 2000
 
-/** Deixa só dígitos e uma vírgula com até 2 casas. Ponto vira vírgula
- *  (teclado numérico do celular). */
-export function sanitizarHoras(raw: string): string {
-  const soValidos = raw.replace(/\./g, ',').replace(/[^\d,]/g, '')
-  const partes = soValidos.split(',')
-  if (partes.length === 1) return partes[0]
-  return `${partes[0]},${partes.slice(1).join('').slice(0, 2)}`
+export const AVISO_HORAS_NEGATIVAS = 'As horas não podem ser negativas'
+export const AVISO_HORAS_CASAS = 'Use no máximo 2 casas decimais (ex.: 37,5)'
+export const AVISO_HORAS_FORMATO = 'Formato inválido: use a vírgula só para as casas decimais (ex.: 37,5)'
+
+/**
+ * Trata o que foi digitado ou colado no campo de horas. Devolve o texto a
+ * mostrar e, quando a entrada é recusada, o texto anterior com um aviso (nada
+ * é cortado ou trocado em silêncio).
+ * - "1.000" e "1.000,5": ponto de milhar (grupos de 3 dígitos) → 1000 / 1000,5
+ * - "37.5": ponto como decimal (teclado do celular) → 37,5
+ * - "-5", "1,555", "1,2,3": recusados com aviso
+ * Outros caracteres (espaço, letras) são descartados.
+ */
+export function entradaHoras(raw: string, anterior: string): { texto: string; aviso?: string } {
+  if (raw.includes('-')) return { texto: anterior, aviso: AVISO_HORAS_NEGATIVAS }
+  let t = raw.replace(/[^\d,.]/g, '')
+  if (/^\d{1,3}(\.\d{3})+(,\d*)?$/.test(t)) t = t.replace(/\./g, '')
+  else t = t.replace(/\./g, ',')
+  const partes = t.split(',')
+  if (partes.length > 2) return { texto: anterior, aviso: AVISO_HORAS_FORMATO }
+  if (partes.length === 2 && partes[1].length > 2) return { texto: anterior, aviso: AVISO_HORAS_CASAS }
+  return { texto: t }
 }
 
 /**
@@ -73,12 +88,17 @@ export function validarHoras(horasTexto: string, valorHoraTexto: string): {
   if (!valorHoraTexto.trim()) erros.valorHora = 'Informe o valor da hora'
   else if (v === null) erros.valorHora = 'Valor da hora inválido'
   else if (v <= 0) erros.valorHora = 'O valor da hora deve ser maior que zero'
-  const ok = !erros.horas && !erros.valorHora && h !== null && v !== null
+  let total = !erros.horas && !erros.valorHora && h !== null && v !== null ? calcularCentavos(h, v) : null
+  // ex.: 0,25 h × R$ 0,01 arredonda para R$ 0,00 — a nota não pode sair zerada
+  if (total === 0) {
+    erros.valorHora = 'Horas × valor da hora dá R$ 0,00: aumente as horas ou o valor da hora'
+    total = null
+  }
   return {
     erros,
     horasCentesimos: h,
     valorHoraCentavos: v,
-    totalCentavos: ok ? calcularCentavos(h, v) : null,
+    totalCentavos: total,
   }
 }
 
