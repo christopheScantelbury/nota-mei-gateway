@@ -30,6 +30,17 @@ jobs:
       - uses: actions/checkout@v4
       - run: docker compose -f docker-compose.yml config
 
+  scripts-test:
+    name: Testes dos scripts (node --test)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+      - name: Testes
+        run: node --test scripts/
+
   supabase-schema:
     name: Supabase — migrations + seed (Postgres 15)
     runs-on: ubuntu-latest
