@@ -46,6 +46,12 @@ jobs:
         working-directory: apps/web
         run: npm run lint
 
+      # Inclui app/og-images.test.ts: falha se alguma imagem de compartilhamento
+      # (opengraph-image / twitter-image) sair com o corpo vazio (#321).
+      - name: Testes (vitest)
+        working-directory: apps/web
+        run: npm test
+
       - name: Build Next.js
         working-directory: apps/web
         run: npm run build
