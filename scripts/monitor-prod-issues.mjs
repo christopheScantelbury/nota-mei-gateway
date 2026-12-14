@@ -22,7 +22,7 @@
 
 import { resolve4 } from 'node:dns/promises'
 import https from 'node:https'
-import { calcularJanela, trechosNaoContados, ultimaExecucaoOk } from './monitor-janela.mjs'
+import { calcularJanela, lerCobertura, marcadorCobertura, planejarContagem, ultimaExecucaoOk } from './monitor-janela.mjs'
 
 const {
   MONITOR_URL = 'https://www.emitirnotafacil.com.br',
@@ -88,8 +88,9 @@ try {
   fail(e.message)
 }
 const { desde, ate } = janela
-// Janela automática: emendada nas execuções verdes anteriores (sem buraco atrás dela).
-const JANELA_CONTIGUA = janela.origem === 'ultima-execucao' || janela.origem === 'sem-execucao-anterior'
+// Só a automática emendada na execução verde anterior, e não cortada em 48 h,
+// liga a cobertura das issues até `desde` (ver planejarContagem).
+const JANELA_LIGA = janela.origem === 'ultima-execucao' && !janela.cortada
 if (janela.aviso) console.log(`::warning title=Janela do monitor::${janela.aviso}`)
 if (semHistorico) {
   console.log('::warning title=Janela do monitor::Nenhuma execução automática bem-sucedida anterior encontrada; usando 1 h.')
@@ -99,19 +100,14 @@ const fmt = (iso) => new Date(iso).toLocaleString('pt-BR', { timeZone: 'America/
 const marcadorFp = (fp) => `<!-- prod-monitor:fp=${fp} -->`
 const STATS_RE = /<!-- stats -->[\s\S]*<!-- \/stats -->/
 const TOTAL_RE = /<!-- total=(\d+) -->/
-// Intervalo [contado-desde, contado-ate) cujas ocorrências já estão no total. Sem
-// isso, reler uma janela depois de uma execução com erro somaria de novo o que já
-// foi contado, e uma janela manual curta pularia o trecho antes dela (ver
-// trechosNaoContados em monitor-janela.mjs).
-const CONTADO_RE = /<!-- contado-ate=([\dT:.Z-]+) -->/
-const CONTADO_DESDE_RE = /<!-- contado-desde=([\dT:.Z-]+) -->/
-
-function blocoStats(a, total, contadoDesde, contadoAte) {
+// O bloco de stats guarda também os trechos cujas ocorrências já estão no total
+// (`<!-- contado=[a,b);[c,d) -->`). Sem isso, reler uma janela somaria de novo o
+// que já foi contado. Ver lerCobertura/planejarContagem em monitor-janela.mjs.
+function blocoStats(a, total, cobertos) {
   return [
     '<!-- stats -->',
     `<!-- total=${total} -->`,
-    ...(contadoDesde ? [`<!-- contado-desde=${contadoDesde.toISOString()} -->`] : []),
-    `<!-- contado-ate=${contadoAte.toISOString()} -->`,
+    ...(cobertos?.length ? [marcadorCobertura(cobertos)] : []),
     `- **Ocorrências:** ${total}${a.total_absoluto != null ? ' (contagem da fonte)' : ''}`,
     `- **Primeira vista:** ${fmt(a.primeira)}`,
     `- **Última vista:** ${fmt(a.ultima)}`,
@@ -132,7 +128,7 @@ function corpo(a, regressaoDe) {
     ...(ctx.length ? ['', '| Campo | Valor |', '|---|---|', ...ctx.map(([k, v]) => `| ${k} | \`${String(v).replace(/\|/g, '\\|')}\` |`)] : []),
     '',
     '## Ocorrências',
-    blocoStats(a, a.total_absoluto ?? a.ocorrencias ?? 1, desde, ate),
+    blocoStats(a, a.total_absoluto ?? a.ocorrencias ?? 1, [[desde, ate]]),
     '',
     '## Por onde começar',
     ...a.onde_investigar.map((s) => `- ${s}`),
@@ -299,44 +295,27 @@ for (const a of achados) {
   if (issue?.state === 'open') {
     const anterior = Number(TOTAL_RE.exec(issue.body ?? '')?.[1] ?? 0)
     let ocorrencias = a.ocorrencias ?? 1
-    let contadoDesde = desde
-    let contadoAte = ate
+    let cobertos = [[desde, ate]]
     if (a.total_absoluto == null && !a.instantaneo) {
-      const marca = (re) => {
-        const v = re.exec(issue.body ?? '')?.[1]
-        return v ? new Date(v) : null
-      }
-      const plano = trechosNaoContados({
-        desde, ate, contadoDesde: marca(CONTADO_DESDE_RE), contadoAte: marca(CONTADO_RE), contigua: JANELA_CONTIGUA,
-      })
-      if (plano.pular) {
-        // Janela manual curta ou fallback de 1 h começando depois do que já foi
-        // somado: somar aqui deixaria um buraco. A próxima automática conta tudo.
-        // Total e marca ficam; "Última vista" é atualizada mesmo assim.
-        console.log(`sem soma #${issue.number}: janela começa depois do trecho já contado`)
+      const plano = planejarContagem({ desde, ate, cobertos: lerCobertura(issue.body ?? ''), liga: JANELA_LIGA })
+      try {
         ocorrencias = 0
-        contadoDesde = marca(CONTADO_DESDE_RE)
-        contadoAte = marca(CONTADO_RE)
-      } else {
-        try {
-          ocorrencias = 0
-          for (const [de, ateTrecho] of plano.trechos) {
-            ocorrencias += de.getTime() === desde.getTime() && ateTrecho.getTime() === ate.getTime()
-              ? a.ocorrencias ?? 1
-              : await ocorrenciasNoTrecho(de, ateTrecho, a.fp)
-          }
-        } catch (e) {
-          pendencias.push(`#${issue.number} não foi atualizada (${e.message}); ${RELER}`)
-          continue
+        for (const [de, ateTrecho] of plano.aSomar) {
+          ocorrencias += de.getTime() === desde.getTime() && ateTrecho.getTime() === ate.getTime()
+            ? a.ocorrencias ?? 1
+            : await ocorrenciasNoTrecho(de, ateTrecho, a.fp)
         }
-        contadoDesde = plano.contadoDesde
-        contadoAte = plano.contadoAte
+      } catch (e) {
+        pendencias.push(`#${issue.number} não foi atualizada (${e.message}); ${RELER}`)
+        continue
       }
+      // Mesmo sem nada a somar, o bloco é regravado: a "Última vista" acompanha.
+      cobertos = plano.cobertos
     }
     const total = a.total_absoluto ?? anterior + ocorrencias
     const body = STATS_RE.test(issue.body ?? '')
-      ? issue.body.replace(STATS_RE, blocoStats(a, total, contadoDesde, contadoAte))
-      : `${issue.body}\n\n${blocoStats(a, total, contadoDesde, contadoAte)}`
+      ? issue.body.replace(STATS_RE, blocoStats(a, total, cobertos))
+      : `${issue.body}\n\n${blocoStats(a, total, cobertos)}`
     await gh(`/repos/${GITHUB_REPOSITORY}/issues/${issue.number}`, { method: 'PATCH', body: JSON.stringify({ body }) })
     console.log(`atualizada #${issue.number}: ${a.titulo} (total ${total})`)
     continue

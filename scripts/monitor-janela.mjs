@@ -43,7 +43,7 @@ export function horaCheia(data) {
  * @param {string|number|null|undefined} [p.horasManual] HORAS do workflow_dispatch; vazio = automático
  * @param {string|Date|null|undefined} [p.ultimaExecucao] início da última execução automática bem-sucedida
  * @param {boolean} [p.falhaApi] a lista de execuções não pôde ser lida (fallback de 1 h)
- * @returns {{ desde: Date, ate: Date, origem: 'manual'|'ultima-execucao'|'sem-execucao-anterior'|'falha-api', aviso?: string }}
+ * @returns {{ desde: Date, ate: Date, origem: 'manual'|'ultima-execucao'|'sem-execucao-anterior'|'falha-api', cortada?: true, aviso?: string }}
  */
 export function calcularJanela({ agora, horasManual, ultimaExecucao, falhaApi = false }) {
   const ate = horaCheia(agora)
@@ -78,6 +78,7 @@ export function calcularJanela({ agora, horasManual, ultimaExecucao, falhaApi = 
       desde: new Date(ate.getTime() - TETO_HORAS * HORA_MS),
       ate,
       origem: 'ultima-execucao',
+      cortada: true,
       aviso: `A última execução bem-sucedida foi há ${horas} h; a janela foi cortada em ${TETO_HORAS} h (o período anterior não foi varrido).`,
     }
   }
@@ -85,48 +86,97 @@ export function calcularJanela({ agora, horasManual, ultimaExecucao, falhaApi = 
 }
 
 /**
- * Que trechos da janela ainda não entraram no total de uma issue.
+ * Cobertura de uma issue: lista de trechos [a, b) cujas ocorrências já estão no
+ * total, gravada no bloco de stats como `<!-- contado=[a,b);[c,d) -->`.
  *
- * Cada issue guarda o intervalo já somado, [contadoDesde, contadoAte). Uma janela
- * [desde, ate) soma só o que fica fora dele, e o intervalo passa a cobrir os dois.
- * Assim reler uma janela (execução vermelha) não soma de novo, e uma janela
- * manual curta ou o fallback de 1 h não "pulam" o trecho entre a marca e o
- * início da janela: se a janela começa depois de contadoAte, sobraria um buraco
- * dentro do intervalo, então a issue não soma nem mexe na marca; a próxima
- * execução automática, que começa antes, conta o trecho inteiro.
+ * Uma janela [desde, ate) soma só o que fica fora da cobertura e entra nela
+ * como trecho (unido aos adjacentes ou sobrepostos). Assim:
+ * - reler uma janela (execução vermelha, manual sobre período já contado) não
+ *   soma de novo;
+ * - uma janela manual curta, o fallback de 1 h ('falha-api'), a primeira
+ *   automática sem histórico ('sem-execucao-anterior') e a janela cortada em
+ *   48 h viram trechos separados: o buraco antes delas continua "não contado",
+ *   e uma releitura que o cubra soma o que houver nele.
  *
- * - Exceção, `contigua` (janela automática: 'ultima-execucao' ou
- *   'sem-execucao-anterior'): começar depois de contadoAte é o normal de um erro
- *   que ficou quieto e voltou. As janelas verdes anteriores leram o meio sem
- *   ele, então a janela soma inteira e a marca vai até `ate`.
- * - Sem marca (issue de antes desta versão): soma a janela inteira.
- * - Só contadoAte (sem contadoDesde): tudo antes de contadoAte já foi somado.
+ * Única janela que `liga`: a automática 'ultima-execucao' não cortada. Ela é
+ * emendada na execução verde anterior, então o buraco entre o fim do último
+ * trecho e `desde` já foi lido sem este erro (ele ficou quieto): esse buraco
+ * entra na cobertura sem somar nada.
  *
+ * Limitação residual: a lista guarda no máximo MAX_TRECHOS trechos; passando
+ * disso, os dois mais antigos são unidos e o buraco entre eles passa a contar
+ * como coberto. O mesmo vale para o período que o corte de 48 h pulou (já
+ * avisado como perdido) quando uma janela posterior liga sobre ele. Nos dois
+ * casos, uma releitura manual futura daquele buraco não soma nada: o total pode
+ * ficar a menos, nunca a mais, e a criação de issues não é afetada.
+ *
+ * Compatibilidade: sem marca (issue de antes desta versão) soma a janela
+ * inteira; a marca antiga `contado-desde`/`contado-ate` vira um trecho só
+ * (sem contado-desde, tudo antes de contado-ate conta como coberto).
+ */
+export const MAX_TRECHOS = 5
+const ISO = '[\\dT:.Z-]+'
+const COBERTURA_RE = new RegExp(`<!-- contado=((?:\\[${ISO},${ISO}\\);?)+) -->`)
+const TRECHO_RE = new RegExp(`\\[(${ISO}),(${ISO})\\)`, 'g')
+const LEGADO_DESDE_RE = /<!-- contado-desde=([\dT:.Z-]+) -->/
+const LEGADO_ATE_RE = /<!-- contado-ate=([\dT:.Z-]+) -->/
+
+/** Ordena e une trechos adjacentes ou sobrepostos (devolve cópias). */
+export function unirTrechos(trechos) {
+  const ordenados = trechos.filter(([a, b]) => a < b).sort((x, y) => x[0] - y[0])
+  const saida = []
+  for (const [a, b] of ordenados) {
+    const ultimo = saida.at(-1)
+    if (ultimo && a <= ultimo[1]) {
+      if (b > ultimo[1]) ultimo[1] = b
+    } else {
+      saida.push([a, b])
+    }
+  }
+  return saida
+}
+
+/** @returns {[Date, Date][]|null} null = issue sem marca nenhuma */
+export function lerCobertura(corpo = '') {
+  const m = COBERTURA_RE.exec(corpo)
+  if (m) return unirTrechos([...m[1].matchAll(TRECHO_RE)].map(([, a, b]) => [new Date(a), new Date(b)]))
+  const ate = LEGADO_ATE_RE.exec(corpo)?.[1]
+  if (!ate) return null
+  const desde = LEGADO_DESDE_RE.exec(corpo)?.[1]
+  return [[desde ? new Date(desde) : new Date(0), new Date(ate)]]
+}
+
+export function marcadorCobertura(trechos) {
+  return `<!-- contado=${trechos.map(([a, b]) => `[${a.toISOString()},${b.toISOString()})`).join(';')} -->`
+}
+
+/**
  * @param {object} p
  * @param {Date} p.desde
  * @param {Date} p.ate
- * @param {Date|null} [p.contadoDesde]
- * @param {Date|null} [p.contadoAte]
- * @param {boolean} [p.contigua] janela automática, emendada nas execuções verdes anteriores
- * @returns {{ pular: true } | { pular: false, trechos: [Date, Date][], contadoDesde: Date|null, contadoAte: Date }}
+ * @param {[Date, Date][]|null} [p.cobertos] cobertura atual (lerCobertura)
+ * @param {boolean} [p.liga] janela 'ultima-execucao' não cortada
+ * @returns {{ aSomar: [Date, Date][], cobertos: [Date, Date][] }}
  */
-export function trechosNaoContados({ desde, ate, contadoDesde = null, contadoAte = null, contigua = false }) {
-  if (!contadoAte) return { pular: false, trechos: desde < ate ? [[desde, ate]] : [], contadoDesde: desde, contadoAte: ate }
-  // Janela automática: as execuções verdes são contíguas, então o trecho entre
-  // contadoAte e desde já foi lido sem este erro (ele ficou quieto). Esse
-  // trecho conta como somado (zero) e a janela inteira entra.
-  if (contigua && desde > contadoAte) contadoAte = desde
-  // Janela manual ou fallback separada do intervalo: somar deixaria um buraco no meio.
-  if (desde > contadoAte || (contadoDesde && ate < contadoDesde)) return { pular: true }
-  const trechos = []
-  if (contadoDesde && desde < contadoDesde) trechos.push([desde, contadoDesde])
-  if (contadoAte < ate) trechos.push([contadoAte, ate])
-  return {
-    pular: false,
-    trechos,
-    contadoDesde: contadoDesde && (desde < contadoDesde ? desde : contadoDesde),
-    contadoAte: ate > contadoAte ? ate : contadoAte,
+export function planejarContagem({ desde, ate, cobertos = null, liga = false }) {
+  if (!cobertos?.length) return { aSomar: desde < ate ? [[desde, ate]] : [], cobertos: unirTrechos([[desde, ate]]) }
+  const base = unirTrechos(cobertos.map(([a, b]) => [a, b]))
+  if (liga && desde > base.at(-1)[1]) base.at(-1)[1] = desde
+
+  // Janela menos a cobertura.
+  const aSomar = []
+  let cursor = desde
+  for (const [a, b] of base) {
+    if (cursor >= ate || a >= ate) break
+    if (b <= cursor) continue
+    if (a > cursor) aSomar.push([cursor, a])
+    cursor = b
   }
+  if (cursor < ate) aSomar.push([cursor, ate])
+
+  let novos = unirTrechos([...base, [desde, ate]])
+  while (novos.length > MAX_TRECHOS) novos = [[novos[0][0], novos[1][1]], ...novos.slice(2)]
+  return { aSomar, cobertos: novos }
 }
 
 /**

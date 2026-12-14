@@ -19,6 +19,11 @@ const hora = (dia, h) => new Date(Date.UTC(2026, 11, dia) + h * 3600_000).toISOS
 const eventos = (fp, ...horas) => horas.map((h) => ({ fp, t: hora(13, h) }))
 const total = (issue) => Number(/<!-- total=(\d+) -->/.exec(issue.body)?.[1])
 const fpDe = (issue) => /prod-monitor:fp=([\w-]+)/.exec(issue.body)?.[1]
+// Cobertura gravada na issue (<!-- contado=[a,b);[c,d) -->) e o valor esperado.
+const contado = (issue) => /<!-- contado=(\S+) -->/.exec(issue.body)?.[1]
+const cob = (...trechos) => trechos.map(([a, b]) => `[${a},${b})`).join(';')
+const fmtSP = (iso) => new Date(iso).toLocaleString('pt-BR', { timeZone: 'America/Sao_Paulo' })
+const ultimaVista = (issue) => /\*\*Última vista:\*\* (.+)/.exec(issue.body)?.[1]
 
 function cenario({ eventos: ev = [], issues = [] } = {}) {
   const arquivo = join(mkdtempSync(join(tmpdir(), 'monitor-')), 'estado.json')
@@ -122,7 +127,7 @@ test('releitura soma só o trecho novo: issue aberta antes da falha ganha só as
   const r = executar(hora(13, 20.4))
   assert.equal(r.status, 0)
   assert.equal(total(r.estado.issues[0]), 4)
-  assert.match(r.estado.issues[0].body, /<!-- contado-ate=2026-12-13T20:00:00\.000Z -->/)
+  assert.equal(contado(r.estado.issues[0]), cob([hora(13, 10), hora(13, 20)]))
 })
 
 test('janela manual depois da automática não soma de novo o que já foi contado', () => {
@@ -188,48 +193,45 @@ test('limite de páginas esgotado sem automática: trata como falha da API (exit
   assert.match(r.saida, /::error::Não deu para ler a última execução \(nenhuma execução automática verde nas últimas 500 execuções bem-sucedidas\): só a última hora foi varrida/)
 })
 
-// ─── Janela que começa depois da marca (Revisor) ─────────────────────────────
-// Issue com marca às 10 h e 11 ocorrências entre 10 h e 21 h. Uma janela de 1 h
-// às 21 h (manual ou fallback) não pode somar 1 e mover a marca para 21 h: a
-// automática seguinte, que começa às 10 h, precisa contar as 11 (total 12).
+// ─── Janela que começa depois da cobertura (Revisor) ─────────────────────────
+// Issue coberta em [9 h, 10 h) e 11 ocorrências entre 10 h e 21 h. Uma janela de
+// 1 h às 21 h (manual ou fallback) soma só o trecho dela, guardado separado: a
+// automática seguinte, que começa às 10 h, soma o buraco [10 h, 20 h) (total 12).
 
 const ONZE = [10.5, 11.5, 12.5, 13.5, 14.5, 15.5, 16.5, 17.5, 18.5, 19.5, 20.5]
-const contado = (issue) => /<!-- contado-ate=([\dT:.Z-]+) -->/.exec(issue.body)?.[1]
 
-function issueComMarcaAs10() {
+function issueCobertaAs10() {
   const c = cenario({ eventos: eventos('Z', 9.5, ...ONZE) })
   assert.equal(c.executar(hora(13, 9.4)).status, 0)
   const r = c.executar(hora(13, 10.4)) // janela [9 h, 10 h): abre Z com total 1
   assert.equal(r.status, 0)
   assert.equal(total(r.estado.issues[0]), 1)
-  assert.equal(contado(r.estado.issues[0]), hora(13, 10))
+  assert.equal(contado(r.estado.issues[0]), cob([hora(13, 9), hora(13, 10)]))
   return c
 }
 
-test('janela manual curta depois da marca: não soma nem move a marca; a automática conta tudo', () => {
-  const { executar } = issueComMarcaAs10()
+test('janela manual curta depois da cobertura: soma só o trecho dela, separado; a automática completa (12)', () => {
+  const { executar } = issueCobertaAs10()
   const m = executar(hora(13, 21.4), { horas: '1' })
   assert.equal(m.status, 0)
   assert.match(m.saida, /\(1 h, manual\)/)
-  assert.match(m.saida, /sem soma #100: janela começa depois do trecho já contado/)
-  assert.equal(total(m.estado.issues[0]), 1)
-  assert.equal(contado(m.estado.issues[0]), hora(13, 10))
+  assert.equal(total(m.estado.issues[0]), 2)
+  assert.equal(contado(m.estado.issues[0]), cob([hora(13, 9), hora(13, 10)], [hora(13, 20), hora(13, 21)]))
+  assert.equal(ultimaVista(m.estado.issues[0]), fmtSP(hora(13, 20.5)))
 
   const r = executar(hora(13, 22.4))
   assert.equal(r.status, 0)
   assert.match(r.saida, /\(12 h, ultima-execucao\)/)
   assert.equal(total(r.estado.issues[0]), 12)
-  assert.equal(contado(r.estado.issues[0]), hora(13, 22))
+  assert.equal(contado(r.estado.issues[0]), cob([hora(13, 9), hora(13, 22)]))
 })
 
-test('fallback de 1 h (API de execuções 502) depois da marca: não soma nem move a marca', () => {
-  const { executar } = issueComMarcaAs10()
+test('fallback de 1 h (API de execuções 502) depois da cobertura: trecho separado; a automática completa (12)', () => {
+  const { executar } = issueCobertaAs10()
   const f = executar(hora(13, 21.4), { env: { SIM_RUNS_STATUS: '502' } })
   assert.equal(f.status, 1)
   assert.match(f.saida, /\(1 h, falha-api\)/)
-  assert.match(f.saida, /sem soma #100/)
-  assert.equal(total(f.estado.issues[0]), 1)
-  assert.equal(contado(f.estado.issues[0]), hora(13, 10))
+  assert.equal(contado(f.estado.issues[0]), cob([hora(13, 9), hora(13, 10)], [hora(13, 20), hora(13, 21)]))
 
   const r = executar(hora(13, 22.4))
   assert.equal(r.status, 0)
@@ -241,21 +243,28 @@ test('issue aberta por janela manual curta: a automática soma também o trecho 
   assert.equal(executar(hora(13, 10.4)).status, 0)
   const m = executar(hora(13, 21.4), { horas: '1' }) // [20 h, 21 h): abre W com total 1
   assert.equal(total(m.estado.issues[0]), 1)
-  assert.match(m.estado.issues[0].body, /<!-- contado-desde=2026-12-13T20:00:00\.000Z -->/)
+  assert.equal(contado(m.estado.issues[0]), cob([hora(13, 20), hora(13, 21)]))
 
   const r = executar(hora(13, 22.4)) // [10 h, 22 h): soma [10 h, 20 h) e [21 h, 22 h)
   assert.equal(r.status, 0)
   assert.equal(total(r.estado.issues[0]), 2)
-  assert.match(r.estado.issues[0].body, /<!-- contado-desde=2026-12-13T10:00:00\.000Z -->/)
-  assert.equal(contado(r.estado.issues[0]), hora(13, 22))
+  assert.equal(contado(r.estado.issues[0]), cob([hora(13, 10), hora(13, 22)]))
+})
+
+test('releitura totalmente coberta não soma, mas regrava o bloco com a Última vista mais recente', () => {
+  const { executar } = issueCobertaAs10()
+  assert.equal(total(executar(hora(13, 22.4)).estado.issues[0]), 12)
+  const r = executar(hora(13, 22.6), { horas: '24' })
+  assert.equal(r.status, 0)
+  const issue = r.estado.issues[0]
+  assert.equal(total(issue), 12)
+  assert.equal(ultimaVista(issue), fmtSP(hora(13, 20.5)))
+  assert.ok(issue.body.includes(`Atualizado pelo monitor em ${fmtSP(hora(13, 22.6))}`)) // regravado nesta execução
 })
 
 // ─── Erro que fica quieto e volta (QA, regressão do 959510e) ─────────────────
-// Janelas automáticas verdes são contíguas: o trecho entre a marca e a janela
-// já foi lido sem o erro, então a volta dele soma normalmente.
-
-const fmtSP = (iso) => new Date(iso).toLocaleString('pt-BR', { timeZone: 'America/Sao_Paulo' })
-const ultimaVista = (issue) => /\*\*Última vista:\*\* (.+)/.exec(issue.body)?.[1]
+// A automática não cortada é emendada na execução verde anterior: o buraco entre
+// o fim da cobertura e a janela já foi lido sem o erro, então a volta soma.
 
 test('rotina normal: erro abre às 9h30, fica quieto e volta 3 vezes → total 4 e Última vista atualizada', () => {
   const { executar } = cenario({ eventos: [...eventos('Q', 9.5, 14.5, 15.5), { fp: 'Q', t: hora(14, 9.5) }] })
@@ -263,12 +272,10 @@ test('rotina normal: erro abre às 9h30, fica quieto e volta 3 vezes → total 4
   assert.equal(executar(hora(14, 9.4)).status, 0)
   const r = executar(hora(14, 10.4))
   assert.equal(r.status, 0)
-  assert.doesNotMatch(r.saida, /sem soma/)
   const issue = r.estado.issues[0]
   assert.equal(total(issue), 4)
   assert.equal(ultimaVista(issue), fmtSP(hora(14, 9.5)))
-  assert.equal(contado(issue), hora(14, 10))
-  assert.match(issue.body, /<!-- contado-desde=2026-12-13T09:00:00\.000Z -->/)
+  assert.equal(contado(issue), cob([hora(13, 9), hora(14, 10)]))
 })
 
 test('issue antiga sem marca (criada pela versão em produção) continua somando nas execuções seguintes', () => {
@@ -278,12 +285,51 @@ test('issue antiga sem marca (criada pela versão em produção) continua somand
   const issue = executar(hora(13, 22.4)).estado.issues[0]
   assert.equal(total(issue), 10)
   assert.equal(ultimaVista(issue), fmtSP(hora(13, 20.5)))
-  assert.equal(contado(issue), hora(13, 21)) // a última volta caiu na janela [20 h, 21 h)
+  assert.equal(contado(issue), cob([hora(13, 14), hora(13, 21)])) // a última volta caiu na janela [20 h, 21 h)
 })
 
-test('soma pulada (manual depois da marca) ainda atualiza a Última vista', () => {
-  const { executar } = issueComMarcaAs10()
-  const issue = executar(hora(13, 21.4), { horas: '1' }).estado.issues[0]
-  assert.equal(total(issue), 1)
-  assert.equal(ultimaVista(issue), fmtSP(hora(13, 20.5)))
+test('marca antiga contado-desde/contado-ate continua valendo', () => {
+  const antiga = {
+    number: 1, state: 'open',
+    body: `<!-- prod-monitor:fp=L -->\n<!-- stats -->\n<!-- total=5 -->\n<!-- contado-desde=${hora(13, 9)} -->\n<!-- contado-ate=${hora(13, 12)} -->\n<!-- /stats -->`,
+  }
+  const { executar } = cenario({ eventos: eventos('L', 10.5, 12.5), issues: [antiga] })
+  assert.equal(executar(hora(13, 9.4)).status, 0)
+  const r = executar(hora(13, 13.4)) // [9 h, 13 h): [9 h, 12 h) já contado, soma só 12h30
+  assert.equal(total(r.estado.issues[0]), 6)
+  assert.equal(contado(r.estado.issues[0]), cob([hora(13, 9), hora(13, 13)]))
+})
+
+// ─── Janelas que não ligam a cobertura (Revisor, be5c948) ───────────────────
+
+test('primeira automática sem histórico não liga: a releitura manual de 24 h soma o buraco', () => {
+  const { executar } = cenario({ eventos: eventos('M', 9.5, 11.5, 12.5) })
+  const m = executar(hora(13, 10.4), { horas: '1' }) // manual [9 h, 10 h): abre M
+  assert.equal(total(m.estado.issues[0]), 1)
+  const a = executar(hora(13, 13.4)) // primeira automática, sem histórico: [12 h, 13 h)
+  assert.match(a.saida, /\(1 h, sem-execucao-anterior\)/)
+  assert.equal(total(a.estado.issues[0]), 2)
+  assert.equal(contado(a.estado.issues[0]), cob([hora(13, 9), hora(13, 10)], [hora(13, 12), hora(13, 13)]))
+
+  const r = executar(hora(13, 13.6), { horas: '24' }) // [12/12 13 h, 13 h): soma o buraco [10 h, 12 h)
+  assert.equal(r.status, 0)
+  assert.equal(total(r.estado.issues[0]), 3)
+  assert.equal(contado(r.estado.issues[0]), cob([hora(12, 13), hora(13, 13)]))
+})
+
+test('janela cortada em 48 h não liga: a releitura manual que cobre o buraco soma o que há nele', () => {
+  const C = (d, h) => ({ fp: 'C', t: hora(d, h) })
+  const { executar } = cenario({ eventos: [C(10, 21.5), C(11, 5.5), C(12, 5.5)] })
+  assert.equal(executar(hora(10, 22.4)).status, 0) // [10/12 21 h, 22 h): abre C
+  const a = executar(hora(13, 10.4)) // última verde há 60 h → corta em [11/12 10 h, 13/12 10 h)
+  assert.equal(a.status, 0)
+  assert.match(a.saida, /a janela foi cortada em 48 h/)
+  assert.equal(total(a.estado.issues[0]), 2)
+  assert.equal(contado(a.estado.issues[0]), cob([hora(10, 21), hora(10, 22)], [hora(11, 10), hora(13, 10)]))
+
+  // O buraco [10/12 22 h, 11/12 10 h) fica a mais de 48 h: 24 h não o alcançam, então 72 h.
+  const r = executar(hora(13, 10.6), { horas: '72' })
+  assert.equal(r.status, 0)
+  assert.equal(total(r.estado.issues[0]), 3)
+  assert.equal(contado(r.estado.issues[0]), cob([hora(10, 10), hora(13, 10)]))
 })

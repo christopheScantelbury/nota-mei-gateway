@@ -1,7 +1,9 @@
 // Testes da janela do monitor de produção (#316). Rodar: node --test scripts/
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { calcularJanela, trechosNaoContados, ultimaExecucaoOk, TETO_HORAS, TITULO_AUTOMATICO } from './monitor-janela.mjs'
+import {
+  calcularJanela, lerCobertura, marcadorCobertura, planejarContagem, ultimaExecucaoOk, unirTrechos, MAX_TRECHOS, TETO_HORAS, TITULO_AUTOMATICO,
+} from './monitor-janela.mjs'
 
 // Execução agendada para :23, atrasada para 14:41 UTC.
 const AGORA = new Date('2026-12-14T14:41:12Z')
@@ -174,63 +176,59 @@ test('API de execuções fora: 1 h com rótulo próprio (falha-api)', () => {
 })
 
 const h = (n) => new Date(Date.UTC(2026, 11, 13) + n * 3600_000)
-const trechos = (p) => p.trechos.map(([a, b]) => [a.getUTCHours(), b.getUTCHours()])
+const hs = (lista) => lista.map(([a, b]) => [(a - h(0)) / 3600_000, (b - h(0)) / 3600_000])
+const plano = (desde, ate, cobertos, liga = false) => {
+  const p = planejarContagem({ desde: h(desde), ate: h(ate), cobertos: cobertos && cobertos.map(([a, b]) => [h(a), h(b)]), liga })
+  return { aSomar: hs(p.aSomar), cobertos: hs(p.cobertos) }
+}
 
-test('trechos: sem marca soma a janela inteira e grava o intervalo dela', () => {
-  const p = trechosNaoContados({ desde: h(10), ate: h(14) })
-  assert.deepEqual(trechos(p), [[10, 14]])
-  assert.deepEqual([p.contadoDesde, p.contadoAte], [h(10), h(14)])
+test('janela cortada em 48 h vem marcada como cortada; a normal não', () => {
+  assert.equal(calcularJanela({ agora: AGORA, ultimaExecucao: '2026-12-11T14:20:00Z' }).cortada, true)
+  assert.equal(calcularJanela({ agora: AGORA, ultimaExecucao: '2026-12-14T04:47:05Z' }).cortada, undefined)
 })
 
-test('trechos: janela emendada na marca soma tudo e avança a marca', () => {
-  const p = trechosNaoContados({ desde: h(10), ate: h(14), contadoDesde: h(9), contadoAte: h(10) })
-  assert.deepEqual(trechos(p), [[10, 14]])
-  assert.deepEqual([p.contadoDesde, p.contadoAte], [h(9), h(14)])
+test('cobertura: sem marca soma a janela inteira e a grava como trecho', () => {
+  assert.deepEqual(plano(10, 14, null), { aSomar: [[10, 14]], cobertos: [[10, 14]] })
 })
 
-test('trechos: releitura soma só depois da marca; mesma janela não soma nada', () => {
-  const p = trechosNaoContados({ desde: h(10), ate: h(20), contadoDesde: h(10), contadoAte: h(18) })
-  assert.deepEqual(trechos(p), [[18, 20]])
-  const q = trechosNaoContados({ desde: h(10), ate: h(14), contadoDesde: h(10), contadoAte: h(14) })
-  assert.deepEqual(trechos(q), [])
-  assert.deepEqual([q.contadoDesde, q.contadoAte], [h(10), h(14)])
+test('cobertura: releitura soma só o que está fora; mesma janela não soma nada', () => {
+  assert.deepEqual(plano(10, 20, [[10, 18]]), { aSomar: [[18, 20]], cobertos: [[10, 20]] })
+  assert.deepEqual(plano(10, 14, [[10, 14]], true), { aSomar: [], cobertos: [[10, 14]] })
 })
 
-test('trechos: janela que começa depois da marca não soma nem move a marca', () => {
-  // Marca às 10 h; janela manual de 1 h (ou fallback) às 21 h.
-  assert.deepEqual(trechosNaoContados({ desde: h(20), ate: h(21), contadoDesde: h(9), contadoAte: h(10) }), { pular: true })
-  assert.deepEqual(trechosNaoContados({ desde: h(20), ate: h(21), contadoAte: h(10) }), { pular: true })
+test('cobertura: automática não cortada liga o fim do último trecho a desde (erro quieto que voltou)', () => {
+  assert.deepEqual(plano(14, 15, [[9, 10]], true), { aSomar: [[14, 15]], cobertos: [[9, 15]] })
+  // Liga só o último trecho; buracos anteriores continuam abertos.
+  assert.deepEqual(plano(14, 15, [[2, 3], [9, 10]], true), { aSomar: [[14, 15]], cobertos: [[2, 3], [9, 15]] })
 })
 
-test('trechos: issue aberta por janela manual curta; a automática soma o trecho antes dela', () => {
-  const p = trechosNaoContados({ desde: h(10), ate: h(22), contadoDesde: h(20), contadoAte: h(21) })
-  assert.deepEqual(trechos(p), [[10, 20], [21, 22]])
-  assert.deepEqual([p.contadoDesde, p.contadoAte], [h(10), h(22)])
+test('cobertura: manual, falha-api, sem histórico e cortada não ligam: trecho separado', () => {
+  assert.deepEqual(plano(20, 21, [[9, 10]]), { aSomar: [[20, 21]], cobertos: [[9, 10], [20, 21]] })
 })
 
-test('trechos: janela inteira antes do intervalo também é pulada (buraco no meio)', () => {
-  assert.deepEqual(trechosNaoContados({ desde: h(5), ate: h(8), contadoDesde: h(10), contadoAte: h(12) }), { pular: true })
+test('cobertura: releitura que cobre o buraco soma só o buraco', () => {
+  assert.deepEqual(plano(-11, 13, [[9, 10], [12, 13]]), { aSomar: [[-11, 9], [10, 12]], cobertos: [[-11, 13]] })
+  assert.deepEqual(plano(10, 22, [[9, 10], [20, 21]], true), { aSomar: [[10, 20], [21, 22]], cobertos: [[9, 22]] })
 })
 
-test('trechos: marca antiga só com contado-ate trata o que vem antes como contado', () => {
-  const p = trechosNaoContados({ desde: h(10), ate: h(20), contadoAte: h(18) })
-  assert.deepEqual(trechos(p), [[18, 20]])
-  assert.deepEqual([p.contadoDesde, p.contadoAte], [null, h(20)])
+test('cobertura: une trechos adjacentes e sobrepostos', () => {
+  assert.deepEqual(hs(unirTrechos([[h(5), h(6)], [h(1), h(3)], [h(3), h(4)], [h(2), h(3.5)]])), [[1, 4], [5, 6]])
 })
 
-test('trechos: janela automática depois da marca (erro quieto que voltou) soma inteira e estende a marca', () => {
-  const p = trechosNaoContados({ desde: h(14), ate: h(15), contadoDesde: h(9), contadoAte: h(10), contigua: true })
-  assert.deepEqual(trechos(p), [[14, 15]])
-  assert.deepEqual([p.contadoDesde, p.contadoAte], [h(9), h(15)])
-  // Marca antiga, sem contado-desde.
-  const q = trechosNaoContados({ desde: h(14), ate: h(15), contadoAte: h(10), contigua: true })
-  assert.deepEqual(trechos(q), [[14, 15]])
-  assert.deepEqual([q.contadoDesde, q.contadoAte], [null, h(15)])
+test(`cobertura: no máximo ${MAX_TRECHOS} trechos; passando disso une os dois mais antigos`, () => {
+  const p = plano(20, 21, [[0, 1], [2, 3], [4, 5], [6, 7], [8, 9]])
+  assert.deepEqual(p.aSomar, [[20, 21]])
+  assert.deepEqual(p.cobertos, [[0, 3], [4, 5], [6, 7], [8, 9], [20, 21]])
 })
 
-test('trechos: janela automática que encosta ou sobrepõe continua somando só o que está fora', () => {
-  const p = trechosNaoContados({ desde: h(10), ate: h(22), contadoDesde: h(20), contadoAte: h(21), contigua: true })
-  assert.deepEqual(trechos(p), [[10, 20], [21, 22]])
-  const q = trechosNaoContados({ desde: h(10), ate: h(14), contadoDesde: h(10), contadoAte: h(14), contigua: true })
-  assert.deepEqual(trechos(q), [])
+test('cobertura: grava e lê de volta o marcador; marcas antigas continuam valendo', () => {
+  const lista = [[h(9), h(10)], [h(12), h(13)]]
+  const m = marcadorCobertura(lista)
+  assert.equal(m, '<!-- contado=[2026-12-13T09:00:00.000Z,2026-12-13T10:00:00.000Z);[2026-12-13T12:00:00.000Z,2026-12-13T13:00:00.000Z) -->')
+  assert.deepEqual(lerCobertura(`x\n${m}\ny`), lista)
+  assert.equal(lerCobertura('<!-- total=7 -->'), null)
+  assert.deepEqual(lerCobertura('<!-- contado-desde=2026-12-13T09:00:00.000Z -->\n<!-- contado-ate=2026-12-13T10:00:00.000Z -->'), [[h(9), h(10)]])
+  // Só contado-ate: tudo antes dele conta como coberto.
+  assert.deepEqual(lerCobertura('<!-- contado-ate=2026-12-13T18:00:00.000Z -->'), [[new Date(0), h(18)]])
+  assert.deepEqual(plano(10, 20, [[-1e6, 18]]).aSomar, [[18, 20]])
 })
