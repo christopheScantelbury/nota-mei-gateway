@@ -114,6 +114,10 @@ export default function NovaNota() {
   const [nbsDescricao, setNbsDescricao] = useState('')
   const [discriminacao, setDiscriminacao] = useState('')
   const [valorServico, setValorServico] = useState('')
+  // De onde veio o valor do serviço: 'calculado' (horas × valor da hora) ou
+  // 'manual' (digitado pela pessoa, template ou nota copiada). Na troca de
+  // tomador só o calculado sai, nunca deduzido pelo número (#308).
+  const [valorServicoOrigem, setValorServicoOrigem] = useState<'calculado' | 'manual'>('manual')
   const [aliquotaIss, setAliquotaIss] = useState('2.0')
   const [competencia, setCompetencia] = useState(currentMonth())
 
@@ -329,6 +333,7 @@ export default function NovaNota() {
     const { totalCentavos, horasCentesimos, valorHoraCentavos } = r
     if (totalCentavos === null || horasCentesimos === null || valorHoraCentavos === null) return false
     setValorServico(centavosParaValorUS(totalCentavos))
+    setValorServicoOrigem('calculado')
     const trecho = montarTrechoHoras(horasCentesimos, valorHoraCentavos, comp)
     const { discriminacao: descAtual, ultimoTrecho: ultimo } = horasRef.current
     const res = atualizarDescricaoHoras(descAtual, ultimo, trecho)
@@ -363,6 +368,7 @@ export default function NovaNota() {
       setMudouAposEdicao(false)
       setConfirmacaoManter(null)
       setValorServico(centavosParaValorUS(calc.totalCentavos))
+      setValorServicoOrigem('calculado')
       return
     }
     setDiscriminacao(descricaoBase)
@@ -371,7 +377,12 @@ export default function NovaNota() {
     setConfirmacaoManter(null)
     // No modo horas com cálculo incompleto, esse valor só aparece se o usuário
     // voltar para "Valor fixo" (valorEfetivo usa a multiplicação).
-    if (valorBase !== null) setValorServico(valorBase)
+    // Valor do template ou da nota copiada: escolha da pessoa, não da memória
+    // de um tomador — a troca de tomador não apaga.
+    if (valorBase !== null) {
+      setValorServico(valorBase)
+      setValorServicoOrigem('manual')
+    }
   }
 
   function reaplicarTrechoPadrao() {
@@ -401,9 +412,11 @@ export default function NovaNota() {
     // valor digitados à mão ficam (#308, QA da PR #312).
     let valorDigitado = Boolean(valorHora) && valorHoraLembradoDe === null
     if (valorHoraLembradoDe !== null) {
-      const calc = validarHoras(horasTexto, valorHora)
-      if (calc.totalCentavos !== null && valorServico === centavosParaValorUS(calc.totalCentavos)) {
-        setValorServico('') // total vindo da memória; um valor fixo digitado depois fica
+      if (valorServicoOrigem === 'calculado') {
+        // total calculado com o valor da hora da memória; o digitado fica,
+        // mesmo que o número seja igual ao total
+        setValorServico('')
+        setValorServicoOrigem('manual')
       }
       const semTrecho = removerTrechoHoras(discriminacao, ultimoTrecho)
       if (semTrecho !== discriminacao || !ultimoTrecho) {
@@ -891,7 +904,13 @@ export default function NovaNota() {
               <MoneyInput
                 className={`${inputCls} ${modoHoras ? 'opacity-70 cursor-not-allowed' : ''}`}
                 value={valorEfetivo}
-                onChange={setValorServico}
+                onChange={v => {
+                  // só uma mudança de fato vira "manual": focar e sair sem
+                  // editar não muda a origem do valor calculado
+                  if (v === valorServico) return
+                  setValorServico(v)
+                  setValorServicoOrigem('manual')
+                }}
                 disabled={modoHoras}
                 aria-label="Valor do serviço"
               />

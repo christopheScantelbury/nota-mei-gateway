@@ -378,6 +378,98 @@ describe('#308 — nova nota calculada por horas', () => {
       expect(valorServico()).toBe('700,00')
     })
 
+    // Origem do valor do serviço (Revisor da PR #312): decide quem fez o
+    // valor, não o número. Total da memória de B: 10 h × R$ 130,00 = R$ 1.300,00.
+    describe('origem do valor do serviço na troca de tomador', () => {
+      it('valor fixo digitado à mão igual ao total calculado continua', async () => {
+        const user = userEvent.setup()
+        await notaComValorLembrado(user)
+        await user.click(screen.getByRole('radio', { name: 'Valor fixo' }))
+        const campo = screen.getByLabelText('Valor do serviço')
+        await user.clear(campo)
+        await user.type(campo, '1300')
+        await trocarTomador(user)
+
+        await waitFor(() => expect(descricao().value).toBe('Suporte mensal'))
+        expect(valorServico()).toBe('1.300,00')
+        await user.click(screen.getByRole('button', { name: 'Emitir nota' }))
+        await waitFor(() => expect(enviados).toHaveLength(1))
+        expect((enviados[0].body.servico as { valor: number }).valor).toBe(1300)
+      })
+
+      it('valor calculado sai, mesmo depois de focar e sair do campo sem editar', async () => {
+        const user = userEvent.setup()
+        await notaComValorLembrado(user)
+        await user.click(screen.getByRole('radio', { name: 'Valor fixo' }))
+        await user.click(screen.getByLabelText('Valor do serviço'))
+        await user.tab()
+        expect(valorServico()).toBe('1.300,00')
+        await trocarTomador(user)
+
+        await waitFor(() => expect(valorServico()).toBe(''))
+        await user.click(screen.getByRole('button', { name: 'Emitir nota' }))
+        expect(enviados).toHaveLength(0)
+      })
+
+      it('valor do template continua', async () => {
+        rotas['/api/templates'] = () => json({
+          templates: [{
+            id: 'tpl-1', mei_id: 'x', nome: 'Mensal', descricao: null,
+            servico: { codigo_nbs: '01.01.01.10', discriminacao: 'Desenvolvimento de software', valor: 1300, aliquota_iss: 2 },
+            tomador: null, webhook_url: null, ativo: true, created_at: '', updated_at: '',
+          }],
+        })
+        const user = userEvent.setup()
+        await notaComValorLembrado(user)
+        await user.click(screen.getByRole('radio', { name: 'Valor fixo' }))
+        await user.click(await screen.findByRole('button', { name: 'Usar template' }))
+        await user.click(screen.getByRole('button', { name: 'Mensal' }))
+        expect(descricao().value).toBe('Desenvolvimento de software')
+        // passar pelo campo (Tab) formata "1300" como "1300.00", igual ao total
+        await user.click(screen.getByLabelText('Valor do serviço'))
+        await user.tab()
+        await trocarTomador(user)
+
+        expect(valorServico()).toBe('1.300,00')
+        expect(descricao().value).toBe('Desenvolvimento de software')
+        await user.click(screen.getByRole('button', { name: 'Emitir nota' }))
+        await waitFor(() => expect(enviados).toHaveLength(1))
+        expect((enviados[0].body.servico as { valor: number }).valor).toBe(1300)
+      })
+
+      it('valor da nota copiada (?de=) continua', async () => {
+        rotas['/api/empresa/me'] = () => json({ id: EMPRESA_ID, tipo: 'MEI', regime_tributario: 'SIMPLES_MEI', plano: 'Pro' })
+        await salvarValorHoraTomador(EMPRESA_ID, TOMADOR.documento, '130.00')
+        params = new URLSearchParams('de=nota-anterior')
+        const rascunho = adiado()
+        rotas['/api/nfse/nota-anterior/rascunho'] = () => rascunho.promessa
+        const user = userEvent.setup()
+        render(<NovaNota />)
+        await user.type(screen.getByPlaceholderText('00.000.000/0000-00'), TOMADOR.documento)
+        await user.click(screen.getByRole('radio', { name: 'Calcular por horas' }))
+        await user.type(screen.getByPlaceholderText('37,5'), '10')
+        await waitFor(() => expect(valorServico()).toBe('1.300,00'))
+        await user.click(screen.getByRole('radio', { name: 'Valor fixo' }))
+
+        // a nota copiada chega depois, já no "Valor fixo", com o mesmo número
+        await act(async () => {
+          rascunho.resolver(json({
+            servico: { codigo_nbs: '01.01.01.10', discriminacao: 'Suporte mensal', valor: 1300, aliquota_iss: null },
+            tomador: TOMADOR, competencia: '2026-12', iss_retido: null, completo: true,
+          }))
+        })
+        await waitFor(() => expect(descricao().value).toBe('Suporte mensal'))
+        await user.click(screen.getByLabelText('Valor do serviço'))
+        await user.tab()
+        await trocarTomador(user)
+
+        expect(valorServico()).toBe('1.300,00')
+        // a memória de B saiu mesmo: de volta ao modo horas, o valor da hora está vazio
+        await user.click(screen.getByRole('radio', { name: 'Calcular por horas' }))
+        expect(valorHoraCampo()).toBe('')
+      })
+    })
+
     it('trocar para um tomador com valor salvo traz o valor dele, não o do anterior', async () => {
       await salvarValorHoraTomador(EMPRESA_ID, OUTRO_DOC, '200.00')
       const user = userEvent.setup()
