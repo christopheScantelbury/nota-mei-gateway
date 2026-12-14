@@ -9,6 +9,7 @@ import { EmpresaSwitcher } from '@/components/dashboard/EmpresaSwitcher'
 import { Button } from '@/components/ui/Button'
 import { features, type PlanTier } from '@/lib/plan-tier'
 import { abrirSuporte } from '@/lib/suporte/abrir'
+import { limparValoresHora } from '@/lib/horas'
 
 // ── Nav item definitions ────────────────────────────────────────────────────
 
@@ -243,7 +244,8 @@ function NavContent({
 
       {/* Footer */}
       <div className="px-4 py-4 border-t border-navy-600 flex items-center justify-between gap-2">
-        <form action="/auth/signout" method="post">
+        {/* #308: o logout apaga o valor da hora lembrado por tomador neste navegador */}
+        <form action="/auth/signout" method="post" onSubmit={() => limparValoresHora()}>
           <Button
             type="submit"
             variant="ghost"

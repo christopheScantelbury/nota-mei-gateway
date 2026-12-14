@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server'
 import { createClient } from '@/lib/supabase/server'
+import { getActiveEmpresaId } from '@/lib/empresa'
 
 // GET /api/empresa/me
 //
@@ -9,11 +10,17 @@ import { createClient } from '@/lib/supabase/server'
 //   · isMei: shortcut booleano
 //   · isSimplesNacional: shortcut (MEI ou SN)
 //
+// Com várias empresas, responde pela empresa ativa (getActiveEmpresaId); sem
+// empresa escolhida, 409 EMPRESA_NAO_SELECIONADA. Quem chama (Nova nota e
+// TemplateModal) trata resposta não-ok como "sem dados" e segue o padrão.
+//
 // Usado pela tela "Nova nota" para esconder/mostrar campos de imposto:
 //   · MEI/SN → não mostra alíquota ISS, retenção (recolhe ISS via DAS)
 //   · LP/LR → mostra tudo (ISS retido na fonte é decisão por nota)
 
 interface EmpresaInfo {
+  /** id da empresa (no legado meis, o id do usuário, que é o mesmo UUID). */
+  id: string
   tipo: 'MEI' | 'ME' | 'EPP'
   regime_tributario: 'SIMPLES_MEI' | 'SIMPLES_NACIONAL' | 'LUCRO_PRESUMIDO' | 'LUCRO_REAL'
   isMei: boolean
@@ -40,12 +47,28 @@ export async function GET(): Promise<NextResponse> {
   const { data: { user } } = await supabase.auth.getUser()
   if (!user) return NextResponse.json({ error: 'UNAUTHORIZED' }, { status: 401 })
 
-  // empresas primeiro (modelo unificado)
-  const { data: emp } = await supabase
+  // empresas primeiro (modelo unificado). Com várias empresas, vale a ativa
+  // (preferência do EmpresaSwitcher), como nas demais rotas do painel.
+  const empresaId = await getActiveEmpresaId(supabase, user.id)
+  if (!empresaId) {
+    // Tem empresas, mas nenhuma escolhida: não cai no legado meis, que
+    // devolveria a persona e o escopo de outra empresa.
+    const { count } = await supabase
+      .from('empresas')
+      .select('id', { count: 'exact', head: true })
+      .eq('user_id', user.id)
+    if (count && count > 0) {
+      return NextResponse.json({ error: 'EMPRESA_NAO_SELECIONADA' }, { status: 409 })
+    }
+  }
+
+  const { data: emp } = !empresaId ? { data: null } : await supabase
     .from('empresas')
-    .select('cnpj, razao_social, tipo, regime_tributario, regime_apuracao_sn')
+    .select('id, cnpj, razao_social, tipo, regime_tributario, regime_apuracao_sn')
+    .eq('id', empresaId)
     .eq('user_id', user.id)
     .maybeSingle<{
+      id: string
       cnpj: string
       razao_social: string
       tipo: 'MEI' | 'ME' | 'EPP'
@@ -57,6 +80,7 @@ export async function GET(): Promise<NextResponse> {
     const isMei = emp.tipo === 'MEI'
     const plano = await getPlano(supabase)
     return NextResponse.json<EmpresaInfo>({
+      id: emp.id,
       tipo: emp.tipo,
       regime_tributario: emp.regime_tributario,
       isMei,
@@ -78,6 +102,7 @@ export async function GET(): Promise<NextResponse> {
   if (mei) {
     const plano = await getPlano(supabase)
     return NextResponse.json<EmpresaInfo>({
+      id: user.id,
       tipo: 'MEI',
       regime_tributario: 'SIMPLES_MEI',
       isMei: true,

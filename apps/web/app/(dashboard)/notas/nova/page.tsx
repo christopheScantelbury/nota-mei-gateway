@@ -1,6 +1,6 @@
 'use client'
 
-import { useState, useEffect } from 'react'
+import { useState, useEffect, useRef } from 'react'
 import Link from 'next/link'
 import { useSearchParams } from 'next/navigation'
 import { CepMunicipioInput } from '@/components/ui/CepMunicipioInput'
@@ -14,6 +14,23 @@ import { Button } from '@/components/ui/Button'
 import MoneyInput from '@/components/ui/MoneyInput'
 import { Select } from '@/components/ui/Select'
 import { hasFeature } from '@/lib/plans'
+import {
+  LIMITE_DESCRICAO_DPS,
+  aplicarTrechoHoras,
+  atualizarDescricaoHoras,
+  centavosParaValorUS,
+  formatarCentavos,
+  formatarHoras,
+  lerValorHoraTomador,
+  montarTrechoHoras,
+  parseHorasCentesimos,
+  parseValorCentavos,
+  salvarValorHoraTomador,
+  interpretarHoras,
+  removerTrechoHoras,
+  validarHoras,
+  type ErrosHoras,
+} from '@/lib/horas'
 import type { NotaTemplate } from '@/app/api/templates/route'
 import type { Cliente, ClienteAutocomplete } from '@/lib/types-cliente'
 import type { RegimeTributario } from '@/lib/types'
@@ -33,6 +50,28 @@ function validarCPF(cpf: string): boolean {
   const r1 = (calc(9) * 10) % 11
   const r2 = (calc(10) * 10) % 11
   return parseInt(d[9]) === (r1 > 9 ? 0 : r1) && parseInt(d[10]) === (r2 > 9 ? 0 : r2)
+}
+
+// #308 — estado confirmado em "Manter minha descrição como está"
+interface RetratoConfirmacao {
+  descricao: string
+  horas: string
+  valorHora: string
+  competencia: string
+}
+
+// Horas e valor comparados pelo número (o MoneyInput troca "120" por
+// "120.00" no blur, e isso não é mudança); descrição e competência, pelo texto.
+function mesmoRetrato(a: RetratoConfirmacao, b: RetratoConfirmacao): boolean {
+  const mesmoNumero = (x: string, y: string, parse: (t: string) => number | null) => {
+    const nx = parse(x)
+    const ny = parse(y)
+    return nx !== null && ny !== null ? nx === ny : x === y
+  }
+  return a.descricao === b.descricao
+    && a.competencia === b.competencia
+    && mesmoNumero(a.horas, b.horas, parseHorasCentesimos)
+    && mesmoNumero(a.valorHora, b.valorHora, parseValorCentavos)
 }
 
 // ── Field + Label ─────────────────────────────────────────────────────────────
@@ -63,6 +102,8 @@ interface FormErrors {
   municipioIbge?: string
   competencia?: string
   aliquotaIss?: string
+  horas?: string
+  valorHora?: string
 }
 
 export default function NovaNota() {
@@ -73,8 +114,38 @@ export default function NovaNota() {
   const [nbsDescricao, setNbsDescricao] = useState('')
   const [discriminacao, setDiscriminacao] = useState('')
   const [valorServico, setValorServico] = useState('')
+  // De onde veio o valor do serviço: 'calculado' (horas × valor da hora) ou
+  // 'manual' (digitado pela pessoa, template ou nota copiada). Na troca de
+  // tomador só o calculado sai, nunca deduzido pelo número (#308).
+  const [valorServicoOrigem, setValorServicoOrigem] = useState<'calculado' | 'manual'>('manual')
   const [aliquotaIss, setAliquotaIss] = useState('2.0')
   const [competencia, setCompetencia] = useState(currentMonth())
+
+  // #308 — Calcular por horas: horas × valor da hora → valor do serviço,
+  // com o trecho padrão no início da descrição.
+  const [modoHoras, setModoHoras] = useState(false)
+  const [horasTexto, setHorasTexto] = useState('')
+  const [valorHora, setValorHora] = useState('') // formato US ("120.00"), como o MoneyInput devolve
+  const [errosHoras, setErrosHoras] = useState<ErrosHoras>({})
+  // Documento do tomador de onde veio o valor da hora lembrado (null = digitado)
+  const [valorHoraLembradoDe, setValorHoraLembradoDe] = useState<string | null>(null)
+  // Último trecho padrão posto na descrição. Se o usuário mexer nele, o
+  // próximo cálculo não acrescenta outro: a tela avisa e oferece reaplicar.
+  const [ultimoTrecho, setUltimoTrecho] = useState<string | null>(null)
+  // Horas, valor ou competência mudaram depois que o usuário editou o trecho:
+  // a descrição e o valor podem divergir, então a emissão fica bloqueada até
+  // reaplicar o texto padrão ou marcar "Manter minha descrição como está".
+  const [mudouAposEdicao, setMudouAposEdicao] = useState(false)
+  // "Manter minha descrição como está" vale só para o estado confirmado:
+  // retrato de descrição, horas, valor da hora e competência no momento em
+  // que a caixa foi marcada. Qualquer diferença desmarca a caixa.
+  const [confirmacaoManter, setConfirmacaoManter] = useState<RetratoConfirmacao | null>(null)
+  // Escopo da memória do valor da hora (vem de /api/empresa/me)
+  const [empresaId, setEmpresaId] = useState<string | null>(null)
+  // Valores atuais para os carregamentos assíncronos (?de=, ?template=,
+  // valor lembrado), cujos callbacks enxergariam o estado da montagem.
+  const horasRef = useRef({ modoHoras, horasTexto, valorHora, competencia, discriminacao, ultimoTrecho, valorHoraLembradoDe })
+  horasRef.current = { modoHoras, horasTexto, valorHora, competencia, discriminacao, ultimoTrecho, valorHoraLembradoDe }
 
   // Tomador
   const [tipoPessoa, setTipoPessoa] = useState<TipoDoc>('PJ')
@@ -132,7 +203,8 @@ export default function NovaNota() {
     // Carrega o regime da empresa pra ajustar a UI
     fetch('/api/empresa/me')
       .then(r => r.ok ? r.json() : null)
-      .then((d: { tipo?: 'MEI' | 'ME' | 'EPP'; regime_tributario?: RegimeTributario; plano?: string; regime_apuracao_sn?: 1 | 2 | 3 } | null) => {
+      .then((d: { id?: string; tipo?: 'MEI' | 'ME' | 'EPP'; regime_tributario?: RegimeTributario; plano?: string; regime_apuracao_sn?: 1 | 2 | 3 } | null) => {
+        if (d?.id) setEmpresaId(d.id)
         if (d?.tipo) setEmpresaTipo(d.tipo)
         if (d?.regime_tributario) setEmpresaRegime(d.regime_tributario)
         if (d?.plano) setPlanoNome(d.plano)
@@ -177,8 +249,13 @@ export default function NovaNota() {
       .then((r: RascunhoNota | null) => {
         if (!r) return
         if (r.servico.codigo_nbs) setCodigoNbs(r.servico.codigo_nbs)
-        if (r.servico.discriminacao) setDiscriminacao(r.servico.discriminacao)
-        if (r.servico.valor != null) setValorServico(String(r.servico.valor))
+        // #308: no modo horas, o valor continua sendo horas × valor da hora
+        // e o trecho padrão é mantido na descrição copiada.
+        aplicarServicoBase(
+          r.servico.discriminacao || horasRef.current.discriminacao,
+          r.servico.valor != null ? String(r.servico.valor) : null,
+          r.competencia || horasRef.current.competencia,
+        )
         if (r.servico.aliquota_iss != null && r.servico.aliquota_iss > 0) setAliquotaIss(String(r.servico.aliquota_iss))
         if (r.competencia) setCompetencia(r.competencia)
         setTipoPessoa(r.tomador.tipo)
@@ -224,8 +301,8 @@ export default function NovaNota() {
     setSelectedTemplate(tpl.id)
     setCodigoNbs(tpl.servico.codigo_nbs)
     setNbsDescricao('')
-    setDiscriminacao(tpl.servico.discriminacao)
-    setValorServico(String(tpl.servico.valor))
+    // #308: no modo horas, o valor fixo do template não substitui o cálculo
+    aplicarServicoBase(tpl.servico.discriminacao, String(tpl.servico.valor), horasRef.current.competencia)
     setAliquotaIss(String(tpl.servico.aliquota_iss))
     if (tpl.webhook_url) setWebhookUrl(tpl.webhook_url)
     if (tpl.tomador) {
@@ -243,9 +320,157 @@ export default function NovaNota() {
     if (tpl) applyTemplate(tpl)
   }
 
+  // #308 — recalcula valor e trecho padrão da descrição. Com horas ou valor
+  // inválidos não mexe em nada e mostra o erro no campo (campo vazio só
+  // acusa erro no envio, com `forcar`).
+  function recalcularHoras(h: string, v: string, comp: string, forcar = false): boolean {
+    const r = validarHoras(h, v)
+    setErrosHoras({
+      // "1.", "1,", "-": ainda digitando — sem aviso enganoso; acusa só no envio
+      horas: (h.trim() && !r.horasIncompletas) || forcar ? r.erros.horas : undefined,
+      valorHora: v.trim() || forcar ? r.erros.valorHora : undefined,
+    })
+    const { totalCentavos, horasCentesimos, valorHoraCentavos } = r
+    if (totalCentavos === null || horasCentesimos === null || valorHoraCentavos === null) return false
+    setValorServico(centavosParaValorUS(totalCentavos))
+    setValorServicoOrigem('calculado')
+    const trecho = montarTrechoHoras(horasCentesimos, valorHoraCentavos, comp)
+    const { discriminacao: descAtual, ultimoTrecho: ultimo } = horasRef.current
+    const res = atualizarDescricaoHoras(descAtual, ultimo, trecho)
+    if (!res.editado) {
+      setDiscriminacao(res.descricao)
+      setUltimoTrecho(trecho)
+    } else if (trecho !== ultimo) {
+      // editado e os números mudaram: a descrição fica como está, a tela
+      // avisa e a emissão fica bloqueada; a caixa "manter" volta a desmarcar
+      setMudouAposEdicao(true)
+      setConfirmacaoManter(null)
+    }
+    return true
+  }
+
+  // Trecho padrão para os valores atuais (null se horas/valor inválidos)
+  function trechoCalculado(comp: string): { trecho: string; totalCentavos: number } | null {
+    const { horasTexto: h, valorHora: v } = horasRef.current
+    const r = validarHoras(h, v)
+    if (r.totalCentavos === null || r.horasCentesimos === null || r.valorHoraCentavos === null) return null
+    return { trecho: montarTrechoHoras(r.horasCentesimos, r.valorHoraCentavos, comp), totalCentavos: r.totalCentavos }
+  }
+
+  // Serviço vindo de template ou de nota copiada (?de=). Fora do modo horas,
+  // usa descrição e valor como vieram. No modo horas, o valor é horas × valor
+  // da hora e o trecho padrão entra no início da descrição recebida.
+  function aplicarServicoBase(descricaoBase: string, valorBase: string | null, comp: string) {
+    const calc = horasRef.current.modoHoras ? trechoCalculado(comp) : null
+    if (calc) {
+      setDiscriminacao(aplicarTrechoHoras(descricaoBase, calc.trecho))
+      setUltimoTrecho(calc.trecho)
+      setMudouAposEdicao(false)
+      setConfirmacaoManter(null)
+      setValorServico(centavosParaValorUS(calc.totalCentavos))
+      setValorServicoOrigem('calculado')
+      return
+    }
+    setDiscriminacao(descricaoBase)
+    setUltimoTrecho(null) // descrição nova: o próximo cálculo aplica o trecho do zero
+    setMudouAposEdicao(false)
+    setConfirmacaoManter(null)
+    // No modo horas com cálculo incompleto, esse valor só aparece se o usuário
+    // voltar para "Valor fixo" (valorEfetivo usa a multiplicação).
+    // Valor do template ou da nota copiada: escolha da pessoa, não da memória
+    // de um tomador — a troca de tomador não apaga.
+    if (valorBase !== null) {
+      setValorServico(valorBase)
+      setValorServicoOrigem('manual')
+    }
+  }
+
+  function reaplicarTrechoPadrao() {
+    const calc = trechoCalculado(competencia)
+    if (!calc) return
+    setDiscriminacao(aplicarTrechoHoras(discriminacao, calc.trecho))
+    setUltimoTrecho(calc.trecho)
+    setMudouAposEdicao(false)
+    setConfirmacaoManter(null)
+  }
+
+  function alternarModoHoras(ativo: boolean) {
+    setModoHoras(ativo)
+    setErrosHoras({})
+    if (ativo && (horasTexto || valorHora)) recalcularHoras(horasTexto, valorHora, competencia)
+  }
+
+  // #308 — traz o último valor da hora usado pela conta para o tomador
+  // (guardado no navegador com o documento pseudonimizado por SHA-256), sem
+  // sobrescrever o que o usuário digitou.
+  const docDigits = documento.replace(/\D/g, '')
+  useEffect(() => {
+    if (valorHoraLembradoDe === docDigits) return
+    // Trocou o tomador e o valor da hora veio da memória de outro: em qualquer
+    // modo (horas ou "Valor fixo"), nada derivado dele continua — o valor da
+    // hora, o total calculado com ele e o trecho padrão na descrição. Texto e
+    // valor digitados à mão ficam (#308, QA da PR #312).
+    let valorDigitado = Boolean(valorHora) && valorHoraLembradoDe === null
+    if (valorHoraLembradoDe !== null) {
+      if (valorServicoOrigem === 'calculado') {
+        // total calculado com o valor da hora da memória; o digitado fica,
+        // mesmo que o número seja igual ao total
+        setValorServico('')
+        setValorServicoOrigem('manual')
+      }
+      const semTrecho = removerTrechoHoras(discriminacao, ultimoTrecho)
+      if (semTrecho !== discriminacao || !ultimoTrecho) {
+        setDiscriminacao(semTrecho)
+        setUltimoTrecho(null) // o próximo cálculo põe o trecho de novo, com os números novos
+      } else {
+        // trecho editado à mão: fica, mas os números mudaram — vale o bloqueio
+        // de sempre (reaplicar ou "Manter minha descrição como está")
+        setMudouAposEdicao(true)
+      }
+      setConfirmacaoManter(null)
+      setValorHora('')
+      setValorHoraLembradoDe(null)
+      setErrosHoras({})
+      valorDigitado = false
+    }
+    if (!modoHoras || !empresaId) return
+    if (docDigits.length !== 11 && docDigits.length !== 14) return
+    if (valorDigitado) return
+    let cancelado = false
+    lerValorHoraTomador(empresaId, docDigits).then(lembrado => {
+      if (cancelado || !lembrado) return
+      const atual = horasRef.current
+      if (!atual.modoHoras || (atual.valorHora && atual.valorHoraLembradoDe === null)) return
+      setValorHoraLembradoDe(docDigits)
+      setValorHora(lembrado)
+      recalcularHoras(atual.horasTexto, lembrado, atual.competencia)
+    }).catch(() => {/* silencioso */})
+    return () => { cancelado = true }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [modoHoras, docDigits, empresaId])
+
+  const calculoHoras = modoHoras ? validarHoras(horasTexto, valorHora) : null
+  // No modo horas, o valor da nota é sempre o da multiplicação (o que a tela
+  // mostra é o que vai no payload), seja qual for a origem do valorServico.
+  const valorEfetivo = modoHoras
+    ? (calculoHoras?.totalCentavos != null ? centavosParaValorUS(calculoHoras.totalCentavos) : '')
+    : valorServico
+  const trechoEditado = modoHoras && ultimoTrecho !== null && !discriminacao.includes(ultimoTrecho)
+  const retratoAtual: RetratoConfirmacao = { descricao: discriminacao, horas: horasTexto, valorHora, competencia }
+  const manterDescricao = confirmacaoManter !== null && mesmoRetrato(confirmacaoManter, retratoAtual)
+  const emissaoBloqueadaPorTrecho = trechoEditado && mudouAposEdicao && !manterDescricao
+  // Se o usuário desfaz a edição (o trecho volta ao texto), some o bloqueio
+  useEffect(() => {
+    if (!trechoEditado) {
+      setMudouAposEdicao(false)
+      setConfirmacaoManter(null)
+    }
+  }, [trechoEditado])
+  const descricaoPassouLimite = discriminacao.length > LIMITE_DESCRICAO_DPS
+
   // ISS preview
   const issEstimado = (() => {
-    const v = parseFloat(valorServico.replace(',', '.'))
+    const v = parseFloat(valorEfetivo.replace(',', '.'))
     const a = parseFloat(aliquotaIss.replace(',', '.'))
     if (isNaN(v) || isNaN(a) || v <= 0 || a < 0) return null
     return (v * a) / 100
@@ -260,7 +485,18 @@ export default function NovaNota() {
     const errs: FormErrors = {}
     if (!codigoNbs.trim()) errs.codigoNbs = 'Selecione o serviço prestado'
     if (!discriminacao.trim()) errs.discriminacao = 'Discriminação obrigatória'
-    const v = parseFloat(valorServico.replace(',', '.'))
+    else if (discriminacao.trim().length > LIMITE_DESCRICAO_DPS) {
+      errs.discriminacao = `A descrição passou do limite de ${LIMITE_DESCRICAO_DPS} caracteres da nota — encurte o texto`
+    } else if (modoHoras && emissaoBloqueadaPorTrecho) {
+      errs.discriminacao = 'As horas ou o valor mudaram depois que você editou o texto das horas: reaplique o texto padrão ou marque "Manter minha descrição como está".'
+    }
+    if (modoHoras) {
+      const r = validarHoras(horasTexto, valorHora)
+      if (r.erros.horas) errs.horas = r.erros.horas
+      if (r.erros.valorHora) errs.valorHora = r.erros.valorHora
+      setErrosHoras(r.erros)
+    }
+    const v = parseFloat(valorEfetivo.replace(',', '.'))
     if (isNaN(v) || v <= 0) errs.valorServico = 'Valor deve ser maior que zero'
     if (!competencia) errs.competencia = 'Competência obrigatória'
 
@@ -294,7 +530,7 @@ export default function NovaNota() {
         servico: {
           codigo_nbs: codigoNbs.trim(),
           discriminacao: discriminacao.trim(),
-          valor: parseFloat(valorServico.replace(',', '.')),
+          valor: parseFloat(valorEfetivo.replace(',', '.')),
           // MEI/SN: alíquota não se aplica (recolhe ISS via DAS). Envia 0
           // para o backend manter o campo no DPS sem cobrar nada.
           aliquota_iss: pedeAliquota ? parseFloat(aliquotaIss.replace(',', '.')) : 0,
@@ -325,6 +561,11 @@ export default function NovaNota() {
       // (antes vinha 202 e caía no toast verde de "enviada").
       if (res.ok && data.status !== 'REJEITADA') {
         setNotaId(data.nota_id ?? '')
+        // #308 — lembra o valor da hora para a próxima nota deste tomador
+        const vh = modoHoras ? parseValorCentavos(valorHora) : null
+        if (vh !== null && vh > 0 && empresaId) {
+          void salvarValorHoraTomador(empresaId, documento, centavosParaValorUS(vh))
+        }
         if (data.regime_tributario) {
           setUserRegime(data.regime_tributario as RegimeTributario)
         }
@@ -527,28 +768,155 @@ export default function NovaNota() {
             </p>
           </Field>
 
+          {/* #308 — Como cobrar: valor fixo ou calculado por horas */}
+          <div>
+            <p className="text-sm font-medium text-text-1 mb-2">Como calcular o valor</p>
+            <div className="flex gap-2" role="radiogroup" aria-label="Como calcular o valor">
+              {([
+                { label: 'Valor fixo', ativo: false },
+                { label: 'Calcular por horas', ativo: true },
+              ] as const).map(({ label, ativo }) => (
+                <button
+                  key={label}
+                  type="button"
+                  role="radio"
+                  aria-checked={modoHoras === ativo}
+                  onClick={() => alternarModoHoras(ativo)}
+                  className={`flex-1 sm:flex-none px-4 py-2 rounded-lg text-sm font-semibold transition ${
+                    modoHoras === ativo
+                      ? 'bg-brand-cyan text-navy-900'
+                      : 'border border-navy-600 text-text-2 hover:border-brand-cyan'
+                  }`}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          {modoHoras && (
+            <div className="rounded-lg border border-brand-cyan/30 bg-brand-cyan/5 p-4 flex flex-col gap-3">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <Field label="Horas trabalhadas" error={errosHoras.horas ?? errors.horas}>
+                  <input
+                    type="text"
+                    inputMode="decimal"
+                    autoComplete="off"
+                    className={inputCls}
+                    placeholder="37,5"
+                    value={horasTexto}
+                    // O texto fica como a pessoa digitou (digitar = colar); quem
+                    // decide o número é interpretarHoras, sobre o texto inteiro.
+                    onChange={e => {
+                      setHorasTexto(e.target.value)
+                      setErrors(prev => (prev.horas ? { ...prev, horas: undefined } : prev))
+                      recalcularHoras(e.target.value, valorHora, competencia)
+                    }}
+                    onBlur={() => {
+                      const { centesimos, aviso } = interpretarHoras(horasTexto)
+                      if (centesimos === null || aviso) return
+                      const normal = formatarHoras(centesimos) // "1.000" → "1000", "37.5" → "37,5"
+                      if (normal !== horasTexto) setHorasTexto(normal)
+                    }}
+                  />
+                </Field>
+                <Field label="Valor da hora (R$)" error={errosHoras.valorHora ?? errors.valorHora}>
+                  <MoneyInput
+                    className={inputCls}
+                    value={valorHora}
+                    onChange={v => {
+                      setValorHora(v)
+                      setValorHoraLembradoDe(null)
+                      recalcularHoras(horasTexto, v, competencia)
+                    }}
+                    aria-label="Valor da hora"
+                  />
+                  {valorHoraLembradoDe && valorHoraLembradoDe === docDigits && (
+                    <p className="text-xs text-text-2">Último valor usado para este tomador.</p>
+                  )}
+                </Field>
+              </div>
+              <p className="text-xs text-text-2">
+                {calculoHoras?.totalCentavos != null && calculoHoras.horasCentesimos != null && calculoHoras.valorHoraCentavos != null
+                  ? <>{formatarHoras(calculoHoras.horasCentesimos)} h × R$ {formatarCentavos(calculoHoras.valorHoraCentavos)} = <strong className="text-text-1">R$ {formatarCentavos(calculoHoras.totalCentavos)}</strong>. O valor e o início da descrição são preenchidos automaticamente; você pode editar a descrição antes de emitir.</>
+                  : 'Informe as horas (até 2 casas, ex.: 37,5) e o valor da hora para calcular o valor do serviço.'}
+              </p>
+            </div>
+          )}
+
           <Field label="Discriminação do serviço" error={errors.discriminacao}>
             <div className="relative">
               <textarea
-                className={`${inputCls} w-full resize-none h-24`}
+                className={`${inputCls} w-full resize-y min-h-24 pb-6 ${descricaoPassouLimite ? 'border-nota-rejeitada' : ''}`}
                 placeholder="Descreva o serviço prestado conforme o contrato..."
-                maxLength={500}
                 value={discriminacao}
                 onChange={e => setDiscriminacao(e.target.value)}
+                aria-invalid={descricaoPassouLimite || undefined}
               />
-              <span className="absolute bottom-2 right-3 text-xs text-text-2">
-                {discriminacao.length}/500
+              <span className={`absolute bottom-2 right-3 text-xs ${descricaoPassouLimite ? 'text-nota-rejeitada font-semibold' : 'text-text-2'}`}>
+                {discriminacao.length}/{LIMITE_DESCRICAO_DPS}
               </span>
             </div>
+            {descricaoPassouLimite && !errors.discriminacao && (
+              <p className="text-xs text-nota-rejeitada" role="alert">
+                A descrição passou do limite de {LIMITE_DESCRICAO_DPS} caracteres da nota (DPS) em{' '}
+                {discriminacao.length - LIMITE_DESCRICAO_DPS}. Encurte o texto antes de emitir.
+              </p>
+            )}
+            {trechoEditado && (
+              <div className="flex flex-col sm:flex-row sm:items-center gap-2 rounded-lg border border-nota-processando/40 bg-nota-processando/10 px-3 py-2">
+                <div className="flex-1 flex flex-col gap-1.5">
+                  <p className="text-xs text-text-1" role="status">
+                    O texto das horas foi editado; atualize a descrição.
+                  </p>
+                  {mudouAposEdicao && (
+                    <label className="flex items-start gap-2 text-xs text-text-1 cursor-pointer select-none">
+                      <input
+                        type="checkbox"
+                        className="mt-0.5 h-4 w-4 accent-brand-cyan"
+                        checked={manterDescricao}
+                        onChange={e => setConfirmacaoManter(e.target.checked ? retratoAtual : null)}
+                      />
+                      <span>
+                        Manter minha descrição como está
+                        <span className="block text-text-2">
+                          As horas ou o valor mudaram depois da edição. Sem reaplicar o texto padrão ou marcar esta caixa, a nota não é emitida.
+                        </span>
+                      </span>
+                    </label>
+                  )}
+                </div>
+                <Button
+                  type="button"
+                  variant="secondary"
+                  size="sm"
+                  onClick={reaplicarTrechoPadrao}
+                  disabled={!calculoHoras?.totalCentavos}
+                >
+                  Reaplicar texto padrão
+                </Button>
+              </div>
+            )}
           </Field>
 
           <div className={`grid grid-cols-1 ${pedeAliquota ? 'sm:grid-cols-2' : ''} gap-4`}>
             <Field label="Valor do serviço (R$)" error={errors.valorServico}>
               <MoneyInput
-                className={inputCls}
-                value={valorServico}
-                onChange={setValorServico}
+                className={`${inputCls} ${modoHoras ? 'opacity-70 cursor-not-allowed' : ''}`}
+                value={valorEfetivo}
+                onChange={v => {
+                  // só uma mudança de fato vira "manual": focar e sair sem
+                  // editar não muda a origem do valor calculado
+                  if (v === valorServico) return
+                  setValorServico(v)
+                  setValorServicoOrigem('manual')
+                }}
+                disabled={modoHoras}
+                aria-label="Valor do serviço"
               />
+              {modoHoras && (
+                <p className="text-xs text-text-2">Calculado pelas horas. Para digitar o valor, escolha &quot;Valor fixo&quot;.</p>
+              )}
             </Field>
             {/* Alíquota ISS — só pra LP/LR. MEI e SN recolhem ISS via DAS, alíquota não se aplica.
                 Espera empresaResolved pra evitar flash do campo. */}
@@ -595,7 +963,10 @@ export default function NovaNota() {
               type="month"
               className={inputCls}
               value={competencia}
-              onChange={e => setCompetencia(e.target.value)}
+              onChange={e => {
+                setCompetencia(e.target.value)
+                if (modoHoras) recalcularHoras(horasTexto, valorHora, e.target.value)
+              }}
             />
           </Field>
         </section>
