@@ -26,7 +26,8 @@ import {
   parseHorasCentesimos,
   parseValorCentavos,
   salvarValorHoraTomador,
-  entradaHoras,
+  interpretarHoras,
+  removerTrechoHoras,
   validarHoras,
   type ErrosHoras,
 } from '@/lib/horas'
@@ -122,8 +123,6 @@ export default function NovaNota() {
   const [horasTexto, setHorasTexto] = useState('')
   const [valorHora, setValorHora] = useState('') // formato US ("120.00"), como o MoneyInput devolve
   const [errosHoras, setErrosHoras] = useState<ErrosHoras>({})
-  // Aviso de entrada recusada no campo de horas (negativo, 3 casas…)
-  const [avisoHoras, setAvisoHoras] = useState<string | null>(null)
   // Documento do tomador de onde veio o valor da hora lembrado (null = digitado)
   const [valorHoraLembradoDe, setValorHoraLembradoDe] = useState<string | null>(null)
   // Último trecho padrão posto na descrição. Se o usuário mexer nele, o
@@ -323,7 +322,8 @@ export default function NovaNota() {
   function recalcularHoras(h: string, v: string, comp: string, forcar = false): boolean {
     const r = validarHoras(h, v)
     setErrosHoras({
-      horas: h.trim() || forcar ? r.erros.horas : undefined,
+      // "1.", "1,", "-": ainda digitando — sem aviso enganoso; acusa só no envio
+      horas: (h.trim() && !r.horasIncompletas) || forcar ? r.erros.horas : undefined,
       valorHora: v.trim() || forcar ? r.erros.valorHora : undefined,
     })
     const { totalCentavos, horasCentesimos, valorHoraCentavos } = r
@@ -394,19 +394,33 @@ export default function NovaNota() {
   // sobrescrever o que o usuário digitou.
   const docDigits = documento.replace(/\D/g, '')
   useEffect(() => {
-    if (!modoHoras) return
     if (valorHoraLembradoDe === docDigits) return
-    // O valor veio da memória de outro tomador: sai da tela antes de qualquer
-    // coisa (senão vira o preço do novo tomador). Valor digitado fica.
+    // Trocou o tomador e o valor da hora veio da memória de outro: em qualquer
+    // modo (horas ou "Valor fixo"), nada derivado dele continua — o valor da
+    // hora, o total calculado com ele e o trecho padrão na descrição. Texto e
+    // valor digitados à mão ficam (#308, QA da PR #312).
     let valorDigitado = Boolean(valorHora) && valorHoraLembradoDe === null
     if (valorHoraLembradoDe !== null) {
+      const calc = validarHoras(horasTexto, valorHora)
+      if (calc.totalCentavos !== null && valorServico === centavosParaValorUS(calc.totalCentavos)) {
+        setValorServico('') // total vindo da memória; um valor fixo digitado depois fica
+      }
+      const semTrecho = removerTrechoHoras(discriminacao, ultimoTrecho)
+      if (semTrecho !== discriminacao || !ultimoTrecho) {
+        setDiscriminacao(semTrecho)
+        setUltimoTrecho(null) // o próximo cálculo põe o trecho de novo, com os números novos
+      } else {
+        // trecho editado à mão: fica, mas os números mudaram — vale o bloqueio
+        // de sempre (reaplicar ou "Manter minha descrição como está")
+        setMudouAposEdicao(true)
+      }
+      setConfirmacaoManter(null)
       setValorHora('')
       setValorHoraLembradoDe(null)
-      setValorServico('')
-      recalcularHoras(horasTexto, '', competencia)
+      setErrosHoras({})
       valorDigitado = false
     }
-    if (!empresaId) return
+    if (!modoHoras || !empresaId) return
     if (docDigits.length !== 11 && docDigits.length !== 14) return
     if (valorDigitado) return
     let cancelado = false
@@ -770,7 +784,7 @@ export default function NovaNota() {
           {modoHoras && (
             <div className="rounded-lg border border-brand-cyan/30 bg-brand-cyan/5 p-4 flex flex-col gap-3">
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                <Field label="Horas trabalhadas" error={avisoHoras ?? errosHoras.horas ?? errors.horas}>
+                <Field label="Horas trabalhadas" error={errosHoras.horas ?? errors.horas}>
                   <input
                     type="text"
                     inputMode="decimal"
@@ -778,12 +792,18 @@ export default function NovaNota() {
                     className={inputCls}
                     placeholder="37,5"
                     value={horasTexto}
+                    // O texto fica como a pessoa digitou (digitar = colar); quem
+                    // decide o número é interpretarHoras, sobre o texto inteiro.
                     onChange={e => {
-                      const r = entradaHoras(e.target.value, horasTexto)
-                      setAvisoHoras(r.aviso ?? null)
-                      if (r.texto === horasTexto) return
-                      setHorasTexto(r.texto)
-                      recalcularHoras(r.texto, valorHora, competencia)
+                      setHorasTexto(e.target.value)
+                      setErrors(prev => (prev.horas ? { ...prev, horas: undefined } : prev))
+                      recalcularHoras(e.target.value, valorHora, competencia)
+                    }}
+                    onBlur={() => {
+                      const { centesimos, aviso } = interpretarHoras(horasTexto)
+                      if (centesimos === null || aviso) return
+                      const normal = formatarHoras(centesimos) // "1.000" → "1000", "37.5" → "37,5"
+                      if (normal !== horasTexto) setHorasTexto(normal)
                     }}
                   />
                 </Field>

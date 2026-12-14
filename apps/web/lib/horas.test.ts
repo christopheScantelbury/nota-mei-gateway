@@ -1,10 +1,13 @@
 import { describe, it, expect, beforeEach } from 'vitest'
 import {
   LIMITE_DESCRICAO_DPS,
-  entradaHoras,
+  interpretarHoras,
+  removerTrechoHoras,
   AVISO_HORAS_NEGATIVAS,
   AVISO_HORAS_CASAS,
   AVISO_HORAS_FORMATO,
+  AVISO_HORAS_CARACTERES,
+  ERRO_HORAS_INCOMPLETAS,
   parseHorasCentesimos,
   parseValorCentavos,
   calcularCentavos,
@@ -42,24 +45,50 @@ describe('parseHorasCentesimos — vírgula decimal e até 2 casas', () => {
   })
 })
 
-describe('entradaHoras — nada é cortado ou trocado em silêncio', () => {
-  it('ponto decimal do celular vira vírgula e letras saem', () => {
-    expect(entradaHoras('37.5', '')).toEqual({ texto: '37,5' })
-    expect(entradaHoras('3a7,5', '')).toEqual({ texto: '37,5' })
-    expect(entradaHoras('1.', '')).toEqual({ texto: '1,' })
+describe('interpretarHoras — o texto inteiro decide (digitar = colar)', () => {
+  it('ponto decimal do celular e vírgula', () => {
+    expect(interpretarHoras('37.5')).toEqual({ centesimos: 3750 })
+    expect(interpretarHoras('1,5')).toEqual({ centesimos: 150 })
+    expect(interpretarHoras('1.00')).toEqual({ centesimos: 100 })
   })
 
   it('ponto de milhar: "1.000" é mil horas', () => {
-    expect(entradaHoras('1.000', '')).toEqual({ texto: '1000' })
-    expect(entradaHoras('1.000,5', '')).toEqual({ texto: '1000,5' })
-    expect(entradaHoras('12.345', '')).toEqual({ texto: '12345' })
+    expect(interpretarHoras('1.000')).toEqual({ centesimos: 100000 })
+    expect(interpretarHoras('1.000,5')).toEqual({ centesimos: 100050 })
+    expect(interpretarHoras('12.345')).toEqual({ centesimos: 1234500 })
   })
 
-  it('recusa negativo, mais de 2 casas e várias vírgulas, mantendo o anterior', () => {
-    expect(entradaHoras('-5', '')).toEqual({ texto: '', aviso: AVISO_HORAS_NEGATIVAS })
-    expect(entradaHoras('-100', '8')).toEqual({ texto: '8', aviso: AVISO_HORAS_NEGATIVAS })
-    expect(entradaHoras('1,555', '1,55')).toEqual({ texto: '1,55', aviso: AVISO_HORAS_CASAS })
-    expect(entradaHoras('1,2,3', '1,2')).toEqual({ texto: '1,2', aviso: AVISO_HORAS_FORMATO })
+  it('estados de digitação ficam incompletos, sem aviso e sem valor', () => {
+    for (const t of ['1.', '1,', '-', '1.000,', '1.000.']) {
+      expect(interpretarHoras(t)).toEqual({ centesimos: null, incompleto: true })
+    }
+  })
+
+  it('negativo, mais de 2 casas, várias vírgulas e letras: aviso e nenhum valor', () => {
+    expect(interpretarHoras('-5')).toEqual({ centesimos: null, aviso: AVISO_HORAS_NEGATIVAS })
+    expect(interpretarHoras('-100')).toEqual({ centesimos: null, aviso: AVISO_HORAS_NEGATIVAS })
+    expect(interpretarHoras('1,555')).toEqual({ centesimos: null, aviso: AVISO_HORAS_CASAS })
+    expect(interpretarHoras('1,2,3')).toEqual({ centesimos: null, aviso: AVISO_HORAS_FORMATO })
+    expect(interpretarHoras('1,2,')).toEqual({ centesimos: null, aviso: AVISO_HORAS_FORMATO })
+    expect(interpretarHoras('10h')).toEqual({ centesimos: null, aviso: AVISO_HORAS_CARACTERES })
+  })
+
+  it('validarHoras acusa o incompleto só como incompleto', () => {
+    const r = validarHoras('1.', '120.00')
+    expect(r.totalCentavos).toBeNull()
+    expect(r.horasIncompletas).toBe(true)
+    expect(r.erros.horas).toBe(ERRO_HORAS_INCOMPLETAS)
+  })
+})
+
+describe('removerTrechoHoras', () => {
+  const T = 'QUANTIDADE DE HORAS TRABALHADAS: 10 HORAS. VALOR DA HORA: R$ 130,00. COMPETÊNCIA: 12/2026.'
+  it('tira o trecho intacto e a quebra de linha; trecho editado fica', () => {
+    expect(removerTrechoHoras(`${T}\nSuporte`, T)).toBe('Suporte')
+    expect(removerTrechoHoras(T, T)).toBe('')
+    const editada = `${T.replace('10 HORAS', '10 HORAS (ajuste)')}\nSuporte`
+    expect(removerTrechoHoras(editada, T)).toBe(editada)
+    expect(removerTrechoHoras('Suporte', null)).toBe('Suporte')
   })
 })
 

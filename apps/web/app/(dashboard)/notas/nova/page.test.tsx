@@ -314,6 +314,8 @@ describe('#308 — nova nota calculada por horas', () => {
       await waitFor(() => expect(valorHoraCampo()).toBe(''))
       expect(screen.queryByText('Último valor usado para este tomador.')).toBeNull()
       expect(valorServico()).toBe('')
+      // o trecho padrão com o valor de B sai da descrição junto
+      expect(descricao().value).toBe('Suporte mensal')
 
       await user.click(screen.getByRole('button', { name: 'Emitir nota' }))
       expect(screen.getByText('Informe o valor da hora')).toBeTruthy()
@@ -321,10 +323,59 @@ describe('#308 — nova nota calculada por horas', () => {
 
       // com o valor digitado para o novo tomador, emite com ele
       await user.type(screen.getByLabelText('Valor da hora'), '90')
+      expect(descricao().value).toBe(
+        'QUANTIDADE DE HORAS TRABALHADAS: 10 HORAS. VALOR DA HORA: R$ 90,00. COMPETÊNCIA: 12/2026.\nSuporte mensal',
+      )
       await user.click(screen.getByRole('button', { name: 'Emitir nota' }))
       await waitFor(() => expect(enviados).toHaveLength(1))
       expect((enviados[0].body.servico as { valor: number }).valor).toBe(900)
       expect((enviados[0].body.tomador as { documento: string }).documento).toBe(OUTRO_DOC)
+    })
+
+    it('"Valor fixo": trocar o tomador depois de sair do modo horas não leva o total nem o trecho de B', async () => {
+      const user = userEvent.setup()
+      await notaComValorLembrado(user)
+      await user.click(screen.getByRole('radio', { name: 'Valor fixo' }))
+      await trocarTomador(user)
+
+      await waitFor(() => expect(descricao().value).toBe('Suporte mensal'))
+      expect(valorServico()).toBe('')
+      await user.click(screen.getByRole('button', { name: 'Emitir nota' }))
+      expect(enviados).toHaveLength(0)
+
+      await user.type(screen.getByLabelText('Valor do serviço'), '500')
+      await user.click(screen.getByRole('button', { name: 'Emitir nota' }))
+      await waitFor(() => expect(enviados).toHaveLength(1))
+      const servico = enviados[0].body.servico as { valor: number; discriminacao: string }
+      expect(servico.valor).toBe(500)
+      expect(servico.discriminacao).toBe('Suporte mensal')
+      expect(servico.discriminacao).not.toContain('130,00')
+    })
+
+    it('variante: troca no modo horas, depois "Valor fixo" com 500 — a descrição não leva o preço de B', async () => {
+      const user = userEvent.setup()
+      await notaComValorLembrado(user)
+      await trocarTomador(user)
+      await waitFor(() => expect(valorHoraCampo()).toBe(''))
+      await user.click(screen.getByRole('radio', { name: 'Valor fixo' }))
+      await user.clear(screen.getByLabelText('Valor do serviço'))
+      await user.type(screen.getByLabelText('Valor do serviço'), '500')
+      await user.click(screen.getByRole('button', { name: 'Emitir nota' }))
+      await waitFor(() => expect(enviados).toHaveLength(1))
+      const servico = enviados[0].body.servico as { valor: number; discriminacao: string }
+      expect(servico.valor).toBe(500)
+      expect(servico.discriminacao).not.toContain('130,00')
+    })
+
+    it('"Valor fixo" digitado à mão continua ao trocar de tomador', async () => {
+      const user = userEvent.setup()
+      await notaComValorLembrado(user)
+      await user.click(screen.getByRole('radio', { name: 'Valor fixo' }))
+      await user.clear(screen.getByLabelText('Valor do serviço'))
+      await user.type(screen.getByLabelText('Valor do serviço'), '700')
+      await trocarTomador(user)
+      await waitFor(() => expect(descricao().value).toBe('Suporte mensal'))
+      expect(valorServico()).toBe('700,00')
     })
 
     it('trocar para um tomador com valor salvo traz o valor dele, não o do anterior', async () => {
@@ -353,33 +404,93 @@ describe('#308 — nova nota calculada por horas', () => {
   describe('entrada das horas e total zero (QA da PR #312)', () => {
     const horasCampo = () => screen.getByPlaceholderText('37,5') as HTMLInputElement
 
-    it('"1.000" colado vira 1000 horas (ponto de milhar)', async () => {
+    const AVISOS = [
+      'As horas não podem ser negativas',
+      'Use no máximo 2 casas decimais (ex.: 37,5)',
+      'Formato inválido: use a vírgula só para as casas decimais (ex.: 37,5)',
+      'Complete as horas (ex.: 37,5)',
+    ]
+    // O que a tela mostra para as horas: texto do campo, aviso e o resumo "X h × R$ Y"
+    function estadoHoras() {
+      return {
+        campo: horasCampo().value,
+        avisos: AVISOS.filter(a => screen.queryByText(a)),
+        resumo: screen.getByText(/h × R\$|Informe as horas/).textContent,
+      }
+    }
+
+    // digitar tecla por tecla e colar o mesmo texto dão o mesmo resultado
+    it.each([
+      ['1.000', '1000 h × R$ 160,00 = R$ 160.000,00'],
+      ['12.345', '12345 h × R$ 160,00 = R$ 1.975.200,00'],
+      ['37.5', '37,5 h × R$ 160,00 = R$ 6.000,00'],
+      ['1,5', '1,5 h × R$ 160,00 = R$ 240,00'],
+      ['1.000,5', '1000,5 h × R$ 160,00 = R$ 160.080,00'],
+      ['-5', 'As horas não podem ser negativas'],
+      ['1,555', 'Use no máximo 2 casas decimais (ex.: 37,5)'],
+      ['1,2,3', 'Formato inválido: use a vírgula só para as casas decimais (ex.: 37,5)'],
+    ])('digitar tecla por tecla = colar: "%s" → %s', async (texto, esperado) => {
       const user = userEvent.setup()
       render(<NovaNota />)
       await user.click(screen.getByRole('radio', { name: 'Calcular por horas' }))
+      await user.type(screen.getByLabelText('Valor da hora'), '160')
+
+      await user.type(horasCampo(), texto)
+      const digitado = estadoHoras()
+      await user.clear(horasCampo())
       await user.click(horasCampo())
-      await user.paste('1.000')
-      expect(horasCampo().value).toBe('1000')
+      await user.paste(texto)
+      const colado = estadoHoras()
+
+      expect(digitado).toEqual(colado)
+      expect(digitado.campo).toBe(texto) // o campo não é reescrito enquanto digita
+      if (esperado.includes(' h × R$ ')) {
+        expect(digitado.resumo).toContain(esperado)
+        expect(digitado.avisos).toEqual([])
+      } else {
+        expect(digitado.avisos).toEqual([esperado])
+        expect(digitado.resumo).not.toMatch(/h × R\$/) // sem valor calculado
+      }
     })
 
-    it('horas negativas são recusadas com aviso', async () => {
+    it('"1.000" digitado tecla por tecla emite 1000 horas, e o resumo mostra o que vai no payload', async () => {
       const user = userEvent.setup()
-      render(<NovaNota />)
-      await user.click(screen.getByRole('radio', { name: 'Calcular por horas' }))
-      await user.click(horasCampo())
-      await user.paste('-5')
-      expect(horasCampo().value).toBe('')
-      expect(screen.getByText('As horas não podem ser negativas')).toBeTruthy()
+      await formularioCompletoComHoras(user)
+      await user.clear(horasCampo())
+      await user.type(horasCampo(), '1.000')
+      expect(screen.getByText(/h × R\$/).textContent).toContain('1000 h × R$ 120,00 = R$ 120.000,00')
+      expect(horasCampo().value).toBe('1.000') // sem reescrever enquanto digita
+      await user.tab()
+      expect(horasCampo().value).toBe('1000') // normalizado só no blur
+
+      await user.click(screen.getByRole('button', { name: 'Emitir nota' }))
+      await waitFor(() => expect(enviados).toHaveLength(1))
+      const servico = enviados[0].body.servico as { valor: number; discriminacao: string }
+      expect(servico.valor).toBe(120000)
+      expect(servico.discriminacao).toMatch(/^QUANTIDADE DE HORAS TRABALHADAS: 1000 HORAS\. VALOR DA HORA: R\$ 120,00\./)
     })
 
-    it('mais de 2 casas decimais é recusado com aviso, sem cortar em silêncio', async () => {
+    it('estado intermediário ("1.", "-") não avisa enquanto digita, mas não é enviado', async () => {
       const user = userEvent.setup()
-      render(<NovaNota />)
-      await user.click(screen.getByRole('radio', { name: 'Calcular por horas' }))
-      await user.type(horasCampo(), '1,55')
-      await user.type(horasCampo(), '5')
-      expect(horasCampo().value).toBe('1,55')
-      expect(screen.getByText('Use no máximo 2 casas decimais (ex.: 37,5)')).toBeTruthy()
+      await formularioCompletoComHoras(user)
+      for (const parcial of ['1.', '-']) {
+        await user.clear(horasCampo())
+        await user.type(horasCampo(), parcial)
+        expect(AVISOS.filter(a => screen.queryByText(a))).toEqual([])
+        await user.click(screen.getByRole('button', { name: 'Emitir nota' }))
+        expect(screen.getByText('Complete as horas (ex.: 37,5)')).toBeTruthy()
+        expect(enviados).toHaveLength(0)
+      }
+    })
+
+    it.each(['-5', '1,555', '1,2,3'])('com "%s" no campo (aviso na tela), o envio fica bloqueado', async texto => {
+      const user = userEvent.setup()
+      await formularioCompletoComHoras(user) // 37,5 h válidas antes
+      await user.clear(horasCampo())
+      await user.type(horasCampo(), texto)
+      await user.click(screen.getByRole('button', { name: 'Emitir nota' }))
+      expect(AVISOS.filter(a => screen.queryByText(a))).toHaveLength(1)
+      expect(enviados).toHaveLength(0)
     })
 
     it('total R$ 0,00 (0,25 h × R$ 0,01) não é enviado', async () => {

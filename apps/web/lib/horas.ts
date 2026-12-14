@@ -13,39 +13,48 @@ export const LIMITE_DESCRICAO_DPS = 2000
 export const AVISO_HORAS_NEGATIVAS = 'As horas não podem ser negativas'
 export const AVISO_HORAS_CASAS = 'Use no máximo 2 casas decimais (ex.: 37,5)'
 export const AVISO_HORAS_FORMATO = 'Formato inválido: use a vírgula só para as casas decimais (ex.: 37,5)'
+export const AVISO_HORAS_CARACTERES = 'Use só números e vírgula (ex.: 37,5)'
+export const ERRO_HORAS_INCOMPLETAS = 'Complete as horas (ex.: 37,5)'
 
 /**
- * Trata o que foi digitado ou colado no campo de horas. Devolve o texto a
- * mostrar e, quando a entrada é recusada, o texto anterior com um aviso (nada
- * é cortado ou trocado em silêncio).
- * - "1.000" e "1.000,5": ponto de milhar (grupos de 3 dígitos) → 1000 / 1000,5
- * - "37.5": ponto como decimal (teclado do celular) → 37,5
- * - "-5", "1,555", "1,2,3": recusados com aviso
- * Outros caracteres (espaço, letras) são descartados.
+ * Interpreta o texto COMPLETO do campo de horas, do jeito que está na tela.
+ * O campo não é reescrito enquanto a pessoa digita: digitar e colar o mesmo
+ * texto dão o mesmo resultado (#308, QA/Validador da PR #312).
+ * - "1.000", "12.345", "1.000,5": ponto de milhar (grupos de 3) → 1000, 12345, 1000,5
+ * - "37.5", "1.00": ponto decimal (teclado do celular) → 37,5 e 1
+ * - "1.", "1,", "-", "1.000,": ainda digitando → incompleto, sem aviso e sem valor
+ * - "-5", "1,555", "1,2,3", "10h": aviso, sem valor (nada é cortado em silêncio)
  */
-export function entradaHoras(raw: string, anterior: string): { texto: string; aviso?: string } {
-  if (raw.includes('-')) return { texto: anterior, aviso: AVISO_HORAS_NEGATIVAS }
-  let t = raw.replace(/[^\d,.]/g, '')
-  if (/^\d{1,3}(\.\d{3})+(,\d*)?$/.test(t)) t = t.replace(/\./g, '')
-  else t = t.replace(/\./g, ',')
-  const partes = t.split(',')
-  if (partes.length > 2) return { texto: anterior, aviso: AVISO_HORAS_FORMATO }
-  if (partes.length === 2 && partes[1].length > 2) return { texto: anterior, aviso: AVISO_HORAS_CASAS }
-  return { texto: t }
+export function interpretarHoras(texto: string): {
+  centesimos: number | null
+  aviso?: string
+  incompleto?: boolean
+} {
+  const t = (texto ?? '').trim()
+  if (!t) return { centesimos: null }
+  if (t.includes('-')) return t === '-' ? { centesimos: null, incompleto: true } : { centesimos: null, aviso: AVISO_HORAS_NEGATIVAS }
+  if (/[^\d.,]/.test(t)) return { centesimos: null, aviso: AVISO_HORAS_CARACTERES }
+  // termina em separador: incompleto se ainda dá para virar um número válido
+  // ("1." → "1.000", "1.000," → "1.000,5"); senão já avisa ("1,2," → formato)
+  if (/[.,]$/.test(t)) {
+    const continuacoes = ['0', '000'].map(s => interpretarHoras(t + s))
+    if (continuacoes.some(c => !c.aviso)) return { centesimos: null, incompleto: true }
+    return { centesimos: null, aviso: continuacoes[0].aviso }
+  }
+  const n = /^\d{1,3}(\.\d{3})+(,\d+)?$/.test(t) ? t.replace(/\./g, '') : t.replace(/\./g, ',')
+  const partes = n.split(',')
+  if (partes.length > 2) return { centesimos: null, aviso: AVISO_HORAS_FORMATO }
+  const [inteiro, dec = ''] = partes
+  if (dec.length > 2) return { centesimos: null, aviso: AVISO_HORAS_CASAS }
+  return { centesimos: parseInt(inteiro || '0', 10) * 100 + parseInt(dec.padEnd(2, '0'), 10) }
 }
 
 /**
- * Converte o texto das horas ("37,5", "40", "7.25") em centésimos de hora
- * (3750, 4000, 725). Devolve null para vazio, formato inválido ou mais de
- * 2 casas decimais.
+ * Centésimos de hora ("37,5" → 3750, "1.000" → 100000) pela mesma regra do
+ * campo (interpretarHoras). Null para vazio, incompleto ou inválido.
  */
 export function parseHorasCentesimos(texto: string): number | null {
-  const t = (texto ?? '').trim().replace('.', ',')
-  const m = /^(\d+)(?:,(\d{0,2}))?$/.exec(t)
-  if (!m) return null
-  const inteiro = parseInt(m[1], 10)
-  const dec = (m[2] ?? '').padEnd(2, '0')
-  return inteiro * 100 + parseInt(dec, 10)
+  return interpretarHoras(texto).centesimos
 }
 
 /**
@@ -78,12 +87,16 @@ export function validarHoras(horasTexto: string, valorHoraTexto: string): {
   horasCentesimos: number | null
   valorHoraCentavos: number | null
   totalCentavos: number | null
+  /** Texto das horas ainda sendo digitado ("1.", "-"): a tela só acusa no envio. */
+  horasIncompletas: boolean
 } {
   const erros: ErrosHoras = {}
-  const h = parseHorasCentesimos(horasTexto)
+  const ih = interpretarHoras(horasTexto)
+  const h = ih.centesimos
   const v = parseValorCentavos(valorHoraTexto)
   if (!horasTexto.trim()) erros.horas = 'Informe as horas trabalhadas'
-  else if (h === null) erros.horas = 'Use até 2 casas decimais (ex.: 37,5)'
+  else if (ih.aviso) erros.horas = ih.aviso
+  else if (ih.incompleto || h === null) erros.horas = ERRO_HORAS_INCOMPLETAS
   else if (h <= 0) erros.horas = 'As horas devem ser maiores que zero'
   if (!valorHoraTexto.trim()) erros.valorHora = 'Informe o valor da hora'
   else if (v === null) erros.valorHora = 'Valor da hora inválido'
@@ -99,6 +112,7 @@ export function validarHoras(horasTexto: string, valorHoraTexto: string): {
     horasCentesimos: h,
     valorHoraCentavos: v,
     totalCentavos: total,
+    horasIncompletas: Boolean(ih.incompleto),
   }
 }
 
@@ -181,6 +195,19 @@ export function atualizarDescricaoHoras(
   const i = atual.indexOf(ultimoTrecho)
   if (i === -1) return { descricao: atual, editado: true }
   return { descricao: atual.slice(0, i) + novoTrecho + atual.slice(i + ultimoTrecho.length), editado: false }
+}
+
+/**
+ * Tira da descrição o último trecho padrão gerado (e a quebra de linha que o
+ * separa do texto livre). Se o usuário mexeu no trecho, não mexe em nada.
+ */
+export function removerTrechoHoras(descricao: string, ultimoTrecho: string | null): string {
+  const atual = descricao ?? ''
+  if (!ultimoTrecho) return atual
+  const i = atual.indexOf(ultimoTrecho)
+  if (i === -1) return atual
+  const fim = i + ultimoTrecho.length
+  return atual.slice(0, i) + atual.slice(atual[fim] === '\n' ? fim + 1 : fim)
 }
 
 // ── Último valor da hora por tomador (localStorage) ──────────────────────────
