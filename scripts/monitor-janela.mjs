@@ -11,16 +11,20 @@
 //   e avisa no log.
 // - Sem execução anterior (ou sem como ler): 1 h, como antes.
 // - HORAS explícito (workflow_dispatch) manda na janela, como antes, de
-//   HORAS_MIN a HORAS_MAX. Vazio ou só espaços = automático.
+//   HORAS_MIN a HORAS_MAX (inteiro). Vazio ou só espaços = automático.
 //
 // Módulo sem efeitos colaterais, para ser testado isolado
 // (scripts/monitor-janela.test.mjs).
 
 export const HORA_MS = 3600_000
 export const TETO_HORAS = 48
-// HORAS manual: de 1 h a 7 dias (o endpoint recusa janelas maiores que 7 dias).
+// HORAS manual: inteiro de 1 h a 7 dias (o endpoint recusa janelas maiores que 7 dias).
 export const HORAS_MIN = 1
 export const HORAS_MAX = 168
+// Busca da última execução automática: páginas de 100, no máximo 5. Passou
+// disso sem achar = falha (exit 1), não "sem histórico".
+export const RUNS_POR_PAGINA = 100
+export const RUNS_MAX_PAGINAS = 5
 
 // Título (run-name) das execuções que avançam a janela. As execuções de dry run
 // e as de janela manual recebem outro título no workflow e ficam de fora: um dry
@@ -45,13 +49,11 @@ export function calcularJanela({ agora, horasManual, ultimaExecucao }) {
 
   const texto = horasManual == null ? '' : String(horasManual).trim()
   if (texto !== '') {
-    // Só número decimal simples: Number() aceitaria 0x10 (16) e 1e12 (RangeError adiante).
-    if (!/^\d+([.,]\d+)?$/.test(texto)) {
-      throw new Error(`HORAS inválido ("${texto.slice(0, 20)}"): use um número de ${HORAS_MIN} a ${HORAS_MAX}, como 24 ou 1,5.`)
-    }
-    const horas = Number(texto.replace(',', '.'))
-    if (horas < HORAS_MIN || horas > HORAS_MAX) {
-      throw new Error(`HORAS fora do intervalo (${texto}): use de ${HORAS_MIN} a ${HORAS_MAX} (o monitor aceita no máximo 7 dias).`)
+    // Só dígitos: Number() aceitaria 0x10 (16) e 1e12 (RangeError adiante). O log
+    // é público, então a mensagem não repete o valor digitado.
+    const horas = /^\d{1,3}$/.test(texto) ? Number(texto) : NaN
+    if (!(horas >= HORAS_MIN && horas <= HORAS_MAX)) {
+      throw new Error(`HORAS inválido (esperado inteiro ${HORAS_MIN}–${HORAS_MAX})`)
     }
     return { desde: new Date(ate.getTime() - horas * HORA_MS), ate, origem: 'manual' }
   }
@@ -85,11 +87,15 @@ export function calcularJanela({ agora, horasManual, ultimaExecucao }) {
  * @param {(path: string) => Promise<{status: number, body: any}|null>} gh
  * @returns {Promise<string|null>} ISO de run_started_at, ou null se não houver
  */
-export async function ultimaExecucaoOk(gh, repo, runIdAtual) {
-  const r = await gh(`/repos/${repo}/actions/workflows/monitor-prod.yml/runs?status=success&per_page=50`)
-  if (r?.status !== 200) throw new Error(`lista de execuções respondeu ${r?.status ?? 'vazio'}`)
-  const run = (r.body?.workflow_runs ?? []).find(
-    (x) => String(x.id) !== String(runIdAtual ?? '') && x.display_title === TITULO_AUTOMATICO,
-  )
-  return run ? (run.run_started_at ?? run.created_at ?? null) : null
+export async function ultimaExecucaoOk(gh, repo, runIdAtual, { porPagina = RUNS_POR_PAGINA, maxPaginas = RUNS_MAX_PAGINAS } = {}) {
+  for (let pagina = 1; pagina <= maxPaginas; pagina++) {
+    const r = await gh(`/repos/${repo}/actions/workflows/monitor-prod.yml/runs?status=success&per_page=${porPagina}&page=${pagina}`)
+    if (r?.status !== 200) throw new Error(`lista de execuções respondeu ${r?.status ?? 'vazio'}`)
+    const lista = r.body?.workflow_runs ?? []
+    const run = lista.find((x) => String(x.id) !== String(runIdAtual ?? '') && x.display_title === TITULO_AUTOMATICO)
+    if (run) return run.run_started_at ?? run.created_at ?? null
+    if (lista.length < porPagina) return null // fim da lista: nunca houve execução automática verde
+  }
+  // Muitas execuções manuais/dry run seguidas: não dá para saber onde parou.
+  throw new Error(`nenhuma execução automática verde nas últimas ${porPagina * maxPaginas} execuções bem-sucedidas`)
 }

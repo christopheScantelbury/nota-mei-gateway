@@ -30,7 +30,10 @@ globalThis.fetch = async (url, init = {}) => {
 
   if (u.pathname.endsWith('/actions/workflows/monitor-prod.yml/runs')) {
     if (process.env.SIM_RUNS_STATUS) return json(Number(process.env.SIM_RUNS_STATUS), {})
-    return json(200, { workflow_runs: s.runs.slice().reverse() })
+    const porPagina = Number(u.searchParams.get('per_page') ?? 30)
+    const pagina = Number(u.searchParams.get('page') ?? 1)
+    const lista = s.runs.slice().reverse().slice((pagina - 1) * porPagina, pagina * porPagina)
+    return json(200, { workflow_runs: lista })
   }
 
   if (u.pathname === '/api/cron/monitor-prod') {

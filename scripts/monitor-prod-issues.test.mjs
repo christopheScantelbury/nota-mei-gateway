@@ -47,7 +47,13 @@ function cenario({ eventos: ev = [], issues = [] } = {}) {
     }
     return { status: r.status, saida: r.stdout + r.stderr, estado: s }
   }
-  return { executar, estado }
+  // Execuções verdes de fora do script (ex.: dispatches manuais).
+  function adicionarRuns(runs) {
+    const s = estado()
+    s.runs.push(...runs)
+    writeFileSync(arquivo, JSON.stringify(s))
+  }
+  return { executar, estado, adicionarRuns }
 }
 
 // ─── Bloqueantes do QA ───────────────────────────────────────────────────────
@@ -134,19 +140,48 @@ test('sem execução anterior: 1 h com ::warning', () => {
   assert.match(r.saida, /\(1 h, sem-execucao-anterior\)/)
 })
 
-test('horas manual: 1 a 168 com mensagem clara; só espaços é automático', () => {
+test('horas manual: inteiro de 1 a 168, mensagem fixa sem ecoar o valor; só espaços é automático', () => {
   const { executar } = cenario()
-  for (const [horas, erro] of [
-    ['169', /::error::HORAS fora do intervalo \(169\): use de 1 a 168/],
-    ['0', /::error::HORAS fora do intervalo \(0\)/],
-    ['1e12', /::error::HORAS inválido \("1e12"\)/],
-    ['0x10', /::error::HORAS inválido \("0x10"\)/],
-    ['24h', /::error::HORAS inválido \("24h"\)/],
-  ]) {
+  for (const horas of ['169', '0', '1e12', '0x10', '24h', '1,5', 'x::warning::y']) {
     const r = executar(hora(13, 10.4), { horas })
     assert.equal(r.status, 1, horas)
-    assert.match(r.saida, erro)
+    assert.match(r.saida, /::error::HORAS inválido \(esperado inteiro 1–168\)/)
+    assert.ok(!r.saida.includes(horas), `o log repetiu "${horas}"`)
   }
   assert.match(executar(hora(13, 10.4), { horas: '168' }).saida, /\(168 h, manual\)/)
   assert.match(executar(hora(13, 10.4), { horas: '   ' }).saida, /\(1 h, sem-execucao-anterior\)/)
+})
+
+test('idempotência: reler a mesma janela (mesma hora) não infla o total', () => {
+  const { executar } = cenario({ eventos: [...eventos('I', 11, 12, 13)] })
+  assert.equal(executar(hora(13, 10.4)).status, 0)
+  // Duas releituras vermelhas e uma verde, todas com a janela [10 h, 14 h).
+  assert.equal(executar(hora(13, 14.3), { env: { SIM_FALHA: 'railway: timeout' } }).status, 1)
+  assert.equal(executar(hora(13, 14.5), { env: { SIM_FALHA: 'railway: timeout' } }).status, 1)
+  const r = executar(hora(13, 14.7))
+  assert.equal(r.status, 0)
+  assert.equal(r.estado.chamadas.filter((c) => c.desde === hora(13, 10) && c.ate === hora(13, 14)).length, 3)
+  assert.equal(total(r.estado.issues[0]), 3)
+})
+
+const manuais = (n, quando) =>
+  Array.from({ length: n }, (_, i) => ({ id: 1000 + i, display_title: 'Monitor de produção (janela manual)', run_started_at: quando }))
+
+test('mais de 100 execuções manuais depois da automática: pagina e acha a janela certa', () => {
+  const { executar, adicionarRuns } = cenario({ eventos: eventos('P', 12) })
+  assert.equal(executar(hora(13, 10.4)).status, 0)
+  adicionarRuns(manuais(150, hora(13, 11)))
+  const r = executar(hora(13, 15.4))
+  assert.equal(r.status, 0)
+  assert.match(r.saida, /Janela 2026-12-13T10:00:00\.000Z → 2026-12-13T15:00:00\.000Z \(5 h, ultima-execucao\)/)
+  assert.equal(r.estado.issues.length, 1)
+})
+
+test('limite de páginas esgotado sem automática: trata como falha da API (exit 1)', () => {
+  const { executar, adicionarRuns } = cenario()
+  assert.equal(executar(hora(13, 10.4)).status, 0)
+  adicionarRuns(manuais(500, hora(13, 11)))
+  const r = executar(hora(13, 15.4))
+  assert.equal(r.status, 1)
+  assert.match(r.saida, /::error::Não deu para ler a última execução \(nenhuma execução automática verde nas últimas 500 execuções bem-sucedidas\): só a última hora foi varrida/)
 })

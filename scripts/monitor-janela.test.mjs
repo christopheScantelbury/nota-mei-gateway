@@ -68,19 +68,21 @@ test('horas manual vazia ou só espaços: automático', () => {
   }
 })
 
-test('horas manual inválida: erro claro', () => {
-  for (const horasManual of ['abc', '-3', '1e12', '0x10', '24h', '1,5,0', 'Infinity']) {
-    assert.throws(() => calcularJanela({ agora: AGORA, horasManual }), /HORAS inválido .*use um número de 1 a 168/)
-  }
-  for (const horasManual of ['0', '0,5', '169', '1000000000000']) {
-    assert.throws(() => calcularJanela({ agora: AGORA, horasManual }), /HORAS fora do intervalo .*use de 1 a 168/)
+test('horas manual inválida: mensagem fixa, sem repetir o valor (log público)', () => {
+  const invalidos = ['abc', '-3', '1e12', '0x10', '24h', '1,5', '1.5', '0', '169', '1000000000000', 'Infinity', '::error::x']
+  for (const horasManual of invalidos) {
+    assert.throws(
+      () => calcularJanela({ agora: AGORA, horasManual }),
+      (e) => e.message === 'HORAS inválido (esperado inteiro 1–168)',
+      horasManual,
+    )
   }
 })
 
-test('horas manual nos limites e com vírgula', () => {
+test('horas manual nos limites e com espaços', () => {
   assert.equal(iso(calcularJanela({ agora: AGORA, horasManual: '1' }).desde), '2026-12-14T13:00:00.000Z')
   assert.equal(iso(calcularJanela({ agora: AGORA, horasManual: '168' }).desde), '2026-12-07T14:00:00.000Z')
-  assert.equal(iso(calcularJanela({ agora: AGORA, horasManual: ' 1,5 ' }).desde), '2026-12-14T12:30:00.000Z')
+  assert.equal(iso(calcularJanela({ agora: AGORA, horasManual: ' 6 ' }).desde), '2026-12-14T08:00:00.000Z')
 })
 
 test('outra execução na mesma hora: janela vazia (desde = ate)', () => {
@@ -109,7 +111,7 @@ test('ultimaExecucaoOk: pula a execução atual, dry runs e janelas manuais', as
         workflow_runs: [
           run(900, TITULO_AUTOMATICO, '2026-12-14T14:40:00Z'), // a atual
           run(899, 'Monitor de produção (dry run)', '2026-12-14T12:00:00Z'),
-          run(898, 'Monitor de produção (janela manual de 2 h)', '2026-12-14T11:00:00Z'),
+          run(898, 'Monitor de produção (janela manual)', '2026-12-14T11:00:00Z'),
           run(897, TITULO_AUTOMATICO, '2026-12-14T04:47:05Z'),
           run(896, TITULO_AUTOMATICO, '2026-12-13T17:27:00Z'),
         ],
@@ -128,4 +130,36 @@ test('ultimaExecucaoOk: nenhuma execução automática anterior → null', async
 test('ultimaExecucaoOk: API fora do 200 → erro (o script cai para 1 h com aviso)', async () => {
   const gh = async () => ({ status: 404, body: null })
   await assert.rejects(ultimaExecucaoOk(gh, 'dono/repo', 900), /respondeu 404/)
+})
+
+// Lista falsa paginada como a API do GitHub (mais recente primeiro).
+function ghPaginado(runs) {
+  const paginas = []
+  const gh = async (path) => {
+    const u = new URL(path, 'https://api.invalid')
+    const porPagina = Number(u.searchParams.get('per_page'))
+    const pagina = Number(u.searchParams.get('page'))
+    paginas.push(pagina)
+    return { status: 200, body: { workflow_runs: runs.slice((pagina - 1) * porPagina, pagina * porPagina) } }
+  }
+  return { gh, paginas }
+}
+const manuais = (n) => Array.from({ length: n }, (_, i) => run(5000 - i, 'Monitor de produção (janela manual)', '2026-12-14T12:00:00Z'))
+
+test('ultimaExecucaoOk: pagina até achar a automática (mais de 100 manuais depois dela)', async () => {
+  const { gh, paginas } = ghPaginado([...manuais(150), run(10, TITULO_AUTOMATICO, '2026-12-13T09:23:00Z')])
+  assert.equal(await ultimaExecucaoOk(gh, 'dono/repo', 1), '2026-12-13T09:23:00Z')
+  assert.deepEqual(paginas, [1, 2])
+})
+
+test('ultimaExecucaoOk: lista acaba sem automática → null (sem histórico)', async () => {
+  const { gh, paginas } = ghPaginado(manuais(130))
+  assert.equal(await ultimaExecucaoOk(gh, 'dono/repo', 1), null)
+  assert.deepEqual(paginas, [1, 2])
+})
+
+test('ultimaExecucaoOk: limite de páginas esgotado → erro (o script sai com exit 1)', async () => {
+  const { gh, paginas } = ghPaginado([...manuais(500), run(10, TITULO_AUTOMATICO, '2026-12-01T09:23:00Z')])
+  await assert.rejects(ultimaExecucaoOk(gh, 'dono/repo', 1), /nenhuma execução automática verde nas últimas 500/)
+  assert.deepEqual(paginas, [1, 2, 3, 4, 5])
 })

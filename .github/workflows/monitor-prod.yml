@@ -12,13 +12,15 @@ name: Monitor de produção
 # manual); o script só emenda em execuções verdes com o título padrão.
 # `horas` só conta como manual se tiver algum dígito: vazio ou só espaços é
 # automático, igual ao script (as expressões do Actions não têm trim). Texto sem
-# dígito nenhum é recusado pelo script, e a execução fica vermelha.
+# dígito nenhum é recusado pelo script, e a execução fica vermelha. O título não
+# repete o valor digitado (é público e não dá para validar aqui); o script
+# recebe `horas` só por `env:` e valida (inteiro de 1 a 168).
 run-name: >-
   ${{ inputs.dry_run && 'Monitor de produção (dry run)'
   || (contains(inputs.horas, '0') || contains(inputs.horas, '1') || contains(inputs.horas, '2')
   || contains(inputs.horas, '3') || contains(inputs.horas, '4') || contains(inputs.horas, '5')
   || contains(inputs.horas, '6') || contains(inputs.horas, '7') || contains(inputs.horas, '8')
-  || contains(inputs.horas, '9')) && format('Monitor de produção (janela manual de {0} h)', inputs.horas)
+  || contains(inputs.horas, '9')) && 'Monitor de produção (janela manual)'
   || 'Monitor de produção' }}
 
 on:
@@ -28,7 +30,7 @@ on:
   workflow_dispatch:
     inputs:
       horas:
-        description: 'Janela em horas, de 1 a 168 (ex.: 24 para varrer o último dia). Vazio = desde a última execução automática (teto de 48 h)'
+        description: 'Janela em horas, inteiro de 1 a 168 (ex.: 24 para varrer o último dia). Vazio = desde a última execução automática (teto de 48 h)'
         required: false
         default: ''
       dry_run:
