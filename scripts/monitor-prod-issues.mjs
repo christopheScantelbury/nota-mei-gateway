@@ -5,6 +5,9 @@
 // 1. Chama GET /api/cron/monitor-prod com a janela [desde, ate) — dados já sanitizados.
 //    A janela começa na hora cheia da última execução automática bem-sucedida,
 //    com teto de 48 h (ver scripts/monitor-janela.mjs, #316).
+//    Se a janela não foi processada por inteiro (fonte indisponível, limite de
+//    issues novas, API do GitHub fora), a execução termina com erro: só execuções
+//    verdes avançam a janela, então a próxima relê o mesmo período.
 //    Antes disso testa, de fora, cada IP dos domínios públicos (ver "Domínios públicos").
 // 2. Para cada achado (identificado por fingerprint `fp`):
 //    - issue aberta com o mesmo fp  → atualiza o bloco de estatísticas (edição silenciosa)
@@ -59,14 +62,21 @@ async function gh(path, init = {}) {
   return res.status === 204 ? null : { status: res.status, body: await res.json().catch(() => null) }
 }
 
+// Motivos para terminar com erro depois de fazer o que der (ver encerrar()).
+const pendencias = []
+const RELER = 'a execução termina com erro para que a próxima releia a janela.'
+
 // Janela alinhada à hora cheia, emendada na última execução automática — o
 // GitHub atrasa e pula execuções agendadas, então "a última hora" não basta.
+const automatica = !HORAS?.trim()
 let ultimaExecucao = null
-if (!HORAS?.trim()) {
+let semHistorico = false
+if (automatica) {
   try {
     ultimaExecucao = await ultimaExecucaoOk(gh, GITHUB_REPOSITORY, GITHUB_RUN_ID)
+    semHistorico = !ultimaExecucao
   } catch (e) {
-    console.log(`::warning title=Janela do monitor::Não deu para ler a última execução (${e.message}); usando 1 h.`)
+    pendencias.push(`Não deu para ler a última execução (${e.message}): só a última hora foi varrida; ${RELER}`)
   }
 }
 let janela
@@ -77,16 +87,23 @@ try {
 }
 const { desde, ate } = janela
 if (janela.aviso) console.log(`::warning title=Janela do monitor::${janela.aviso}`)
+if (semHistorico) {
+  console.log('::warning title=Janela do monitor::Nenhuma execução automática bem-sucedida anterior encontrada; usando 1 h.')
+}
 
 const fmt = (iso) => new Date(iso).toLocaleString('pt-BR', { timeZone: 'America/Sao_Paulo' })
 const marcadorFp = (fp) => `<!-- prod-monitor:fp=${fp} -->`
 const STATS_RE = /<!-- stats -->[\s\S]*<!-- \/stats -->/
 const TOTAL_RE = /<!-- total=(\d+) -->/
+// Até onde as ocorrências já foram somadas no total. Sem isso, reler uma janela
+// depois de uma execução com erro somaria de novo o que já foi contado.
+const CONTADO_RE = /<!-- contado-ate=([\dT:.Z-]+) -->/
 
-function blocoStats(a, total) {
+function blocoStats(a, total, contadoAte) {
   return [
     '<!-- stats -->',
     `<!-- total=${total} -->`,
+    `<!-- contado-ate=${contadoAte.toISOString()} -->`,
     `- **Ocorrências:** ${total}${a.total_absoluto != null ? ' (contagem da fonte)' : ''}`,
     `- **Primeira vista:** ${fmt(a.primeira)}`,
     `- **Última vista:** ${fmt(a.ultima)}`,
@@ -107,7 +124,7 @@ function corpo(a, regressaoDe) {
     ...(ctx.length ? ['', '| Campo | Valor |', '|---|---|', ...ctx.map(([k, v]) => `| ${k} | \`${String(v).replace(/\|/g, '\\|')}\` |`)] : []),
     '',
     '## Ocorrências',
-    blocoStats(a, a.total_absoluto ?? a.ocorrencias ?? 1),
+    blocoStats(a, a.total_absoluto ?? a.ocorrencias ?? 1, ate),
     '',
     '## Por onde começar',
     ...a.onde_investigar.map((s) => `- ${s}`),
@@ -189,6 +206,7 @@ async function verificarDominios() {
       titulo: parcial ? `Domínio ${host}: ${erros.length} de ${ips.length} IPs não respondem` : `Domínio ${host} não responde`,
       detalhe: erros.join('\n'),
       contexto: { dominio: host, ips_no_dns: ips.join(', ') || '—' },
+      instantaneo: true, // medido agora, não depende da janela: sempre soma 1
       ocorrencias: 1,
       primeira: agora,
       ultima: agora,
@@ -204,6 +222,26 @@ async function verificarDominios() {
 
 // ─── Execução ────────────────────────────────────────────────────────────────
 
+async function coletar(de, ateJanela) {
+  const url = `${MONITOR_URL}/api/cron/monitor-prod?desde=${de.toISOString()}&ate=${ateJanela.toISOString()}`
+  const res = await fetch(url, { headers: { Authorization: `Bearer ${MONITOR_SECRET}` } })
+  if (!res.ok) throw new Error(`monitor-prod respondeu ${res.status}`)
+  const dados = await res.json()
+  return { achados: dados.achados ?? [], falhas: dados.falhas ?? [] }
+}
+
+// Ocorrências de um achado só no trecho [de, ate) que ainda não foi somado na
+// issue. Uma chamada por ponto de corte (em geral um só: o fim da execução que
+// falhou); se uma fonte falhar no trecho, a issue fica para a próxima execução.
+const recontagens = new Map()
+async function ocorrenciasNaoContadas(de, fp) {
+  const chave = de.toISOString()
+  if (!recontagens.has(chave)) recontagens.set(chave, coletar(de, ate))
+  const { achados: parcial, falhas: falhasParcial } = await recontagens.get(chave)
+  if (falhasParcial.length) throw new Error(`fonte indisponível: ${falhasParcial.join('; ')}`)
+  return parcial.find((x) => x.fp === fp)?.ocorrencias ?? 0
+}
+
 const achados = await verificarDominios()
 let falhas = []
 let erroColeta = null
@@ -214,20 +252,21 @@ let erroColeta = null
 // o endpoint recusa desde >= ate.
 if (desde < ate) {
   try {
-    const url = `${MONITOR_URL}/api/cron/monitor-prod?desde=${desde.toISOString()}&ate=${ate.toISOString()}`
-    const res = await fetch(url, { headers: { Authorization: `Bearer ${MONITOR_SECRET}` } })
-    if (!res.ok) throw new Error(`monitor-prod respondeu ${res.status}`)
-    const dados = await res.json()
-    achados.push(...(dados.achados ?? []))
-    falhas = dados.falhas ?? []
+    const dados = await coletar(desde, ate)
+    achados.push(...dados.achados)
+    falhas = dados.falhas
   } catch (e) {
     erroColeta = e.message
   }
 }
+if (falhas.length) pendencias.push(`${falhas.length} fonte(s) indisponível(is) nesta janela; ${RELER}`)
 
+// Erro de coleta e pendências viram ::error:: e exit 1 só no fim, depois de
+// criar e atualizar o que deu: execução vermelha não avança a janela.
 function encerrar() {
-  if (erroColeta) fail(erroColeta)
-  process.exit(0)
+  if (erroColeta) pendencias.unshift(erroColeta)
+  for (const p of pendencias) console.error(`::error::${p}`)
+  process.exit(pendencias.length ? 1 : 0)
 }
 
 const horasJanela = (ate.getTime() - desde.getTime()) / 3600_000
@@ -250,10 +289,27 @@ for (const a of achados) {
 
   if (issue?.state === 'open') {
     const anterior = Number(TOTAL_RE.exec(issue.body ?? '')?.[1] ?? 0)
-    const total = a.total_absoluto ?? anterior + (a.ocorrencias ?? 1)
+    let ocorrencias = a.ocorrencias ?? 1
+    let contadoAte = ate
+    const marca = CONTADO_RE.exec(issue.body ?? '')?.[1]
+    if (a.total_absoluto == null && !a.instantaneo && marca) {
+      const jaContado = new Date(marca)
+      if (jaContado >= ate) {
+        ocorrencias = 0 // janela inteira já somada (releitura na mesma hora)
+        contadoAte = jaContado
+      } else if (jaContado > desde) {
+        try {
+          ocorrencias = await ocorrenciasNaoContadas(jaContado, a.fp)
+        } catch (e) {
+          pendencias.push(`#${issue.number} não foi atualizada (${e.message}); ${RELER}`)
+          continue
+        }
+      }
+    }
+    const total = a.total_absoluto ?? anterior + ocorrencias
     const body = STATS_RE.test(issue.body ?? '')
-      ? issue.body.replace(STATS_RE, blocoStats(a, total))
-      : `${issue.body}\n\n${blocoStats(a, total)}`
+      ? issue.body.replace(STATS_RE, blocoStats(a, total, contadoAte))
+      : `${issue.body}\n\n${blocoStats(a, total, contadoAte)}`
     await gh(`/repos/${GITHUB_REPOSITORY}/issues/${issue.number}`, { method: 'PATCH', body: JSON.stringify({ body }) })
     console.log(`atualizada #${issue.number}: ${a.titulo} (total ${total})`)
     continue
@@ -276,6 +332,7 @@ for (const a of achados) {
 }
 
 if (adiados.length) {
-  console.log(`::warning title=Limite de issues::${adiados.length} achado(s) ficaram para a próxima execução`)
+  for (const t of adiados) console.log(`sem issue (limite): ${t}`)
+  pendencias.push(`${adiados.length} achado(s) não viraram issue (limite de ${MAX_NOVAS_POR_EXECUCAO} novas por execução); ${RELER}`)
 }
 encerrar()

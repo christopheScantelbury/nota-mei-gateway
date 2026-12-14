@@ -1,0 +1,152 @@
+// Testes de ponta a ponta do monitor (#316): roda o script de verdade, com o
+// relógio e as APIs falsos de monitor-prod-mock.mjs. Rodar: node --test scripts/
+//
+// Regra: quando a janela não é processada por inteiro, a execução sai com
+// exit 1 (vermelha), não avança a janela, e a próxima relê o mesmo período
+// sem inflar o total das issues já atualizadas.
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import { spawnSync } from 'node:child_process'
+import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { fileURLToPath, pathToFileURL } from 'node:url'
+
+const SCRIPT = fileURLToPath(new URL('./monitor-prod-issues.mjs', import.meta.url))
+const MOCK = pathToFileURL(fileURLToPath(new URL('./monitor-prod-mock.mjs', import.meta.url))).href
+
+const hora = (dia, h) => new Date(Date.UTC(2026, 11, dia) + h * 3600_000).toISOString()
+const eventos = (fp, ...horas) => horas.map((h) => ({ fp, t: hora(13, h) }))
+const total = (issue) => Number(/<!-- total=(\d+) -->/.exec(issue.body)?.[1])
+const fpDe = (issue) => /prod-monitor:fp=([\w-]+)/.exec(issue.body)?.[1]
+
+function cenario({ eventos: ev = [], issues = [] } = {}) {
+  const arquivo = join(mkdtempSync(join(tmpdir(), 'monitor-')), 'estado.json')
+  writeFileSync(arquivo, JSON.stringify({ runs: [], issues, eventos: ev, chamadas: [] }))
+  let id = 0
+  const estado = () => JSON.parse(readFileSync(arquivo, 'utf8'))
+  // Uma execução do workflow. Se sair verde e for automática, entra na lista
+  // de execuções bem-sucedidas, como no GitHub.
+  function executar(quando, { horas = '', env = {} } = {}) {
+    const runId = ++id
+    const r = spawnSync(process.execPath, ['--import', MOCK, SCRIPT], {
+      encoding: 'utf8',
+      env: {
+        ...process.env,
+        SIM_STATE: arquivo, SIM_NOW: quando, SIM_RUNS_STATUS: '', SIM_FALHA: '',
+        MONITOR_URL: 'http://monitor.invalid', MONITOR_SECRET: 'ficticio', GITHUB_TOKEN: 'ficticio',
+        GITHUB_REPOSITORY: 'dono/repo', GITHUB_RUN_ID: String(runId), MONITOR_DOMINIOS: '',
+        HORAS: horas, DRY_RUN: '',
+        ...env,
+      },
+    })
+    const s = estado()
+    if (r.status === 0 && !horas.trim()) {
+      s.runs.push({ id: runId, display_title: 'Monitor de produção', run_started_at: quando })
+      writeFileSync(arquivo, JSON.stringify(s))
+    }
+    return { status: r.status, saida: r.stdout + r.stderr, estado: s }
+  }
+  return { executar, estado }
+}
+
+// ─── Bloqueantes do QA ───────────────────────────────────────────────────────
+
+test('limite de 5 issues novas: cria 5, sai com erro e a próxima cria o resto', () => {
+  const ev = Array.from({ length: 8 }, (_, i) => eventos(`e${i + 1}`, 1 + i)).flat()
+  const { executar } = cenario({ eventos: ev })
+  assert.equal(executar(hora(12, 10.4)).status, 0) // base: janela de 1 h, sem achados
+
+  const r1 = executar(hora(13, 10.4))
+  assert.equal(r1.status, 1)
+  assert.equal(r1.estado.issues.length, 5)
+  assert.match(r1.saida, /::error::3 achado\(s\) não viraram issue \(limite de 5 novas por execução\); a execução termina com erro para que a próxima releia a janela\./)
+  assert.doesNotMatch(r1.saida, /ficaram para a próxima execução/)
+
+  const r2 = executar(hora(13, 11.4))
+  assert.equal(r2.status, 0)
+  assert.equal(r2.estado.issues.length, 8)
+  assert.equal(r2.estado.chamadas.at(-2).desde, hora(12, 10)) // releu desde a última verde
+  for (const i of r2.estado.issues) assert.equal(total(i), 1, `total inflado em ${fpDe(i)}`)
+})
+
+test('fonte indisponível (200 + falhas): cria o que deu, sai com erro e a próxima relê', () => {
+  const { executar } = cenario({ eventos: [...eventos('R', 15, 16), ...eventos('S', 20.5)] })
+  assert.equal(executar(hora(13, 10.4)).status, 0)
+
+  const r1 = executar(hora(13, 18.4), { env: { SIM_FALHA: 'railway: timeout' } })
+  assert.equal(r1.status, 1)
+  assert.match(r1.saida, /::warning title=Fonte indisponível::railway: timeout/)
+  assert.match(r1.saida, /::error::1 fonte\(s\) indisponível\(is\) nesta janela; a execução termina com erro/)
+  assert.equal(r1.estado.issues.length, 1) // R já virou issue mesmo com a fonte fora
+  assert.equal(total(r1.estado.issues[0]), 2)
+
+  const r2 = executar(hora(13, 21.4))
+  assert.equal(r2.status, 0)
+  assert.deepEqual(r2.estado.chamadas.find((c) => c.ate === hora(13, 21)), { desde: hora(13, 10), ate: hora(13, 21) })
+  assert.equal(r2.estado.issues.length, 2)
+  assert.equal(total(r2.estado.issues.find((i) => fpDe(i) === 'R')), 2, 'R foi somado de novo na releitura')
+  assert.equal(total(r2.estado.issues.find((i) => fpDe(i) === 'S')), 1)
+})
+
+test('API do GitHub falha ao listar execuções: varre 1 h, cria o que deu e sai com erro', () => {
+  const { executar } = cenario({ eventos: [...eventos('G', 15), ...eventos('H', 19.5)] })
+  assert.equal(executar(hora(13, 10.4)).status, 0)
+
+  const r1 = executar(hora(13, 20.4), { env: { SIM_RUNS_STATUS: '502' } })
+  assert.equal(r1.status, 1)
+  assert.match(r1.saida, /::error::Não deu para ler a última execução \(GitHub GET .*: 502\): só a última hora foi varrida; a execução termina com erro/)
+  assert.deepEqual(r1.estado.chamadas.at(-1), { desde: hora(13, 19), ate: hora(13, 20) })
+  assert.deepEqual(r1.estado.issues.map(fpDe), ['H'])
+
+  const r2 = executar(hora(13, 21.4))
+  assert.equal(r2.status, 0)
+  assert.deepEqual(r2.estado.issues.map(fpDe).sort(), ['G', 'H'])
+  assert.equal(total(r2.estado.issues.find((i) => fpDe(i) === 'H')), 1, 'H foi somado de novo na releitura')
+})
+
+// ─── Contagem sem inflar e ressalvas ─────────────────────────────────────────
+
+test('releitura soma só o trecho novo: issue aberta antes da falha ganha só as ocorrências depois dela', () => {
+  const { executar } = cenario({ eventos: [...eventos('X', 11, 12, 17.5, 19.2)] })
+  assert.equal(executar(hora(13, 10.4)).status, 0)
+  assert.equal(executar(hora(13, 18.4), { env: { SIM_FALHA: 'railway: timeout' } }).status, 1) // X: 3 até 18 h
+  const r = executar(hora(13, 20.4))
+  assert.equal(r.status, 0)
+  assert.equal(total(r.estado.issues[0]), 4)
+  assert.match(r.estado.issues[0].body, /<!-- contado-ate=2026-12-13T20:00:00\.000Z -->/)
+})
+
+test('janela manual depois da automática não soma de novo o que já foi contado', () => {
+  const { executar } = cenario({ eventos: eventos('D', 8) })
+  assert.equal(executar(hora(13, 7.4)).status, 0)
+  assert.equal(executar(hora(13, 9.4)).status, 0)
+  assert.equal(executar(hora(13, 9.6), { horas: '24' }).status, 0)
+  const r = executar(hora(13, 10.4))
+  assert.equal(r.status, 0)
+  assert.equal(total(r.estado.issues[0]), 1)
+})
+
+test('sem execução anterior: 1 h com ::warning', () => {
+  const r = cenario().executar(hora(13, 10.4))
+  assert.equal(r.status, 0)
+  assert.match(r.saida, /::warning title=Janela do monitor::Nenhuma execução automática bem-sucedida anterior encontrada; usando 1 h\./)
+  assert.match(r.saida, /\(1 h, sem-execucao-anterior\)/)
+})
+
+test('horas manual: 1 a 168 com mensagem clara; só espaços é automático', () => {
+  const { executar } = cenario()
+  for (const [horas, erro] of [
+    ['169', /::error::HORAS fora do intervalo \(169\): use de 1 a 168/],
+    ['0', /::error::HORAS fora do intervalo \(0\)/],
+    ['1e12', /::error::HORAS inválido \("1e12"\)/],
+    ['0x10', /::error::HORAS inválido \("0x10"\)/],
+    ['24h', /::error::HORAS inválido \("24h"\)/],
+  ]) {
+    const r = executar(hora(13, 10.4), { horas })
+    assert.equal(r.status, 1, horas)
+    assert.match(r.saida, erro)
+  }
+  assert.match(executar(hora(13, 10.4), { horas: '168' }).saida, /\(168 h, manual\)/)
+  assert.match(executar(hora(13, 10.4), { horas: '   ' }).saida, /\(1 h, sem-execucao-anterior\)/)
+})

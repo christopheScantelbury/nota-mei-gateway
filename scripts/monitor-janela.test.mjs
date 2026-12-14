@@ -69,9 +69,18 @@ test('horas manual vazia ou só espaços: automático', () => {
 })
 
 test('horas manual inválida: erro claro', () => {
-  for (const horasManual of ['abc', '0', '-3']) {
-    assert.throws(() => calcularJanela({ agora: AGORA, horasManual }), /HORAS inválido/)
+  for (const horasManual of ['abc', '-3', '1e12', '0x10', '24h', '1,5,0', 'Infinity']) {
+    assert.throws(() => calcularJanela({ agora: AGORA, horasManual }), /HORAS inválido .*use um número de 1 a 168/)
   }
+  for (const horasManual of ['0', '0,5', '169', '1000000000000']) {
+    assert.throws(() => calcularJanela({ agora: AGORA, horasManual }), /HORAS fora do intervalo .*use de 1 a 168/)
+  }
+})
+
+test('horas manual nos limites e com vírgula', () => {
+  assert.equal(iso(calcularJanela({ agora: AGORA, horasManual: '1' }).desde), '2026-12-14T13:00:00.000Z')
+  assert.equal(iso(calcularJanela({ agora: AGORA, horasManual: '168' }).desde), '2026-12-07T14:00:00.000Z')
+  assert.equal(iso(calcularJanela({ agora: AGORA, horasManual: ' 1,5 ' }).desde), '2026-12-14T12:30:00.000Z')
 })
 
 test('outra execução na mesma hora: janela vazia (desde = ate)', () => {

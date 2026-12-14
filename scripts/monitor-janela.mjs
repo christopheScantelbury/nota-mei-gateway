@@ -10,13 +10,17 @@
 // - Teto de TETO_HORAS: depois de muito tempo parado, varre só as últimas 48 h
 //   e avisa no log.
 // - Sem execução anterior (ou sem como ler): 1 h, como antes.
-// - HORAS explícito (workflow_dispatch) manda na janela, como antes.
+// - HORAS explícito (workflow_dispatch) manda na janela, como antes, de
+//   HORAS_MIN a HORAS_MAX. Vazio ou só espaços = automático.
 //
 // Módulo sem efeitos colaterais, para ser testado isolado
 // (scripts/monitor-janela.test.mjs).
 
 export const HORA_MS = 3600_000
 export const TETO_HORAS = 48
+// HORAS manual: de 1 h a 7 dias (o endpoint recusa janelas maiores que 7 dias).
+export const HORAS_MIN = 1
+export const HORAS_MAX = 168
 
 // Título (run-name) das execuções que avançam a janela. As execuções de dry run
 // e as de janela manual recebem outro título no workflow e ficam de fora: um dry
@@ -39,9 +43,16 @@ export function horaCheia(data) {
 export function calcularJanela({ agora, horasManual, ultimaExecucao }) {
   const ate = horaCheia(agora)
 
-  if (horasManual != null && String(horasManual).trim() !== '') {
-    const horas = Number(String(horasManual).trim().replace(',', '.'))
-    if (!Number.isFinite(horas) || horas <= 0) throw new Error(`HORAS inválido: ${horasManual}`)
+  const texto = horasManual == null ? '' : String(horasManual).trim()
+  if (texto !== '') {
+    // Só número decimal simples: Number() aceitaria 0x10 (16) e 1e12 (RangeError adiante).
+    if (!/^\d+([.,]\d+)?$/.test(texto)) {
+      throw new Error(`HORAS inválido ("${texto.slice(0, 20)}"): use um número de ${HORAS_MIN} a ${HORAS_MAX}, como 24 ou 1,5.`)
+    }
+    const horas = Number(texto.replace(',', '.'))
+    if (horas < HORAS_MIN || horas > HORAS_MAX) {
+      throw new Error(`HORAS fora do intervalo (${texto}): use de ${HORAS_MIN} a ${HORAS_MAX} (o monitor aceita no máximo 7 dias).`)
+    }
     return { desde: new Date(ate.getTime() - horas * HORA_MS), ate, origem: 'manual' }
   }
 

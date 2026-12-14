@@ -9,8 +9,17 @@ name: Monitor de produção
 # 48 h). Ver scripts/monitor-janela.mjs (#316).
 
 # O título marca as execuções que NÃO avançam a janela (dry run e janela
-# manual); o script só emenda em execuções com o título padrão.
-run-name: ${{ inputs.dry_run && 'Monitor de produção (dry run)' || inputs.horas && format('Monitor de produção (janela manual de {0} h)', inputs.horas) || 'Monitor de produção' }}
+# manual); o script só emenda em execuções verdes com o título padrão.
+# `horas` só conta como manual se tiver algum dígito: vazio ou só espaços é
+# automático, igual ao script (as expressões do Actions não têm trim). Texto sem
+# dígito nenhum é recusado pelo script, e a execução fica vermelha.
+run-name: >-
+  ${{ inputs.dry_run && 'Monitor de produção (dry run)'
+  || (contains(inputs.horas, '0') || contains(inputs.horas, '1') || contains(inputs.horas, '2')
+  || contains(inputs.horas, '3') || contains(inputs.horas, '4') || contains(inputs.horas, '5')
+  || contains(inputs.horas, '6') || contains(inputs.horas, '7') || contains(inputs.horas, '8')
+  || contains(inputs.horas, '9')) && format('Monitor de produção (janela manual de {0} h)', inputs.horas)
+  || 'Monitor de produção' }}
 
 on:
   schedule:
@@ -19,7 +28,7 @@ on:
   workflow_dispatch:
     inputs:
       horas:
-        description: 'Janela em horas (ex.: 24 para varrer o último dia). Vazio = desde a última execução automática (teto de 48 h)'
+        description: 'Janela em horas, de 1 a 168 (ex.: 24 para varrer o último dia). Vazio = desde a última execução automática (teto de 48 h)'
         required: false
         default: ''
       dry_run:
