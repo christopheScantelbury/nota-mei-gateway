@@ -3,15 +3,25 @@ name: Monitor de produção
 # De hora em hora: junta erros de produção (Railway, navegador, rejeições da
 # Receita, notas travadas, falhas da IA de suporte) e abre/atualiza issues
 # `bug` + `prod-monitor`. Os dados chegam sanitizados de /api/cron/monitor-prod.
+#
+# O GitHub atrasa e pula execuções agendadas, então a janela não é "a última
+# hora": começa onde a última execução automática bem-sucedida parou (teto de
+# 48 h). Ver scripts/monitor-janela.mjs (#316).
+
+# O título marca as execuções que NÃO avançam a janela (dry run e janela
+# manual); o script só emenda em execuções com o título padrão.
+run-name: ${{ inputs.dry_run && 'Monitor de produção (dry run)' || inputs.horas && format('Monitor de produção (janela manual de {0} h)', inputs.horas) || 'Monitor de produção' }}
 
 on:
   schedule:
-    - cron: '7 * * * *'
+    # Minuto longe da virada da hora, quando a fila do GitHub é mais disputada.
+    - cron: '23 * * * *'
   workflow_dispatch:
     inputs:
       horas:
-        description: 'Janela em horas (ex.: 24 para varrer o último dia)'
-        default: '1'
+        description: 'Janela em horas (ex.: 24 para varrer o último dia). Vazio = desde a última execução automática (teto de 48 h)'
+        required: false
+        default: ''
       dry_run:
         description: 'Só listar, sem criar issues'
         type: boolean
@@ -20,6 +30,7 @@ on:
 permissions:
   issues: write
   contents: read
+  actions: read # ler as execuções anteriores deste workflow (janela)
 
 concurrency:
   group: monitor-prod
@@ -32,7 +43,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          sparse-checkout: scripts/monitor-prod-issues.mjs
+          sparse-checkout: |
+            scripts/monitor-prod-issues.mjs
+            scripts/monitor-janela.mjs
           sparse-checkout-cone-mode: false
       - uses: actions/setup-node@v4
         with:
@@ -41,6 +54,6 @@ jobs:
         env:
           MONITOR_SECRET: ${{ secrets.MONITOR_SECRET }}
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          HORAS: ${{ inputs.horas || '1' }}
+          HORAS: ${{ inputs.horas }}
           DRY_RUN: ${{ inputs.dry_run && '1' || '' }}
         run: node scripts/monitor-prod-issues.mjs

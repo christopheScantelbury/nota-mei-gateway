@@ -1,8 +1,10 @@
 #!/usr/bin/env node
 // Monitor de produção → issues no GitHub.
 //
-// Roda no GitHub Action `.github/workflows/monitor-prod.yml` (de hora em hora).
+// Roda no GitHub Action `.github/workflows/monitor-prod.yml` (agendado de hora em hora).
 // 1. Chama GET /api/cron/monitor-prod com a janela [desde, ate) — dados já sanitizados.
+//    A janela começa na hora cheia da última execução automática bem-sucedida,
+//    com teto de 48 h (ver scripts/monitor-janela.mjs, #316).
 //    Antes disso testa, de fora, cada IP dos domínios públicos (ver "Domínios públicos").
 // 2. Para cada achado (identificado por fingerprint `fp`):
 //    - issue aberta com o mesmo fp  → atualiza o bloco de estatísticas (edição silenciosa)
@@ -11,11 +13,13 @@
 //
 // O repo é PÚBLICO e o log do Action também: este script não imprime nada além
 // de títulos e contagens. Env: MONITOR_URL, MONITOR_SECRET, GITHUB_TOKEN,
-// GITHUB_REPOSITORY, HORAS (janela, default 1), DRY_RUN=1 (só lista),
-// MONITOR_DOMINIOS (lista separada por vírgula; default: domínio raiz + www).
+// GITHUB_REPOSITORY, GITHUB_RUN_ID, HORAS (janela manual; vazio = desde a última
+// execução), DRY_RUN=1 (só lista), MONITOR_DOMINIOS (lista separada por vírgula;
+// default: domínio raiz + www).
 
 import { resolve4 } from 'node:dns/promises'
 import https from 'node:https'
+import { calcularJanela, ultimaExecucaoOk } from './monitor-janela.mjs'
 
 const {
   MONITOR_URL = 'https://www.emitirnotafacil.com.br',
@@ -23,7 +27,8 @@ const {
   MONITOR_SECRET,
   GITHUB_TOKEN,
   GITHUB_REPOSITORY = 'christopheScantelbury/nota-mei-gateway',
-  HORAS = '1',
+  GITHUB_RUN_ID,
+  HORAS,
   DRY_RUN,
 } = process.env
 
@@ -44,7 +49,7 @@ async function gh(path, init = {}) {
   const res = await fetch(`https://api.github.com${path}`, {
     ...init,
     headers: {
-      Authorization: `Bearer ${GITHUB_TOKEN}`,
+      ...(GITHUB_TOKEN ? { Authorization: `Bearer ${GITHUB_TOKEN}` } : {}),
       Accept: 'application/vnd.github+json',
       'X-GitHub-Api-Version': '2022-11-28',
       ...(init.body ? { 'Content-Type': 'application/json' } : {}),
@@ -54,9 +59,24 @@ async function gh(path, init = {}) {
   return res.status === 204 ? null : { status: res.status, body: await res.json().catch(() => null) }
 }
 
-// Janela alinhada à hora cheia: [hora-HORAS, hora) — sem sobreposição entre execuções.
-const ate = new Date(); ate.setUTCMinutes(0, 0, 0)
-const desde = new Date(ate.getTime() - Number(HORAS) * 3600_000)
+// Janela alinhada à hora cheia, emendada na última execução automática — o
+// GitHub atrasa e pula execuções agendadas, então "a última hora" não basta.
+let ultimaExecucao = null
+if (!HORAS?.trim()) {
+  try {
+    ultimaExecucao = await ultimaExecucaoOk(gh, GITHUB_REPOSITORY, GITHUB_RUN_ID)
+  } catch (e) {
+    console.log(`::warning title=Janela do monitor::Não deu para ler a última execução (${e.message}); usando 1 h.`)
+  }
+}
+let janela
+try {
+  janela = calcularJanela({ agora: new Date(), horasManual: HORAS, ultimaExecucao })
+} catch (e) {
+  fail(e.message)
+}
+const { desde, ate } = janela
+if (janela.aviso) console.log(`::warning title=Janela do monitor::${janela.aviso}`)
 
 const fmt = (iso) => new Date(iso).toLocaleString('pt-BR', { timeZone: 'America/Sao_Paulo' })
 const marcadorFp = (fp) => `<!-- prod-monitor:fp=${fp} -->`
@@ -190,15 +210,19 @@ let erroColeta = null
 
 // Se o site estiver fora, a coleta falha — mas o achado de domínio acima ainda
 // precisa virar issue; o job só é marcado como falho depois disso.
-try {
-  const url = `${MONITOR_URL}/api/cron/monitor-prod?desde=${desde.toISOString()}&ate=${ate.toISOString()}`
-  const res = await fetch(url, { headers: { Authorization: `Bearer ${MONITOR_SECRET}` } })
-  if (!res.ok) throw new Error(`monitor-prod respondeu ${res.status}`)
-  const dados = await res.json()
-  achados.push(...(dados.achados ?? []))
-  falhas = dados.falhas ?? []
-} catch (e) {
-  erroColeta = e.message
+// Janela vazia (outra execução já rodou nesta hora): só os domínios são testados;
+// o endpoint recusa desde >= ate.
+if (desde < ate) {
+  try {
+    const url = `${MONITOR_URL}/api/cron/monitor-prod?desde=${desde.toISOString()}&ate=${ate.toISOString()}`
+    const res = await fetch(url, { headers: { Authorization: `Bearer ${MONITOR_SECRET}` } })
+    if (!res.ok) throw new Error(`monitor-prod respondeu ${res.status}`)
+    const dados = await res.json()
+    achados.push(...(dados.achados ?? []))
+    falhas = dados.falhas ?? []
+  } catch (e) {
+    erroColeta = e.message
+  }
 }
 
 function encerrar() {
@@ -206,7 +230,8 @@ function encerrar() {
   process.exit(0)
 }
 
-console.log(`Janela ${desde.toISOString()} → ${ate.toISOString()}: ${achados.length} achado(s)`)
+const horasJanela = (ate.getTime() - desde.getTime()) / 3600_000
+console.log(`Janela ${desde.toISOString()} → ${ate.toISOString()} (${horasJanela} h, ${janela.origem}): ${achados.length} achado(s)`)
 for (const f of falhas) console.log(`::warning title=Fonte indisponível::${f}`)
 
 if (DRY_RUN) {
