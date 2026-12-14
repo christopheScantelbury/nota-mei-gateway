@@ -88,6 +88,8 @@ try {
   fail(e.message)
 }
 const { desde, ate } = janela
+// Janela automática: emendada nas execuções verdes anteriores (sem buraco atrás dela).
+const JANELA_CONTIGUA = janela.origem === 'ultima-execucao' || janela.origem === 'sem-execucao-anterior'
 if (janela.aviso) console.log(`::warning title=Janela do monitor::${janela.aviso}`)
 if (semHistorico) {
   console.log('::warning title=Janela do monitor::Nenhuma execução automática bem-sucedida anterior encontrada; usando 1 h.')
@@ -304,26 +306,32 @@ for (const a of achados) {
         const v = re.exec(issue.body ?? '')?.[1]
         return v ? new Date(v) : null
       }
-      const plano = trechosNaoContados({ desde, ate, contadoDesde: marca(CONTADO_DESDE_RE), contadoAte: marca(CONTADO_RE) })
+      const plano = trechosNaoContados({
+        desde, ate, contadoDesde: marca(CONTADO_DESDE_RE), contadoAte: marca(CONTADO_RE), contigua: JANELA_CONTIGUA,
+      })
       if (plano.pular) {
         // Janela manual curta ou fallback de 1 h começando depois do que já foi
         // somado: somar aqui deixaria um buraco. A próxima automática conta tudo.
+        // Total e marca ficam; "Última vista" é atualizada mesmo assim.
         console.log(`sem soma #${issue.number}: janela começa depois do trecho já contado`)
-        continue
-      }
-      try {
         ocorrencias = 0
-        for (const [de, ateTrecho] of plano.trechos) {
-          ocorrencias += de.getTime() === desde.getTime() && ateTrecho.getTime() === ate.getTime()
-            ? a.ocorrencias ?? 1
-            : await ocorrenciasNoTrecho(de, ateTrecho, a.fp)
+        contadoDesde = marca(CONTADO_DESDE_RE)
+        contadoAte = marca(CONTADO_RE)
+      } else {
+        try {
+          ocorrencias = 0
+          for (const [de, ateTrecho] of plano.trechos) {
+            ocorrencias += de.getTime() === desde.getTime() && ateTrecho.getTime() === ate.getTime()
+              ? a.ocorrencias ?? 1
+              : await ocorrenciasNoTrecho(de, ateTrecho, a.fp)
+          }
+        } catch (e) {
+          pendencias.push(`#${issue.number} não foi atualizada (${e.message}); ${RELER}`)
+          continue
         }
-      } catch (e) {
-        pendencias.push(`#${issue.number} não foi atualizada (${e.message}); ${RELER}`)
-        continue
+        contadoDesde = plano.contadoDesde
+        contadoAte = plano.contadoAte
       }
-      contadoDesde = plano.contadoDesde
-      contadoAte = plano.contadoAte
     }
     const total = a.total_absoluto ?? anterior + ocorrencias
     const body = STATS_RE.test(issue.body ?? '')

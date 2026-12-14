@@ -249,3 +249,41 @@ test('issue aberta por janela manual curta: a automática soma também o trecho 
   assert.match(r.estado.issues[0].body, /<!-- contado-desde=2026-12-13T10:00:00\.000Z -->/)
   assert.equal(contado(r.estado.issues[0]), hora(13, 22))
 })
+
+// ─── Erro que fica quieto e volta (QA, regressão do 959510e) ─────────────────
+// Janelas automáticas verdes são contíguas: o trecho entre a marca e a janela
+// já foi lido sem o erro, então a volta dele soma normalmente.
+
+const fmtSP = (iso) => new Date(iso).toLocaleString('pt-BR', { timeZone: 'America/Sao_Paulo' })
+const ultimaVista = (issue) => /\*\*Última vista:\*\* (.+)/.exec(issue.body)?.[1]
+
+test('rotina normal: erro abre às 9h30, fica quieto e volta 3 vezes → total 4 e Última vista atualizada', () => {
+  const { executar } = cenario({ eventos: [...eventos('Q', 9.5, 14.5, 15.5), { fp: 'Q', t: hora(14, 9.5) }] })
+  for (let h = 10; h <= 16; h++) assert.equal(executar(hora(13, h + 0.4)).status, 0, `${h} h`)
+  assert.equal(executar(hora(14, 9.4)).status, 0)
+  const r = executar(hora(14, 10.4))
+  assert.equal(r.status, 0)
+  assert.doesNotMatch(r.saida, /sem soma/)
+  const issue = r.estado.issues[0]
+  assert.equal(total(issue), 4)
+  assert.equal(ultimaVista(issue), fmtSP(hora(14, 9.5)))
+  assert.equal(contado(issue), hora(14, 10))
+  assert.match(issue.body, /<!-- contado-desde=2026-12-13T09:00:00\.000Z -->/)
+})
+
+test('issue antiga sem marca (criada pela versão em produção) continua somando nas execuções seguintes', () => {
+  const antiga = { number: 1, state: 'open', body: '<!-- prod-monitor:fp=V -->\n<!-- stats -->\n<!-- total=7 -->\n<!-- /stats -->' }
+  const { executar } = cenario({ eventos: eventos('V', 14.5, 18.5, 20.5), issues: [antiga] })
+  for (let h = 14; h <= 21; h++) assert.equal(executar(hora(13, h + 0.4)).status, 0, `${h} h`)
+  const issue = executar(hora(13, 22.4)).estado.issues[0]
+  assert.equal(total(issue), 10)
+  assert.equal(ultimaVista(issue), fmtSP(hora(13, 20.5)))
+  assert.equal(contado(issue), hora(13, 21)) // a última volta caiu na janela [20 h, 21 h)
+})
+
+test('soma pulada (manual depois da marca) ainda atualiza a Última vista', () => {
+  const { executar } = issueComMarcaAs10()
+  const issue = executar(hora(13, 21.4), { horas: '1' }).estado.issues[0]
+  assert.equal(total(issue), 1)
+  assert.equal(ultimaVista(issue), fmtSP(hora(13, 20.5)))
+})

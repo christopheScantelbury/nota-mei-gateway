@@ -95,6 +95,10 @@ export function calcularJanela({ agora, horasManual, ultimaExecucao, falhaApi = 
  * dentro do intervalo, então a issue não soma nem mexe na marca; a próxima
  * execução automática, que começa antes, conta o trecho inteiro.
  *
+ * - Exceção, `contigua` (janela automática: 'ultima-execucao' ou
+ *   'sem-execucao-anterior'): começar depois de contadoAte é o normal de um erro
+ *   que ficou quieto e voltou. As janelas verdes anteriores leram o meio sem
+ *   ele, então a janela soma inteira e a marca vai até `ate`.
  * - Sem marca (issue de antes desta versão): soma a janela inteira.
  * - Só contadoAte (sem contadoDesde): tudo antes de contadoAte já foi somado.
  *
@@ -103,11 +107,16 @@ export function calcularJanela({ agora, horasManual, ultimaExecucao, falhaApi = 
  * @param {Date} p.ate
  * @param {Date|null} [p.contadoDesde]
  * @param {Date|null} [p.contadoAte]
+ * @param {boolean} [p.contigua] janela automática, emendada nas execuções verdes anteriores
  * @returns {{ pular: true } | { pular: false, trechos: [Date, Date][], contadoDesde: Date|null, contadoAte: Date }}
  */
-export function trechosNaoContados({ desde, ate, contadoDesde = null, contadoAte = null }) {
+export function trechosNaoContados({ desde, ate, contadoDesde = null, contadoAte = null, contigua = false }) {
   if (!contadoAte) return { pular: false, trechos: desde < ate ? [[desde, ate]] : [], contadoDesde: desde, contadoAte: ate }
-  // Janela separada do intervalo (buraco no meio): o intervalo deixaria de ser contínuo.
+  // Janela automática: as execuções verdes são contíguas, então o trecho entre
+  // contadoAte e desde já foi lido sem este erro (ele ficou quieto). Esse
+  // trecho conta como somado (zero) e a janela inteira entra.
+  if (contigua && desde > contadoAte) contadoAte = desde
+  // Janela manual ou fallback separada do intervalo: somar deixaria um buraco no meio.
   if (desde > contadoAte || (contadoDesde && ate < contadoDesde)) return { pular: true }
   const trechos = []
   if (contadoDesde && desde < contadoDesde) trechos.push([desde, contadoDesde])

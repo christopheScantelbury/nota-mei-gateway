@@ -217,3 +217,20 @@ test('trechos: marca antiga só com contado-ate trata o que vem antes como conta
   assert.deepEqual(trechos(p), [[18, 20]])
   assert.deepEqual([p.contadoDesde, p.contadoAte], [null, h(20)])
 })
+
+test('trechos: janela automática depois da marca (erro quieto que voltou) soma inteira e estende a marca', () => {
+  const p = trechosNaoContados({ desde: h(14), ate: h(15), contadoDesde: h(9), contadoAte: h(10), contigua: true })
+  assert.deepEqual(trechos(p), [[14, 15]])
+  assert.deepEqual([p.contadoDesde, p.contadoAte], [h(9), h(15)])
+  // Marca antiga, sem contado-desde.
+  const q = trechosNaoContados({ desde: h(14), ate: h(15), contadoAte: h(10), contigua: true })
+  assert.deepEqual(trechos(q), [[14, 15]])
+  assert.deepEqual([q.contadoDesde, q.contadoAte], [null, h(15)])
+})
+
+test('trechos: janela automática que encosta ou sobrepõe continua somando só o que está fora', () => {
+  const p = trechosNaoContados({ desde: h(10), ate: h(22), contadoDesde: h(20), contadoAte: h(21), contigua: true })
+  assert.deepEqual(trechos(p), [[10, 20], [21, 22]])
+  const q = trechosNaoContados({ desde: h(10), ate: h(14), contadoDesde: h(10), contadoAte: h(14), contigua: true })
+  assert.deepEqual(trechos(q), [])
+})
