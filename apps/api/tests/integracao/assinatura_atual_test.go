@@ -442,6 +442,22 @@ func TestCheckout_RecusaQuemJaTemAssinatura(t *testing.T) {
 			c.assinar(e, tipo != "ME" && tipo != "EPP", "sub_nova", true)
 			c.exigirRecusa(chave, http.StatusConflict, "ASSINATURA_ATIVA")
 		})
+		// O Stripe respondeu que não conhece a assinatura gravada: não há o que cobrar.
+		for nome, cliente := range map[string]string{"com cliente": clienteTeste, "sem cliente": ""} {
+			t.Run(tipo+"/assinatura que o Stripe não conhece, "+nome, func(t *testing.T) {
+				c, e, chave := checkoutPara(t, tipo)
+				c.cliente(tabelaDoCliente(tipo), e.id, cliente)
+				c.assinar(e, tipo != "ME" && tipo != "EPP", "sub_nova", true)
+				delete(c.assinaturas, "sub_nova")
+				c.exigirCheckout(chave)
+			})
+		}
+		t.Run(tipo+"/não deu para ler a assinatura gravada", func(t *testing.T) {
+			c, e, chave := checkoutPara(t, tipo)
+			c.assinar(e, tipo != "ME" && tipo != "EPP", "sub_nova", true)
+			c.derrubarStripe(true)
+			c.exigirRecusa(chave, http.StatusInternalServerError, "tente de novo")
+		})
 		t.Run(tipo+"/não deu para conferir", func(t *testing.T) {
 			c, e, chave := checkoutPara(t, tipo)
 			c.cliente(tabelaDoCliente(tipo), e.id, clienteTeste)

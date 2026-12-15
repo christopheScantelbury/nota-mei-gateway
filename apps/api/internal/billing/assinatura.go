@@ -28,6 +28,11 @@ func AssinaturaCobra(status stripelib.SubscriptionStatus) bool {
 	return false
 }
 
+// AssinaturaEmAtraso diz se há cobrança recusada esperando pagamento.
+func AssinaturaEmAtraso(status stripelib.SubscriptionStatus) bool {
+	return status == stripelib.SubscriptionStatusPastDue || status == stripelib.SubscriptionStatusUnpaid
+}
+
 // assinaturaEncerrada diz se a assinatura acabou e não volta mais.
 func assinaturaEncerrada(status stripelib.SubscriptionStatus) bool {
 	return status == stripelib.SubscriptionStatusCanceled || status == stripelib.SubscriptionStatusIncompleteExpired
@@ -137,6 +142,9 @@ func (r *Repository) FindAssinaturaQueCobra(ctx context.Context, empresaID uuid.
 	}
 	if atual.ID != "" && !atual.Encerrada() && !vistas[atual.ID] {
 		sub, err := BuscarAssinatura(ctx, atual.ID)
+		if AssinaturaNaoExiste(err) {
+			return achada, nil // o Stripe não cobra o que não conhece
+		}
 		if err != nil {
 			return nil, fmt.Errorf("buscar assinatura no Stripe: %w", err)
 		}

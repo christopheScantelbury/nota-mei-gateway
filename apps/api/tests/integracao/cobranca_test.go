@@ -198,8 +198,14 @@ func (c *cenarioCobranca) avisar(tipo, objeto string) {
 // entregar é o avisar que devolve o status da resposta em vez de exigir 200.
 func (c *cenarioCobranca) entregar(tipo, objeto string) int {
 	c.t.Helper()
-	corpo := fmt.Sprintf(`{"id":"evt_teste_%s","object":"event","type":%q,"api_version":"2026-03-25.dahlia",
-		"data":{"object":%s}}`, uuid.NewString(), tipo, objeto)
+	return c.entregarEvento("evt_teste_"+uuid.NewString(), tipo, objeto)
+}
+
+// entregarEvento é o entregar com o id do evento, para repetir a entrega.
+func (c *cenarioCobranca) entregarEvento(id, tipo, objeto string) int {
+	c.t.Helper()
+	corpo := fmt.Sprintf(`{"id":%q,"object":"event","type":%q,"api_version":"2026-03-25.dahlia",
+		"data":{"object":%s}}`, id, tipo, objeto)
 	assinado := webhook.GenerateTestSignedPayload(&webhook.UnsignedPayload{Payload: []byte(corpo), Secret: segredoWebhook})
 	req := httptest.NewRequest(http.MethodPost, "/v1/webhooks/stripe", strings.NewReader(corpo))
 	req.Header.Set("Stripe-Signature", assinado.Header)

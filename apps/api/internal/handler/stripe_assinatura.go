@@ -55,18 +55,29 @@ func (h *StripeWebhookHandler) sincronizarAssinatura(ctx context.Context, subID 
 	if err != nil {
 		return nil, err
 	}
-	vinhaDoTrial := h.estaEmTrial(ctx, empresaID)
-	if err := h.gravarAssinatura(ctx, empresaID, sub, planoID); err != nil {
-		return nil, err
-	}
-	if vinhaDoTrial {
-		h.recalcularCotaAposUpgrade(ctx, empresaID, sub.Status, planoID)
-	}
-	// ME/EPP que assinou sai da liberação do trial.
-	if _, err := h.db.Pool().Exec(ctx, `
-		UPDATE empresas SET trial_me = false, updated_at = NOW() WHERE id = $1 AND tipo <> 'MEI' AND trial_me
-	`, empresaID); err != nil {
-		log.Ctx(ctx).Warn().Err(err).Str("empresa_id", empresaID.String()).Msg("assinatura: falha ao encerrar o trial da empresa")
+	// Tudo ou nada: se uma gravação falha, o Stripe reenvia o evento e o reenvio ainda
+	// encontra a empresa no Trial, com a cota por recalcular.
+	err = pgx.BeginFunc(ctx, h.db.Pool(), func(tx pgx.Tx) error {
+		vinhaDoTrial, err := estaEmTrial(ctx, tx, empresaID)
+		if err != nil {
+			return err
+		}
+		if err := gravarAssinatura(ctx, tx, empresaID, sub, planoID); err != nil {
+			return err
+		}
+		// ME/EPP que assinou sai da liberação do trial.
+		if _, err := tx.Exec(ctx, `
+			UPDATE empresas SET trial_me = false, updated_at = NOW() WHERE id = $1 AND tipo <> 'MEI' AND trial_me
+		`, empresaID); err != nil {
+			return fmt.Errorf("encerrar o trial da empresa: %w", err)
+		}
+		if !vinhaDoTrial {
+			return nil
+		}
+		return recalcularCotaAposUpgrade(ctx, tx, empresaID, planoID)
+	})
+	if err != nil {
+		return nil, fmt.Errorf("gravar a assinatura da empresa: %w", err)
 	}
 	if h.billingGrd != nil {
 		h.billingGrd.InvalidateEmpresa(ctx, empresaID)
@@ -84,7 +95,8 @@ func assinaturaVale(ctx context.Context, atual billing.AssinaturaAtual, sub *str
 		return false, nil
 	}
 	if atual.ID == sub.ID {
-		return true, nil
+		// O fim já foi gravado. Repetir apagaria um plano dado à empresa depois dele.
+		return !atual.Encerrada() || billing.AssinaturaCobra(sub.Status), nil
 	}
 	if !billing.AssinaturaCobra(sub.Status) {
 		return false, nil
@@ -181,10 +193,10 @@ func (h *StripeWebhookHandler) planoDaAssinatura(
 
 // gravarAssinatura põe a assinatura na linha do mês, criando a linha se faltar. O
 // contador de notas não muda. Sem plano, fica o que estiver gravado.
-func (h *StripeWebhookHandler) gravarAssinatura(
-	ctx context.Context, empresaID uuid.UUID, sub *stripelib.Subscription, planoID uuid.UUID,
+func gravarAssinatura(
+	ctx context.Context, tx pgx.Tx, empresaID uuid.UUID, sub *stripelib.Subscription, planoID uuid.UUID,
 ) error {
-	tag, err := h.db.Pool().Exec(ctx, `
+	tag, err := tx.Exec(ctx, `
 		INSERT INTO emissoes_mensais (
 			mei_id, empresa_id, competencia, total_emitidas,
 			stripe_subscription_id, stripe_subscription_status, plano_id)
@@ -197,7 +209,7 @@ func (h *StripeWebhookHandler) gravarAssinatura(
 		    plano_id                   = COALESCE(EXCLUDED.plano_id, emissoes_mensais.plano_id)
 	`, empresaID, sub.ID, string(sub.Status), uuid.NullUUID{UUID: planoID, Valid: planoID != uuid.Nil})
 	if err != nil {
-		return fmt.Errorf("gravar a assinatura da empresa: %w", err)
+		return fmt.Errorf("linha do mês: %w", err)
 	}
 	if tag.RowsAffected() == 0 {
 		log.Ctx(ctx).Warn().Str("sub_id", sub.ID).Str("empresa_id", empresaID.String()).

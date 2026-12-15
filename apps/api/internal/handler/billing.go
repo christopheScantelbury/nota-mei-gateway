@@ -279,7 +279,7 @@ var horaDeBrasilia = time.FixedZone("BRT", -3*60*60)
 // explicarAssinatura diz por que o checkout não abriu e o que a empresa pode fazer.
 func (h *BillingHandler) explicarAssinatura(sub *stripelib.Subscription) string {
 	switch {
-	case sub.Status == stripelib.SubscriptionStatusPastDue || sub.Status == stripelib.SubscriptionStatusUnpaid:
+	case billing.AssinaturaEmAtraso(sub.Status):
 		return "A empresa já tem uma assinatura, com pagamento em atraso. Regularize em " + h.siteURL +
 			"/billing. Para trocar de plano, fale com o suporte. Nada foi cobrado agora."
 	case sub.CancelAt != 0:

@@ -136,47 +136,40 @@ func (h *StripeWebhookHandler) handleSubscription(ctx context.Context, event str
 	return err
 }
 
-// estaEmTrial informa se o dono está hoje num plano Trial (antes de o
-// webhook trocar o plano). ME/EPP também contam pelo bypass trial_me.
-func (h *StripeWebhookHandler) estaEmTrial(ctx context.Context, empresaID uuid.UUID) bool {
-	var trial bool
-	err := h.db.Pool().QueryRow(ctx, `
-		SELECT COALESCE((
-			SELECT p.nome ILIKE 'Trial%'
-			FROM emissoes_mensais em JOIN planos p ON p.id = em.plano_id
-			WHERE em.empresa_id = $1
-			  AND em.competencia = to_char(NOW() AT TIME ZONE 'UTC', 'YYYY-MM')
-			LIMIT 1
-		), true)
-		OR COALESCE((SELECT trial_me FROM empresas WHERE id = $1), false)
-	`, empresaID).Scan(&trial)
-	if err != nil {
-		log.Ctx(ctx).Warn().Err(err).Str("empresa_id", empresaID.String()).Msg("subscription: não foi possível ler o plano atual")
-		return false
+// estaEmTrial informa se a linha do mês ainda está no Trial, ou sem plano, que a emissão
+// trata como Trial. Vale o plano da linha, e não trial_me: é por ele que a emissão decide
+// se a tentativa conta. A linha fica presa até o fim da transação.
+func estaEmTrial(ctx context.Context, tx pgx.Tx, empresaID uuid.UUID) (bool, error) {
+	var plano string
+	err := tx.QueryRow(ctx, `
+		SELECT COALESCE(p.nome, '')
+		FROM emissoes_mensais em LEFT JOIN planos p ON p.id = em.plano_id
+		WHERE em.empresa_id = $1
+		  AND em.competencia = to_char(NOW() AT TIME ZONE 'UTC', 'YYYY-MM')
+		FOR UPDATE OF em
+	`, empresaID).Scan(&plano)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return false, fmt.Errorf("ler o plano do mês: %w", err)
 	}
-	return trial
+	return billing.IsTrialPlanName(plano), nil
 }
 
 // recalcularCotaAposUpgrade (#257): no trial toda tentativa consome cota
 // (rejeitada, erro, processando); no plano pago só nota autorizada conta.
 // Ao sair do trial para um plano pago, o contador do mês passa a refletir só
 // as notas autorizadas — as tentativas do trial não podem comer a cota paga.
-// Só diminui o contador, nunca aumenta.
-func (h *StripeWebhookHandler) recalcularCotaAposUpgrade(
-	ctx context.Context, empresaID uuid.UUID, status stripelib.SubscriptionStatus, planoID uuid.UUID,
-) {
-	if status != stripelib.SubscriptionStatusActive && status != stripelib.SubscriptionStatusTrialing {
-		return
+// Só diminui o contador, nunca aumenta. Quem continua no trial fica como está.
+func recalcularCotaAposUpgrade(ctx context.Context, tx pgx.Tx, empresaID, planoID uuid.UUID) error {
+	var nome string
+	err := tx.QueryRow(ctx, `SELECT nome FROM planos WHERE id = $1`, planoID).Scan(&nome)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return fmt.Errorf("ler o nome do plano: %w", err)
 	}
-	if planoID != uuid.Nil {
-		var nome string
-		if err := h.db.Pool().QueryRow(ctx, `SELECT nome FROM planos WHERE id = $1`, planoID).Scan(&nome); err != nil ||
-			billing.IsTrialPlanName(nome) {
-			return
-		}
+	if billing.IsTrialPlanName(nome) {
+		return nil
 	}
 	var antes, depois int
-	err := h.db.Pool().QueryRow(ctx, `
+	err = tx.QueryRow(ctx, `
 		WITH autorizadas AS (
 			SELECT count(*)::int AS n FROM notas_fiscais
 			WHERE (empresa_id = $1 OR mei_id = $1)
@@ -194,16 +187,17 @@ func (h *StripeWebhookHandler) recalcularCotaAposUpgrade(
 		 WHERE em.id = antes.id
 		RETURNING antes.total_emitidas, em.total_emitidas
 	`, empresaID).Scan(&antes, &depois)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil
+	}
 	if err != nil {
-		if !errors.Is(err, pgx.ErrNoRows) {
-			log.Ctx(ctx).Warn().Err(err).Str("empresa_id", empresaID.String()).Msg("subscription: falha ao recalcular cota após upgrade")
-		}
-		return
+		return fmt.Errorf("recalcular a cota do mês: %w", err)
 	}
 	if antes != depois {
 		log.Ctx(ctx).Info().Str("empresa_id", empresaID.String()).Int("antes", antes).Int("depois", depois).
 			Msg("cota do mês recalculada após sair do trial (tentativas do trial não contam no plano pago)")
 	}
+	return nil
 }
 
 // handleCheckoutCompleted fires when a Stripe Checkout Session completes.
@@ -318,7 +312,8 @@ func expandableID(raw json.RawMessage) string {
 }
 
 // handleInvoicePaymentFailed atualiza a assinatura e avisa a empresa por e-mail. O
-// aviso só sai quando a fatura é da assinatura atual.
+// aviso só sai quando a fatura é da assinatura atual e o pagamento continua pendente:
+// num evento atrasado, o Stripe pode já ter recebido.
 func (h *StripeWebhookHandler) handleInvoicePaymentFailed(ctx context.Context, event stripelib.Event) error {
 	inv, err := parseInvoiceEvent(event.Data.Raw)
 	if err != nil {
@@ -331,7 +326,7 @@ func (h *StripeWebhookHandler) handleInvoicePaymentFailed(ctx context.Context, e
 	if err != nil {
 		return err
 	}
-	if sub == nil || !billing.AssinaturaCobra(sub.Status) {
+	if sub == nil || !billing.AssinaturaEmAtraso(sub.Status) {
 		return nil
 	}
 
