@@ -60,6 +60,8 @@ func (f *fakeOutboxDB) Exec(_ context.Context, sql string, a ...any) (pgconn.Com
 		if len(a) > 1 {
 			l.erro = a[1].(string)
 		}
+	case strings.Contains(sql, "ultimo_erro = $2, provedor = $3"):
+		f.linhas[a[0].(uuid.UUID)].erro = a[1].(string)
 	case strings.Contains(sql, "ultimo_erro = $2, proxima_tentativa_em"):
 		l := f.linhas[a[0].(uuid.UUID)]
 		l.erro, l.vencida = a[1].(string), false
@@ -86,13 +88,18 @@ func (r *fakeOutboxRows) FieldDescriptions() []pgconn.FieldDescription {
 		{Name: "tipo", DataTypeOID: pgtype.VarcharOID, Format: pgtype.BinaryFormatCode},
 		{Name: "tentativas", DataTypeOID: pgtype.Int4OID, Format: pgtype.BinaryFormatCode},
 		{Name: "conteudo", DataTypeOID: pgtype.ByteaOID, Format: pgtype.BinaryFormatCode},
+		{Name: "entregue", DataTypeOID: pgtype.BoolOID, Format: pgtype.BinaryFormatCode},
 	}
 }
 
 func (r *fakeOutboxRows) RawValues() [][]byte {
 	id := r.ids[r.i-1]
 	l := r.db.linhas[id]
-	v := [][]byte{id[:], []byte(l.tipo), binary.BigEndian.AppendUint32(nil, uint32(l.tentativas)), l.conteudo}
+	entregue := []byte{0}
+	if l.erro == jaEntregue {
+		entregue[0] = 1
+	}
+	v := [][]byte{id[:], []byte(l.tipo), binary.BigEndian.AppendUint32(nil, uint32(l.tentativas)), l.conteudo, entregue}
 	if id == r.db.semTipo {
 		v[1] = nil
 	}
@@ -204,6 +211,45 @@ func TestOutbox_DesisteDepoisDoMaximo(t *testing.T) {
 		if l.status != "falhou" || l.erro == "" {
 			t.Fatalf("depois de 3 tentativas devia ficar 'falhou' com o erro: %+v", l)
 		}
+	}
+}
+
+// O e-mail saiu, o banco recusou tudo, e depois o admin pediu o reenvio: só esse pedido
+// faz o e-mail sair de novo.
+func TestOutbox_ReenvioPeloAdminDepoisDaRecusa(t *testing.T) {
+	for nome, recusado := range map[string]string{
+		"lembra na linha":   "status = 'enviado'",
+		"lembra na memória": "UPDATE email_outbox",
+	} {
+		t.Run(nome, func(t *testing.T) {
+			e := &fakeEntregador{}
+			o, db := novaFila(t, e)
+			db.erroDe = func(sql string) error {
+				if strings.Contains(sql, recusado) && !strings.Contains(sql, "WITH alvo") {
+					return errors.New("db fora")
+				}
+				return nil
+			}
+			if err := o.Enviar(context.Background(), msg); err != nil {
+				t.Fatal(err)
+			}
+			db.vencerTodas()
+			if n := o.Tick(context.Background()); n != 0 || len(e.entregues) != 1 {
+				t.Fatalf("o e-mail saiu %d vezes, quero 1", len(e.entregues))
+			}
+			for _, l := range db.linhas {
+				l.tentativas, l.erro, l.vencida = 0, "", true
+			}
+			db.erroDe = nil
+			if n := o.Tick(context.Background()); n != 1 || len(e.entregues) != 2 {
+				t.Fatalf("depois do reenvio saíram %d, quero 2", len(e.entregues))
+			}
+			for _, l := range db.linhas {
+				if l.status != "enviado" {
+					t.Errorf("linha %+v, quero enviado", l)
+				}
+			}
+		})
 	}
 }
 

@@ -15,6 +15,7 @@ import (
 	"net/http/httptest"
 	"net/textproto"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/google/uuid"
@@ -38,6 +39,13 @@ func provedorHTTP(t *testing.T, status int, corpo string) *httptest.Server {
 // provedorSMTP simula um servidor com STARTTLS que responde `rcpt` ao RCPT TO.
 func provedorSMTP(t *testing.T, rcpt string) (addr string, raiz *x509.CertPool) {
 	t.Helper()
+	return provedorSMTPQueCai(t, rcpt, "", nil)
+}
+
+// provedorSMTPQueCai fecha a conexão sem responder à etapa dada: "DATA" (não aceita a
+// mensagem) ou "QUIT" (a mensagem já foi aceita). Conta as mensagens recebidas inteiras.
+func provedorSMTPQueCai(t *testing.T, rcpt, etapa string, recebidas *atomic.Int32) (addr string, raiz *x509.CertPool) {
+	t.Helper()
 	web := httptest.NewTLSServer(nil)
 	cert := web.TLS.Certificates[0]
 	raiz = x509.NewCertPool()
@@ -55,13 +63,13 @@ func provedorSMTP(t *testing.T, rcpt string) (addr string, raiz *x509.CertPool) 
 			if err != nil {
 				return
 			}
-			go atenderSMTP(conn, cert, rcpt)
+			go atenderSMTP(conn, cert, rcpt, etapa, recebidas)
 		}
 	}()
 	return ln.Addr().String(), raiz
 }
 
-func atenderSMTP(conn net.Conn, cert tls.Certificate, rcpt string) {
+func atenderSMTP(conn net.Conn, cert tls.Certificate, rcpt, cai string, recebidas *atomic.Int32) {
 	defer func() { _ = conn.Close() }()
 	diz := func(s string) { _, _ = fmt.Fprintf(conn, "%s\r\n", s) }
 	r := bufio.NewReader(conn)
@@ -96,7 +104,15 @@ func atenderSMTP(conn net.Conn, cert tls.Certificate, rcpt string) {
 					break
 				}
 			}
+			if recebidas != nil {
+				recebidas.Add(1)
+			}
+			if cai == "DATA" {
+				return
+			}
 			diz("250 ok")
+		case cmd == "QUIT" && cai == "QUIT":
+			return
 		case cmd == "QUIT":
 			diz("221 ok")
 			return
@@ -201,6 +217,42 @@ func TestFalha_AvisoDeCaminhoReserva(t *testing.T) {
 			}
 			contem(t, "aviso", saida.String(), "fallback", "nota_tomador", "brevo_api: HTTP 400 invalid_parameter")
 			semDestino(t, "aviso", saida.String())
+		})
+	}
+}
+
+// Com a resposta ao fim do DATA o e-mail está entregue, e um erro no QUIT não muda isso.
+// Antes dela, a queda da conexão é falha e o item volta para a fila.
+func TestSMTP_ConexaoCaiDepoisDoDATA(t *testing.T) {
+	for nome, caso := range map[string]struct {
+		etapa     string
+		status    string
+		erro      error
+		recebidas int32 // a falha tenta de novo na segunda porta
+	}{
+		"mensagem aceita, cai no QUIT":   {etapa: "QUIT", status: "enviado", recebidas: 1},
+		"cai sem responder pela entrega": {etapa: "DATA", status: "pendente", erro: ErrEnfileirado, recebidas: 2},
+	} {
+		t.Run(nome, func(t *testing.T) {
+			var recebidas atomic.Int32
+			addr, raiz := provedorSMTPQueCai(t, "250 ok", caso.etapa, &recebidas)
+			c := comSMTP(New("", "", "", "", "x <x@y.com>"), addr, raiz)
+			c.smtpPort = "587"
+			o, db := novaFila(t, c)
+			if err := o.Enviar(context.Background(), msg); !errors.Is(err, caso.erro) {
+				t.Errorf("Enviar = %v, quero %v", err, caso.erro)
+			}
+			if n := recebidas.Load(); n != caso.recebidas {
+				t.Errorf("o servidor recebeu %d mensagens, quero %d", n, caso.recebidas)
+			}
+			for _, l := range db.linhas {
+				if l.status != caso.status {
+					t.Errorf("linha %+v, quero status %s", l, caso.status)
+				}
+				if caso.erro != nil {
+					contem(t, "ultimo_erro", l.erro, "envio: conexão encerrada pelo servidor")
+				}
+			}
 		})
 	}
 }
