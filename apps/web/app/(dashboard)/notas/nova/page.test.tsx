@@ -1,8 +1,9 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest'
-import { render, screen, waitFor, act } from '@testing-library/react'
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
+import { render, screen, waitFor, act, fireEvent } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
+import { Toaster } from 'sonner'
 
-// Parâmetros da URL trocados por teste (?de=, ?template=)
+// Parâmetros da URL trocados por teste (?de=, ?template=, ?cliente=)
 let params = new URLSearchParams()
 vi.mock('next/navigation', () => ({
   useSearchParams: () => params,
@@ -42,6 +43,7 @@ beforeEach(() => {
   vi.useFakeTimers({ toFake: ['Date'] })
   vi.setSystemTime(new Date(2026, 11, 13))
   window.localStorage.clear()
+  window.scrollTo = vi.fn() // o jsdom não tem; o aviso de erro rola a página para o topo
   params = new URLSearchParams()
   enviados.length = 0
   rotas = {}
@@ -55,6 +57,8 @@ beforeEach(() => {
     return rota ? rotas[rota]() : json({}, 404)
   }) as unknown as typeof fetch
 })
+
+afterEach(() => { vi.useRealTimers() })
 
 async function ligarHoras(user: ReturnType<typeof userEvent.setup>, horas = '37,5', valor = '120') {
   await user.click(screen.getByRole('radio', { name: 'Calcular por horas' }))
@@ -126,13 +130,14 @@ describe('#308 — nova nota calculada por horas', () => {
     expect(servico.discriminacao).toBe(`${TRECHO}\nDesenvolvimento de software`)
   })
 
-  it('nota copiada (?de=) que chega com o modo horas ligado mantém a multiplicação e o trecho', async () => {
+  it('nota copiada (?de=): as horas só ligam depois que ela chega, e calculam sobre a descrição e a competência dela', async () => {
     params = new URLSearchParams('de=nota-anterior')
     const rascunho = adiado()
     rotas['/api/nfse/nota-anterior/rascunho'] = () => rascunho.promessa
     const user = userEvent.setup()
     render(<NovaNota />)
-    await ligarHoras(user)
+    await user.click(screen.getByRole('radio', { name: 'Calcular por horas' }))
+    expect(screen.queryByPlaceholderText('37,5')).toBeNull() // bloqueado até chegar (#336)
 
     await act(async () => {
       rascunho.resolver(json({
@@ -140,6 +145,8 @@ describe('#308 — nova nota calculada por horas', () => {
         tomador: TOMADOR, competencia: '2026-11', iss_retido: null, completo: true,
       }))
     })
+    await waitFor(() => expect(descricao().value).toBe('Suporte mensal'))
+    await ligarHoras(user)
 
     const trechoNov = TRECHO.replace('12/2026', '11/2026')
     await waitFor(() => expect(descricao().value).toBe(`${trechoNov}\nSuporte mensal`))
@@ -441,32 +448,19 @@ describe('#308 — nova nota calculada por horas', () => {
         rotas['/api/empresa/me'] = () => json({ id: EMPRESA_ID, tipo: 'MEI', regime_tributario: 'SIMPLES_MEI', plano: 'Pro' })
         await salvarValorHoraTomador(EMPRESA_ID, TOMADOR.documento, '130.00')
         params = new URLSearchParams('de=nota-anterior')
-        const rascunho = adiado()
-        rotas['/api/nfse/nota-anterior/rascunho'] = () => rascunho.promessa
+        rotas['/api/nfse/nota-anterior/rascunho'] = () => json({
+          servico: { codigo_nbs: '01.01.01.10', discriminacao: 'Suporte mensal', valor: 1300, aliquota_iss: null },
+          tomador: TOMADOR, competencia: '2026-12', iss_retido: null, completo: true,
+        })
         const user = userEvent.setup()
         render(<NovaNota />)
-        await user.type(screen.getByPlaceholderText('00.000.000/0000-00'), TOMADOR.documento)
-        await user.click(screen.getByRole('radio', { name: 'Calcular por horas' }))
-        await user.type(screen.getByPlaceholderText('37,5'), '10')
         await waitFor(() => expect(valorServico()).toBe('1.300,00'))
-        await user.click(screen.getByRole('radio', { name: 'Valor fixo' }))
-
-        // a nota copiada chega depois, já no "Valor fixo", com o mesmo número
-        await act(async () => {
-          rascunho.resolver(json({
-            servico: { codigo_nbs: '01.01.01.10', discriminacao: 'Suporte mensal', valor: 1300, aliquota_iss: null },
-            tomador: TOMADOR, competencia: '2026-12', iss_retido: null, completo: true,
-          }))
-        })
-        await waitFor(() => expect(descricao().value).toBe('Suporte mensal'))
         await user.click(screen.getByLabelText('Valor do serviço'))
         await user.tab()
         await trocarTomador(user)
 
         expect(valorServico()).toBe('1.300,00')
-        // a memória de B saiu mesmo: de volta ao modo horas, o valor da hora está vazio
-        await user.click(screen.getByRole('radio', { name: 'Calcular por horas' }))
-        expect(valorHoraCampo()).toBe('')
+        expect(descricao().value).toBe('Suporte mensal')
       })
     })
 
@@ -782,5 +776,229 @@ describe('#313 — o valor colado é o que aparece na tela e o que vai no envio'
     expect(valorServico()).toBe('2.469,12')
     expect(descricao().value).toContain('VALOR DA HORA: R$ 1.234,56.')
     expect(await emitir(user)).toBe(2469.12)
+  })
+})
+
+describe('#336 — dados pedidos pela URL: formulário bloqueado até chegarem', () => {
+  const SERVICO = { codigo_nbs: '01.01.01.10', discriminacao: 'Suporte mensal', valor: 999.9 }
+  const CAMINHOS = {
+    de: {
+      url: 'de=nota-anterior',
+      rota: '/api/nfse/nota-anterior/rascunho',
+      resposta: { servico: { ...SERVICO, aliquota_iss: null }, tomador: TOMADOR, competencia: '2026-11', iss_retido: null, completo: true },
+      nome: 'a nota anterior',
+    },
+    template: {
+      url: 'template=tpl-1',
+      rota: '/api/templates',
+      resposta: {
+        templates: [{
+          id: 'tpl-1', mei_id: 'x', nome: 'Mensal', descricao: null, servico: { ...SERVICO, aliquota_iss: 2 },
+          tomador: TOMADOR, webhook_url: null, ativo: true, created_at: '', updated_at: '',
+        }],
+      },
+      nome: 'o template',
+    },
+    cliente: {
+      url: 'cliente=cli-1',
+      rota: '/api/clientes/cli-1',
+      resposta: { cliente: { id: 'cli-1', ...TOMADOR, total_notas: 0, ultima_emissao_em: null } },
+      nome: 'o cliente',
+    },
+  } as const
+  type Caminho = keyof typeof CAMINHOS
+  const TODOS: Caminho[] = ['de', 'template', 'cliente']
+  const COM_VALOR = ['de', 'template'] as const
+
+  const nome = () => screen.getByPlaceholderText(/Empresa Cliente LTDA|João da Silva/) as HTMLInputElement
+  const botao = () => document.querySelector('button[type="submit"]') as HTMLButtonElement
+  const aviso = (c: Caminho) => screen.queryByText(`Não foi possível carregar ${CAMINHOS[c].nome}. Preencha os campos à mão.`)
+
+  /** Abre a tela com a resposta segura; `chegar` libera. */
+  function abrir(c: Caminho) {
+    params = new URLSearchParams(CAMINHOS[c].url)
+    const espera = adiado()
+    rotas[CAMINHOS[c].rota] = () => espera.promessa
+    render(<><Toaster /><NovaNota /></>)
+    return { chegar: (r: Response = json(CAMINHOS[c].resposta)) => act(async () => { espera.resolver(r) }) }
+  }
+
+  it.each(TODOS)('?%s=: todos os campos e botões ficam bloqueados e voltam quando a resposta chega', async c => {
+    const { chegar } = abrir(c)
+    const controles = () => Array.from(document.querySelectorAll('form input, form textarea, form button'))
+    expect(controles().length).toBeGreaterThan(10)
+    for (const el of controles()) expect(el).toBeDisabled()
+
+    await chegar()
+    for (const el of controles()) expect(el).toBeEnabled()
+    expect(nome().value).toBe(TOMADOR.razao_social)
+    expect(aviso(c)).toBeNull()
+  })
+
+  it.each(COM_VALOR)('?%s=: digitar 50 antes da resposta não entra; Enter depois envia o que está na tela', async c => {
+    const user = userEvent.setup()
+    const { chegar } = abrir(c)
+    await user.type(screen.getByLabelText('Valor do serviço'), '50')
+    await user.type(descricao(), 'Meu texto')
+    expect(valorServico()).toBe('') // nada digitado para ser trocado depois
+    expect(descricao().value).toBe('')
+
+    await chegar()
+    expect(valorServico()).toBe('999,90')
+    expect(descricao().value).toBe('Suporte mensal')
+    await user.click(screen.getByLabelText('Valor do serviço'))
+    await user.keyboard('{Enter}')
+    await waitFor(() => expect(enviados).toHaveLength(1))
+    expect((enviados[0].body.servico as { valor: number }).valor).toBe(999.9)
+  })
+
+  it('?cliente=: digitar o tomador antes da resposta não entra; depois, o que a pessoa corrige fica', async () => {
+    const user = userEvent.setup()
+    const { chegar } = abrir('cliente')
+    await user.type(nome(), 'Outro nome')
+    await user.click(screen.getByRole('button', { name: 'Pessoa Física' }))
+    expect(nome().value).toBe('')
+
+    await chegar()
+    expect(nome().value).toBe(TOMADOR.razao_social)
+    await user.type(nome(), ' ME')
+    expect(nome().value).toBe(`${TOMADOR.razao_social} ME`)
+  })
+
+  it.each(TODOS)('?%s=: clicar em Emitir, Enter ou envio forçado durante a carga não envia nem acusa erro', async c => {
+    const user = userEvent.setup()
+    abrir(c)
+    expect(botao()).toBeDisabled()
+    expect(botao().textContent).toBe('Carregando dados…')
+    await user.click(botao())
+    await user.click(screen.getByLabelText('Valor do serviço'))
+    await user.keyboard('{Enter}')
+    fireEvent.submit(document.querySelector('form')!)
+    expect(enviados).toHaveLength(0)
+    expect(screen.queryByText('Valor deve ser maior que zero')).toBeNull()
+  })
+
+  it.each(TODOS)('?%s=: a carga aparece na tela e é anunciada; ao terminar, anuncia que carregou', async c => {
+    const { chegar } = abrir(c)
+    const regiao = document.querySelector('p[role="status"]')!
+    expect(screen.getByText(`Carregando ${CAMINHOS[c].nome}… Os campos ficam bloqueados até terminar.`)).toBeVisible()
+    // a região já existe vazia, e o texto entra depois: é a mudança que o leitor anuncia
+    expect(regiao.textContent).toBe('')
+    await waitFor(() => expect(regiao.textContent).toBe(`Carregando ${CAMINHOS[c].nome}. Os campos ficam bloqueados até terminar.`))
+
+    await chegar()
+    expect(screen.queryByText(/… Os campos ficam/)).toBeNull()
+    await waitFor(() => expect(regiao.textContent).toBe('Dados carregados. Confira antes de emitir.'))
+  })
+
+  it.each<[Caminho, string, () => Response]>([
+    ...TODOS.flatMap(c => [
+      [c, 'erro 500', () => json({ error: 'INTERNAL_ERROR' }, 500)],
+      [c, 'não encontrado (404)', () => json({ error: 'NOT_FOUND' }, 404)],
+      [c, 'resposta vazia', () => json({})],
+      [c, 'resposta null', () => json(null)],
+      [c, 'resposta que não é JSON', () => new Response('<html>', { status: 200 })],
+    ] as [Caminho, string, () => Response][]),
+    ['template', 'lista sem o template', () => json({ templates: [] })],
+  ])('?%s= com %s: libera para preencher à mão e avisa', async (c, _caso, resposta) => {
+    const user = userEvent.setup()
+    const { chegar } = abrir(c)
+    await chegar(resposta())
+    expect(aviso(c)).toBeVisible()
+    expect(botao()).toBeEnabled()
+    // anunciado pelo toast, que fica numa região aria-live
+    await waitFor(() => expect(document.querySelector('[aria-live="polite"]:not(p)')!.textContent)
+      .toContain(`Não foi possível carregar ${CAMINHOS[c].nome}`))
+
+    await user.type(screen.getByLabelText('Valor do serviço'), '50')
+    await user.type(nome(), 'Digitado à mão')
+    expect(valorServico()).toBe('50,00')
+    expect(nome().value).toBe('Digitado à mão')
+  })
+
+  it.each(TODOS)('?%s= sem rede: libera para preencher à mão e avisa', async c => {
+    params = new URLSearchParams(CAMINHOS[c].url)
+    rotas[CAMINHOS[c].rota] = () => Promise.reject(new TypeError('Failed to fetch'))
+    render(<NovaNota />)
+    await waitFor(() => expect(aviso(c)).toBeVisible())
+    expect(botao()).toBeEnabled()
+  })
+
+  it.each(TODOS)('?%s=: passou de 10 s, libera e avisa; a resposta atrasada é ignorada', async c => {
+    vi.useRealTimers() // o beforeEach só troca o Date
+    vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] })
+    const avancar = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms) })
+    const { chegar } = abrir(c)
+    await avancar(9_900)
+    expect(botao()).toBeDisabled()
+    await avancar(200)
+    expect(botao()).toBeEnabled()
+    expect(aviso(c)).toBeVisible()
+
+    vi.useRealTimers() // o prazo já passou; o user-event precisa do relógio de verdade
+    const user = userEvent.setup()
+    await user.type(screen.getByLabelText('Valor do serviço'), '50')
+    await user.type(descricao(), 'Meu texto')
+    await user.type(nome(), 'Digitado à mão')
+    await chegar()
+    expect(valorServico()).toBe('50,00')
+    expect(descricao().value).toBe('Meu texto')
+    expect(nome().value).toBe('Digitado à mão')
+    expect(aviso(c)).toBeVisible()
+    expect(screen.queryByText(/Dados copiados da nota anterior/)).toBeNull()
+
+    // a lista atrasada ainda serve para escolher um template à mão
+    if (c === 'template') {
+      await user.click(screen.getByRole('button', { name: 'Usar template' }))
+      await user.click(screen.getByRole('button', { name: 'Mensal' }))
+      expect(valorServico()).toBe('999,90')
+      expect(descricao().value).toBe('Suporte mensal')
+    }
+  })
+
+  it('sem parâmetro: abre liberado com a lista de templates carregando, e a lista que chega não mexe no que foi digitado', async () => {
+    const lista = adiado()
+    rotas['/api/templates'] = () => lista.promessa
+    const user = userEvent.setup()
+    render(<NovaNota />)
+    expect(botao()).toBeEnabled()
+    expect(botao().textContent).toBe('Emitir nota')
+    expect(screen.queryByText(/^Carregando/)).toBeNull()
+    await user.type(screen.getByLabelText('Valor do serviço'), '50')
+
+    await act(async () => { lista.resolver(json(CAMINHOS.template.resposta)) })
+    expect(valorServico()).toBe('50') // campo ainda em foco
+    expect(screen.queryByText(/Não foi possível carregar/)).toBeNull()
+    expect(document.querySelector('p[role="status"]')?.textContent ?? '').toBe('')
+
+    // escolher na lista continua trocando os campos
+    await user.click(screen.getByRole('button', { name: 'Usar template' }))
+    await user.click(screen.getByRole('button', { name: 'Mensal' }))
+    expect(valorServico()).toBe('999,90')
+    expect(nome().value).toBe(TOMADOR.razao_social)
+  })
+
+  it('sem parâmetro e com a lista de templates falhando: nada muda na tela', async () => {
+    rotas['/api/templates'] = () => json({}, 500)
+    render(<NovaNota />)
+    await act(async () => {})
+    expect(botao()).toBeEnabled()
+    expect(screen.queryByText(/Não foi possível carregar/)).toBeNull()
+  })
+
+  it('?de= e ?cliente= juntos: só libera quando os dois terminam', async () => {
+    const nota = adiado()
+    const cliente = adiado()
+    params = new URLSearchParams('de=nota-anterior&cliente=cli-1')
+    rotas[CAMINHOS.de.rota] = () => nota.promessa
+    rotas[CAMINHOS.cliente.rota] = () => cliente.promessa
+    render(<NovaNota />)
+    expect(screen.getByText(/^Carregando a nota anterior e o cliente…/)).toBeVisible()
+    await act(async () => { nota.resolver(json(CAMINHOS.de.resposta)) })
+    expect(botao()).toBeDisabled()
+    await act(async () => { cliente.resolver(json({}, 500)) })
+    expect(botao()).toBeEnabled()
+    expect(aviso('cliente')).toBeVisible()
+    expect(valorServico()).toBe('999,90') // o que chegou continua
   })
 })

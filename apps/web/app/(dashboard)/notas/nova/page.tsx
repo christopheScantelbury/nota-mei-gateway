@@ -88,6 +88,15 @@ function Field({ label, error, children }: { label: string; error?: string; chil
 const inputCls =
   'bg-navy-900 border border-navy-600 rounded-lg px-3 py-2.5 text-sm text-text-1 placeholder:text-text-2 focus:outline-none focus:border-brand-cyan transition'
 
+// ── Dados pedidos pela URL (#336) ─────────────────────────────────────────────
+// ?de=, ?template= e ?cliente= preenchem o formulário com o que a API devolver.
+// Até lá os campos ficam bloqueados, para nada digitado ser trocado em silêncio.
+const ORIGENS = { de: 'a nota anterior', template: 'o template', cliente: 'o cliente' } as const
+type Origem = keyof typeof ORIGENS
+const PRAZO_CARREGAMENTO_MS = 10_000
+
+const listarOrigens = (origens: Origem[]) => origens.map(o => ORIGENS[o]).join(' e ')
+
 // ── Main Component ────────────────────────────────────────────────────────────
 type TipoDoc = 'PJ' | 'PF'
 
@@ -169,6 +178,16 @@ export default function NovaNota() {
   const [templates, setTemplates] = useState<NotaTemplate[]>([])
   const [selectedTemplate, setSelectedTemplate] = useState<string>('')
 
+  // #336 — o que a URL pediu e ainda não chegou. O ref é para os callbacks do
+  // fetch e do prazo: eles só aplicam o que ainda está sendo esperado.
+  const [esperando, setEsperando] = useState<Origem[]>(
+    () => (Object.keys(ORIGENS) as Origem[]).filter(o => searchParams.get(o)),
+  )
+  const esperandoRef = useRef(esperando)
+  const [naoCarregou, setNaoCarregou] = useState<Origem[]>([])
+  const carregando = esperando.length > 0
+  const [anuncio, setAnuncio] = useState('')
+
   // UI state
   const [errors, setErrors] = useState<FormErrors>({})
   const [submitting, setSubmitting] = useState(false)
@@ -198,6 +217,35 @@ export default function NovaNota() {
   const pedeAliquota = !isSimplesNacional || (isSimplesME && (issRetido === true || regApSN !== 1))
   const podeUsarClientes = hasFeature(planoNome, 'clientesRead')
 
+  /** Libera o formulário para essas origens. Sem efeito se o prazo já passou. */
+  function concluir(origens: Origem[], carregou: boolean) {
+    const concluidas = origens.filter(o => esperandoRef.current.includes(o))
+    if (concluidas.length === 0) return
+    esperandoRef.current = esperandoRef.current.filter(o => !concluidas.includes(o))
+    setEsperando(esperandoRef.current)
+    if (carregou) return
+    setNaoCarregou(antes => [...antes, ...concluidas])
+    notify.error(`Não foi possível carregar ${listarOrigens(concluidas)}`, 'Preencha os campos à mão.')
+  }
+
+  useEffect(() => {
+    if (esperandoRef.current.length === 0) return
+    const prazo = setTimeout(() => concluir(esperandoRef.current, false), PRAZO_CARREGAMENTO_MS)
+    return () => clearTimeout(prazo)
+  }, [])
+
+  // Leitor de tela: só anuncia o que muda numa região que já está na página,
+  // por isso o texto entra um instante depois. A falha é anunciada pelo toast.
+  const textoAnuncio = carregando
+    ? `Carregando ${listarOrigens(esperando)}. Os campos ficam bloqueados até terminar.`
+    : naoCarregou.length === 0 ? 'Dados carregados. Confira antes de emitir.' : ''
+  const pediuDados = useRef(carregando).current
+  useEffect(() => {
+    if (!pediuDados) return
+    const t = setTimeout(() => setAnuncio(textoAnuncio), 100)
+    return () => clearTimeout(t)
+  }, [pediuDados, textoAnuncio])
+
   useEffect(() => {
     setIdempotencyKey(crypto.randomUUID())
     // Carrega o regime da empresa pra ajustar a UI
@@ -225,6 +273,7 @@ export default function NovaNota() {
     fetch(`/api/clientes/${clienteId}`)
       .then(r => r.ok ? r.json() : null)
       .then((d: { cliente?: Cliente } | null) => {
+        if (!esperandoRef.current.includes('cliente')) return
         if (d?.cliente) aplicarCliente({
           id: d.cliente.id,
           tipo: d.cliente.tipo,
@@ -235,8 +284,9 @@ export default function NovaNota() {
           total_notas: d.cliente.total_notas,
           ultima_emissao_em: d.cliente.ultima_emissao_em,
         })
+        concluir(['cliente'], Boolean(d?.cliente))
       })
-      .catch(() => {/* silent */})
+      .catch(() => concluir(['cliente'], false))
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
@@ -247,7 +297,8 @@ export default function NovaNota() {
     fetch(`/api/nfse/${deId}/rascunho`)
       .then(r => r.ok ? r.json() : null)
       .then((r: RascunhoNota | null) => {
-        if (!r) return
+        if (!esperandoRef.current.includes('de')) return
+        if (!r?.servico || !r.tomador) return concluir(['de'], false)
         if (r.servico.codigo_nbs) setCodigoNbs(r.servico.codigo_nbs)
         // #308: no modo horas, o valor continua sendo horas × valor da hora
         // e o trecho padrão é mantido na descrição copiada.
@@ -267,8 +318,9 @@ export default function NovaNota() {
         if (r.tomador.municipio_ibge) setMunicipioIbge(r.tomador.municipio_ibge)
         if (r.iss_retido !== null) setIssRetido(r.iss_retido)
         setCopiadaDe({ id: deId, completo: r.completo })
+        concluir(['de'], true)
       })
-      .catch(() => {/* silent — formulário segue em branco */})
+      .catch(() => concluir(['de'], false))
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
@@ -283,17 +335,17 @@ export default function NovaNota() {
   // Load templates (silently — feature only for Pro/Business)
   useEffect(() => {
     fetch('/api/templates')
-      .then(r => r.ok ? r.json() : { templates: [] })
-      .then((d: { templates: NotaTemplate[] }) => {
-        setTemplates(d.templates ?? [])
+      .then(r => r.ok ? r.json() : null)
+      .then((d: { templates?: NotaTemplate[] } | null) => {
+        const lista = d?.templates ?? []
+        setTemplates(lista)
         // If ?template=<id> was passed (from Templates page "Usar →" link), auto-apply
-        const preselect = searchParams.get('template')
-        if (preselect) {
-          const tpl = d.templates.find(t => t.id === preselect)
-          if (tpl) applyTemplate(tpl)
-        }
+        if (!esperandoRef.current.includes('template')) return
+        const tpl = lista.find(t => t.id === searchParams.get('template'))
+        if (tpl) applyTemplate(tpl)
+        concluir(['template'], Boolean(tpl))
       })
-      .catch(() => {/* silent */})
+      .catch(() => concluir(['template'], false))
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
@@ -520,6 +572,7 @@ export default function NovaNota() {
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault()
+    if (esperandoRef.current.length > 0) return
     setApiError('')
     if (!validate()) return
     if (submitting) return
@@ -701,7 +754,32 @@ export default function NovaNota() {
         </p>
       </div>
 
-      <form onSubmit={handleSubmit} className="flex flex-col gap-8">
+      <p role="status" className="sr-only">{anuncio}</p>
+
+      <form onSubmit={handleSubmit}>
+      {/* #336: fieldset desabilitado bloqueia de uma vez campos, botões e Enter.
+          min-w-0: sem ele o fieldset não encolhe e estoura a largura no celular. */}
+      <fieldset
+        disabled={carregando}
+        className="min-w-0 flex flex-col gap-8 [&:disabled>section]:opacity-60 [&:disabled>details]:opacity-60"
+      >
+
+        {/* aria-hidden: o mesmo texto já é lido na região role="status" acima */}
+        {carregando && (
+          <div
+            aria-hidden="true"
+            className="flex items-center gap-3 rounded-xl border border-brand-cyan/30 bg-brand-cyan/5 px-4 py-3 text-sm text-text-1"
+          >
+            <span className="h-4 w-4 shrink-0 animate-spin rounded-full border-2 border-brand-cyan border-t-transparent" />
+            Carregando {listarOrigens(esperando)}… Os campos ficam bloqueados até terminar.
+          </div>
+        )}
+
+        {naoCarregou.length > 0 && (
+          <div className="rounded-xl border border-nota-processando/40 bg-nota-processando/10 px-4 py-3 text-sm text-text-1">
+            Não foi possível carregar {listarOrigens(naoCarregou)}. Preencha os campos à mão.
+          </div>
+        )}
 
         {/* Template selector — only rendered when user has Pro/Business templates */}
         {templates.length > 0 && (
@@ -1145,16 +1223,16 @@ export default function NovaNota() {
             type="submit"
             variant="primary"
             size="lg"
-            loading={submitting}
-            disabled={submitting}
+            loading={submitting || carregando}
           >
-            {submitting ? 'Enviando…' : 'Emitir nota'}
+            {submitting ? 'Enviando…' : carregando ? 'Carregando dados…' : 'Emitir nota'}
           </Button>
           <Link href="/notas" className="text-sm text-text-2 hover:text-text-1 transition">
             Cancelar
           </Link>
         </div>
 
+      </fieldset>
       </form>
     </div>
   )
