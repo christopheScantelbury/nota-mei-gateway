@@ -178,7 +178,8 @@ jobs:
         working-directory: apps/api
         run: |
           set -o pipefail
-          go test -v -timeout=5m -tags=e2e ./tests/e2e/ 2>&1 | tee /tmp/e2e-report.txt
+          # -count=1: sem isso o Go repete o resultado guardado no cache, sem chamar a API.
+          go test -count=1 -v -timeout=5m -tags=e2e ./tests/e2e/ 2>&1 | tee /tmp/e2e-report.txt
         env:
           E2E_API_URL: http://localhost:8080
 
