@@ -13,8 +13,8 @@ import { cookies } from 'next/headers'
 import UrgencyTopBar from '@/components/topbar/UrgencyTopBar'
 import { TOPBAR_COOKIE } from '@/lib/cookies/topbar'
 
-export default function LandingLayout({ children }: { children: React.ReactNode }) {
-  const initialDismissed = cookies().get(TOPBAR_COOKIE)?.value === '1'
+export default async function LandingLayout({ children }: { children: React.ReactNode }) {
+  const initialDismissed = (await cookies()).get(TOPBAR_COOKIE)?.value === '1'
 
   return (
     <>

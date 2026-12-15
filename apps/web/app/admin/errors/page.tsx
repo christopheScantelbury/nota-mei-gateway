@@ -21,10 +21,9 @@ interface Row {
   resolved: boolean
 }
 
-export default async function ErrorsPage({
-  searchParams,
-}: { searchParams: { resolved?: string } }) {
-  const sb = createClient()
+export default async function ErrorsPage(props: { searchParams: Promise<{ resolved?: string }> }) {
+  const searchParams = await props.searchParams
+  const sb = await createClient()
   const { data: { user } } = await sb.auth.getUser()
   if (!user) redirect('/login')
 

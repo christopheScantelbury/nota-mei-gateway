@@ -3,11 +3,9 @@ import { NextResponse } from 'next/server'
 import type { NotaTemplate } from '../route'
 
 /** PUT /api/templates/:id — update a template */
-export async function PUT(
-  req: Request,
-  { params }: { params: { id: string } }
-) {
-  const supabase = createClient()
+export async function PUT(req: Request, props: { params: Promise<{ id: string }> }) {
+  const params = await props.params
+  const supabase = await createClient()
   const {
     data: { session },
   } = await supabase.auth.getSession()
@@ -43,11 +41,9 @@ export async function PUT(
 }
 
 /** DELETE /api/templates/:id — soft-delete (set ativo = false) */
-export async function DELETE(
-  _req: Request,
-  { params }: { params: { id: string } }
-) {
-  const supabase = createClient()
+export async function DELETE(_req: Request, props: { params: Promise<{ id: string }> }) {
+  const params = await props.params
+  const supabase = await createClient()
   const {
     data: { session },
   } = await supabase.auth.getSession()

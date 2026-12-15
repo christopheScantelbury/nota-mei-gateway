@@ -84,7 +84,7 @@ function UsageBar({ pct }: { pct: number }) {
 
 // ── Page ─────────────────────────────────────────────────────────────────────
 export default async function DashboardHome() {
-  const supabase = createClient()
+  const supabase = await createClient()
   // Use getUser() (validates JWT server-side) instead of getSession() (trusts client cookie)
   const { data: { user } } = await supabase.auth.getUser()
   if (!user) redirect('/login')

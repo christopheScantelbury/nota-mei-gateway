@@ -5,7 +5,7 @@ import { createClient } from '@/lib/supabase/server'
 import SenhaForm from './SenhaForm'
 
 export default async function ConfiguracoesSenhaPage() {
-  const supabase = createClient()
+  const supabase = await createClient()
   const { data: { user } } = await supabase.auth.getUser()
   if (!user) redirect('/login')
 

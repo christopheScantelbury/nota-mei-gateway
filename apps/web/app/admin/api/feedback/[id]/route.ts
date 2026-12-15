@@ -9,10 +9,11 @@ import { logAdminAction } from '@/lib/admin/audit'
 
 const VALID_STATUS = ['open', 'triaging', 'resolved', 'wontfix'] as const
 
-interface Ctx { params: { id: string } }
+interface Ctx { params: Promise<{ id: string }> }
 
-export async function PATCH(request: NextRequest, { params }: Ctx) {
-  const sb = createClient()
+export async function PATCH(request: NextRequest, props: Ctx) {
+  const params = await props.params
+  const sb = await createClient()
   const { data: { user } } = await sb.auth.getUser()
   if (!user) return NextResponse.json({ error: 'UNAUTHORIZED' }, { status: 401 })
 

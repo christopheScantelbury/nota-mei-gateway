@@ -47,7 +47,7 @@ function validar(b: Entrada, parcial: boolean): { patch: Record<string, unknown>
 }
 
 async function guard() {
-  const sb = createClient()
+  const sb = await createClient()
   const { data: { user } } = await sb.auth.getUser()
   if (!user) return { resp: NextResponse.json({ error: 'UNAUTHORIZED' }, { status: 401 }) }
   const ctx = await getAdminContext(user.id, sb)

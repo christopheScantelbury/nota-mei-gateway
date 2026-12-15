@@ -9,10 +9,8 @@ export type { CepResult }
  *   502 CEP_INDISPONIVEL   — ViaCEP e BrasilAPI fora do ar: tente de novo.
  * ViaCEP com fallback BrasilAPI (#280).
  */
-export async function GET(
-  _req: Request,
-  { params }: { params: { cep: string } },
-) {
+export async function GET(_req: Request, props: { params: Promise<{ cep: string }> }) {
+  const params = await props.params
   const digits = params.cep.replace(/\D/g, '')
   if (digits.length !== 8) {
     return NextResponse.json(

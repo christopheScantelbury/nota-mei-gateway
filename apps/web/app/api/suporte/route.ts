@@ -43,7 +43,7 @@ async function chamadoAtual(admin: ReturnType<typeof createAdminClient>, userId:
 }
 
 export async function GET() {
-  const sb = createClient()
+  const sb = await createClient()
   const { data: { user } } = await sb.auth.getUser()
   if (!user) return NextResponse.json({ error: 'UNAUTHORIZED' }, { status: 401 })
 
@@ -56,7 +56,7 @@ export async function GET() {
 }
 
 export async function POST(request: NextRequest) {
-  const sb = createClient()
+  const sb = await createClient()
   const { data: { user } } = await sb.auth.getUser()
   if (!user) return NextResponse.json({ error: 'UNAUTHORIZED' }, { status: 401 })
 

@@ -70,7 +70,7 @@ export async function POST(request: NextRequest) {
   // user_id opcional — best-effort (errors podem vir de páginas não autenticadas)
   let userId: string | null = null
   try {
-    const sb = createClient()
+    const sb = await createClient()
     const { data: { user } } = await sb.auth.getUser()
     if (user) userId = user.id
   } catch {

@@ -11,7 +11,7 @@ import type { ClienteAutocomplete } from '@/lib/types-cliente'
  * Usado pelo combobox em /notas/nova.
  */
 export async function GET(request: NextRequest) {
-  const supabase = createClient()
+  const supabase = await createClient()
   const { data: { session } } = await supabase.auth.getSession()
   if (!session) return NextResponse.json({ error: 'UNAUTHORIZED' }, { status: 401 })
 

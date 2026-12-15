@@ -7,8 +7,9 @@ const API_BASE = process.env.NEXT_PUBLIC_API_URL ?? 'https://api.emitirnotafacil
 // XML OFICIAL da NFS-e (raiz <NFSe>, gerado pela Receita) — #275. Follows any
 // presigned-URL redirect server-side and re-serves the XML with an attachment
 // disposition, so the browser DOWNLOADS the file instead of opening it as text.
-export async function GET(_req: Request, { params }: { params: { id: string } }) {
-  const supabase = createClient()
+export async function GET(_req: Request, props: { params: Promise<{ id: string }> }) {
+  const params = await props.params
+  const supabase = await createClient()
   const { data: { session } } = await supabase.auth.getSession()
   if (!session) return NextResponse.json({ error: 'UNAUTHORIZED' }, { status: 401 })
 

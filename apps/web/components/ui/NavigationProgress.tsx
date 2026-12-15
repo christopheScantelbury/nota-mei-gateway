@@ -113,7 +113,7 @@ function NavigationProgressInner() {
   )
 }
 
-// useSearchParams precisa de Suspense boundary no Next.js 14
+// useSearchParams precisa de Suspense boundary no Next.js
 export default function NavigationProgress() {
   return (
     <Suspense fallback={null}>

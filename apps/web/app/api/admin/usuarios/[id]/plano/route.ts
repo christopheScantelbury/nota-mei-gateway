@@ -10,12 +10,10 @@ import { PLAN_ORDER, type PlanName } from '@/lib/plans'
  * Altera o plano de um usuário na tabela emissoes_mensais do mês atual.
  * Requer role === 'admin' no JWT do chamador.
  */
-export async function PATCH(
-  request: NextRequest,
-  { params }: { params: { id: string } },
-) {
+export async function PATCH(request: NextRequest, props: { params: Promise<{ id: string }> }) {
+  const params = await props.params
   // 1. Verifica se o chamador é admin
-  const supabase = createClient()
+  const supabase = await createClient()
   const { data: { user } } = await supabase.auth.getUser()
 
   if (!user || user.app_metadata?.role !== 'admin') {

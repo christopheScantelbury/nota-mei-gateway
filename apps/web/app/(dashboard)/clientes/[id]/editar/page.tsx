@@ -7,8 +7,9 @@ import PlanGate from '@/components/dashboard/PlanGate'
 import ClienteForm from '@/components/dashboard/ClienteForm'
 import type { Cliente } from '@/lib/types-cliente'
 
-export default async function EditarClientePage({ params }: { params: { id: string } }) {
-  const supabase = createClient()
+export default async function EditarClientePage(props: { params: Promise<{ id: string }> }) {
+  const params = await props.params
+  const supabase = await createClient()
   const { data: { user } } = await supabase.auth.getUser()
   if (!user) redirect('/login')
 

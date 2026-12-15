@@ -26,14 +26,15 @@ function formatDateFull(iso: string | null) {
   }).format(new Date(iso))
 }
 
-export default async function NotaDetailPage({
-  params,
-  searchParams,
-}: {
-  params: { id: string }
-  searchParams: { acao?: string }
-}) {
-  const supabase = createClient()
+export default async function NotaDetailPage(
+  props: {
+    params: Promise<{ id: string }>
+    searchParams: Promise<{ acao?: string }>
+  }
+) {
+  const searchParams = await props.searchParams
+  const params = await props.params
+  const supabase = await createClient()
   const {
     data: { user },
   } = await supabase.auth.getUser()

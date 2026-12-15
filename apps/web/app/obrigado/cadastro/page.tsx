@@ -27,7 +27,7 @@ function TrackingInner() {
 export default function ObrigadoCadastroPage() {
   return (
     <main className="min-h-screen bg-navy-900 text-text-1 flex items-center justify-center px-4">
-      {/* Suspense é exigido pelo Next 14 quando useSearchParams é usado em
+      {/* Suspense é exigido pelo Next quando useSearchParams é usado em
           Client Component (CSR bailout). Sem isso, o build falha. */}
       <Suspense fallback={null}>
         <TrackingInner />

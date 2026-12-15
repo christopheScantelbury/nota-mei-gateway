@@ -25,7 +25,7 @@ function camposFaltando(
 
 // GET /api/emissao-links — lista links ativos da empresa
 export async function GET() {
-  const supabase = createClient()
+  const supabase = await createClient()
   const { data: { session } } = await supabase.auth.getSession()
   if (!session) return NextResponse.json({ error: 'UNAUTHORIZED' }, { status: 401 })
 
@@ -43,7 +43,7 @@ export async function GET() {
 
 // POST /api/emissao-links — cria novo link
 export async function POST(request: NextRequest) {
-  const supabase = createClient()
+  const supabase = await createClient()
   const { data: { session } } = await supabase.auth.getSession()
   if (!session) return NextResponse.json({ error: 'UNAUTHORIZED' }, { status: 401 })
 

@@ -14,8 +14,9 @@ const INDISPONIVEL = 'Não foi possível abrir o PDF agora. Feche esta aba e ten
 // either 3xx-redirects to a presigned S3 URL / public consulta page (no auth
 // needed once there) or streams the PDF bytes directly. We can't link the
 // browser straight at the API because <a href> navigations carry no auth header.
-export async function GET(_req: Request, { params }: { params: { id: string } }) {
-  const supabase = createClient()
+export async function GET(_req: Request, props: { params: Promise<{ id: string }> }) {
+  const params = await props.params
+  const supabase = await createClient()
   const { data: { session } } = await supabase.auth.getSession()
   if (!session) return erro(401, SESSAO_EXPIRADA)
 

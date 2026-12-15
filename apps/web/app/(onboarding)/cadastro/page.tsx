@@ -4,11 +4,12 @@ import { redirect } from 'next/navigation'
 import { CadastroPageInner } from './CadastroPageClient'
 import CadastroSeletor from './CadastroSeletor'
 
-export async function generateMetadata({
-  searchParams,
-}: {
-  searchParams: { produto?: string }
-}): Promise<Metadata> {
+export async function generateMetadata(
+  props: {
+    searchParams: Promise<{ produto?: string }>
+  }
+): Promise<Metadata> {
+  const searchParams = await props.searchParams
   const isMei = searchParams.produto === 'mei'
   if (!searchParams.produto) {
     // Seletor genérico (CadastroSeletor) — antes era hardcoded "Nota Fácil
@@ -22,11 +23,12 @@ export async function generateMetadata({
   }
 }
 
-export default function CadastroPage({
-  searchParams,
-}: {
-  searchParams: { produto?: string; plano?: string }
-}) {
+export default async function CadastroPage(
+  props: {
+    searchParams: Promise<{ produto?: string; plano?: string }>
+  }
+) {
+  const searchParams = await props.searchParams
   // Bug R3-2: ?produto=gateway é rota legada — redirect pro fluxo dev simplificado.
   // Preserva ?plano= se vier junto.
   if (searchParams.produto === 'gateway') {

@@ -8,7 +8,7 @@ import { createAdminClient } from '@/lib/supabase/admin'
 import { canWrite, getAdminContext } from '@/lib/admin/permissions'
 import { logAdminAction } from '@/lib/admin/audit'
 
-interface Ctx { params: { slug: string } }
+interface Ctx { params: Promise<{ slug: string }> }
 
 const VALID_TIPOS = [
   'hero', 'pricing', 'features', 'faq', 'cta',
@@ -16,8 +16,9 @@ const VALID_TIPOS = [
   'competitor_table', 'ecossistema', 'custom_html',
 ]
 
-export async function POST(request: NextRequest, { params }: Ctx) {
-  const sb = createClient()
+export async function POST(request: NextRequest, props: Ctx) {
+  const params = await props.params
+  const sb = await createClient()
   const { data: { user } } = await sb.auth.getUser()
   if (!user) return NextResponse.json({ error: 'UNAUTHORIZED' }, { status: 401 })
 
@@ -64,8 +65,9 @@ export async function POST(request: NextRequest, { params }: Ctx) {
   return NextResponse.json({ ok: true, section: data })
 }
 
-export async function PUT(request: NextRequest, { params }: Ctx) {
-  const sb = createClient()
+export async function PUT(request: NextRequest, props: Ctx) {
+  const params = await props.params
+  const sb = await createClient()
   const { data: { user } } = await sb.auth.getUser()
   if (!user) return NextResponse.json({ error: 'UNAUTHORIZED' }, { status: 401 })
 
