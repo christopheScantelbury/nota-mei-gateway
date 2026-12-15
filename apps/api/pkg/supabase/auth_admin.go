@@ -128,8 +128,13 @@ func (c *AuthAdminClient) DeleteUser(ctx context.Context, id uuid.UUID) error {
 	defer func() { _ = resp.Body.Close() }()
 
 	if resp.StatusCode >= 400 && resp.StatusCode != http.StatusNotFound {
-		body, _ := io.ReadAll(io.LimitReader(resp.Body, 4*1024))
-		return fmt.Errorf("supabase auth admin delete: HTTP %d: %.500s", resp.StatusCode, body)
+		// Só o status e o error_code: o resto do corpo pode trazer o e-mail da
+		// conta, e este erro vai para o log.
+		var corpo struct {
+			ErrorCode string `json:"error_code"`
+		}
+		_ = json.NewDecoder(io.LimitReader(resp.Body, 4*1024)).Decode(&corpo)
+		return fmt.Errorf("supabase auth admin delete: HTTP %d %.60s", resp.StatusCode, corpo.ErrorCode)
 	}
 	return nil
 }

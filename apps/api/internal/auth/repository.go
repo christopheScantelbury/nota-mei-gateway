@@ -3,11 +3,13 @@ package auth
 import (
 	"context"
 	"errors"
+	"fmt"
 	"time"
 
 	"github.com/christopheScantelbury/nota-mei-gateway/api/pkg/supabase"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/rs/zerolog/log"
 )
 
 // RegisterMEIParams holds the data needed to register a new MEI.
@@ -193,7 +195,8 @@ func (r *Repository) FindMEI(ctx context.Context, meiID uuid.UUID) (*MEI, error)
 //
 // All DB writes happen in a single transaction. If the transaction fails after
 // the auth.users row is created, the auth row is rolled back via a best-effort
-// DeleteUser call so we don't leak orphan accounts.
+// DeleteUser call so we don't leak orphan accounts. Se o DeleteUser também falhar,
+// a conta que sobrou é reaproveitada na próxima tentativa — ver buscarContaOrfa.
 func (r *Repository) RegisterMEI(ctx context.Context, p RegisterMEIParams) (*RegisterMEIResult, error) {
 	if r.authAdmin == nil {
 		return nil, errors.New("RegisterMEI: AuthAdminClient not configured (call WithAuthAdmin)")
@@ -211,21 +214,37 @@ func (r *Repository) RegisterMEI(ctx context.Context, p RegisterMEIParams) (*Reg
 			"tipo_usuario": tipoUsuario,
 		},
 	})
+	contaReaproveitada := false
+	if errors.Is(err, supabase.ErrUserExists) {
+		orfa, achou, errBusca := r.buscarContaOrfa(ctx, p.Email)
+		if errBusca != nil {
+			log.Ctx(ctx).Error().Err(errBusca).Msg("não foi possível conferir se a conta existente ficou sem cadastro")
+		}
+		if achou {
+			userID, err, contaReaproveitada = orfa, nil, true
+		}
+	}
 	if err != nil {
 		return nil, err
 	}
 
 	// Best-effort cleanup of the auth.users row when the DB transaction below fails.
+	// Conta reaproveitada não é apagada: ela pode ser de um cadastro simultâneo do
+	// mesmo e-mail, e continua servindo para a próxima tentativa.
 	committed := false
-	defer func() { //nolint:contextcheck // cleanup usa contexto novo de propósito — ver comentário abaixo
-		if committed {
+	defer func() {
+		if committed || contaReaproveitada {
 			return
 		}
-		// Use a fresh background context so the cleanup runs even if `ctx` is
-		// already cancelled (typical when the request times out).
-		cleanupCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		// WithoutCancel so the cleanup runs even if `ctx` is already cancelled
+		// (typical when the request times out).
+		cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 		defer cancel()
-		_ = r.authAdmin.DeleteUser(cleanupCtx, userID)
+		if errApagar := r.authAdmin.DeleteUser(cleanupCtx, userID); errApagar != nil {
+			// Só o id: e-mail, CNPJ e nome não vão para o log.
+			log.Ctx(ctx).Error().Err(errApagar).Str("user_id", userID.String()).
+				Msg("cadastro de MEI falhou e a conta no Supabase Auth não foi apagada")
+		}
 	}()
 
 	// ── 2-5. Atomic DB transaction ─────────────────────────────────────────────
@@ -287,6 +306,37 @@ func (r *Repository) RegisterMEI(ctx context.Context, p RegisterMEIParams) (*Reg
 	}
 	committed = true
 	return &RegisterMEIResult{MeiID: userID, APIKey: rawKey}, nil
+}
+
+// buscarContaOrfa procura a conta que um cadastro de MEI anterior criou no Supabase
+// Auth e não conseguiu apagar ao falhar (#328). Sem isto, a pessoa ouve "E-mail já
+// cadastrado" para sempre, sem ter cadastro.
+//
+// Reaproveitar a conta errada daria acesso a outra pessoa, então só vale a que tem
+// a marca deste cadastro (cnpj e tipo_usuario nos metadados), nunca entrou e não
+// tem empresa, MEI nem chave de API. Na dúvida, o chamador mantém o 409.
+func (r *Repository) buscarContaOrfa(ctx context.Context, email string) (uuid.UUID, bool, error) {
+	var id uuid.UUID
+	err := r.db.Pool().QueryRow(ctx, `
+		SELECT u.id
+		FROM auth.users u
+		WHERE u.email = $1
+		  AND u.last_sign_in_at IS NULL
+		  AND u.raw_user_meta_data ->> 'cnpj' IS NOT NULL
+		  AND u.raw_user_meta_data ->> 'tipo_usuario' IS NOT NULL
+		  AND u.raw_user_meta_data ->> 'is_dev_account' IS NULL
+		  AND NOT EXISTS (SELECT 1 FROM empresas e WHERE e.id = u.id OR e.user_id = u.id)
+		  AND NOT EXISTS (SELECT 1 FROM meis m WHERE m.id = u.id)
+		  AND NOT EXISTS (SELECT 1 FROM api_keys k WHERE k.user_id = u.id)
+		LIMIT 1
+	`, email).Scan(&id)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return uuid.Nil, false, nil
+	}
+	if err != nil {
+		return uuid.Nil, false, fmt.Errorf("buscar conta sem cadastro: %w", err)
+	}
+	return id, true, nil
 }
 
 // SaveStripeCustomerID persists the Stripe Customer ID on the MEI row.

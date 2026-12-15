@@ -39,6 +39,10 @@ CREATE TABLE IF NOT EXISTS auth.users (
   created_at timestamptz DEFAULT now()
 );
 
+-- Colunas do GoTrue que o cadastro de MEI lê para reconhecer conta sem cadastro (#328).
+ALTER TABLE auth.users ADD COLUMN IF NOT EXISTS raw_user_meta_data jsonb;
+ALTER TABLE auth.users ADD COLUMN IF NOT EXISTS last_sign_in_at    timestamptz;
+
 CREATE OR REPLACE FUNCTION auth.uid() RETURNS uuid
 LANGUAGE sql STABLE
 AS $$ SELECT NULL::uuid $$;

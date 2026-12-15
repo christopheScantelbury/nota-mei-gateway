@@ -180,8 +180,8 @@ const findEmpresaSQL = `
 		WHERE e.id = $1
 	`
 
-// RegisterEmpresa inserts a new ME/EPP empresa, assigns the Trial ME plan for
-// the current month, and creates a live API key — all inside a single transaction.
+// RegisterEmpresa inserts a new ME/EPP empresa, assigns the active trial plan
+// for the current month, and creates a live API key — all inside a single transaction.
 func (r *Repository) RegisterEmpresa(ctx context.Context, p RegisterEmpresaParams) (*RegisterEmpresaResult, error) {
 	tx, err := r.db.Pool().Begin(ctx)
 	if err != nil {
@@ -234,11 +234,7 @@ func (r *Repository) RegisterEmpresa(ctx context.Context, p RegisterEmpresaParam
 		return nil, err
 	}
 
-	// Find the Trial ME plan.
-	var planID uuid.UUID
-	err = tx.QueryRow(ctx,
-		`SELECT id FROM planos WHERE nome = 'Trial ME' AND ativo = true LIMIT 1`,
-	).Scan(&planID)
+	planID, err := buscarPlanoTrialEmpresa(ctx, tx, p.Tipo)
 	if err != nil {
 		return nil, err
 	}

@@ -21,6 +21,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -90,7 +91,7 @@ func limpar(t *testing.T, db *supabase.Client) {
 		executar(t, db, `DELETE FROM meis WHERE cnpj = $1`, cnpj)
 	}
 	executar(t, db, `DELETE FROM auth.users WHERE email = $1`, emailTeste)
-	executar(t, db, `DELETE FROM planos WHERE nome = 'Trial MEI'`)
+	executar(t, db, `DELETE FROM planos WHERE nome = 'Trial MEI' OR nome LIKE 'Trial de teste%'`)
 	executar(t, db, `UPDATE planos SET ativo = true WHERE nome IN ('Trial', 'Trial ME', 'Trial EPP')`)
 }
 
@@ -142,6 +143,10 @@ type authFalso struct {
 	srv      *httptest.Server
 	criadas  atomic.Int32
 	apagadas atomic.Int32
+	// recusaApagar faz o DELETE responder 500, com o e-mail no corpo da resposta.
+	recusaApagar atomic.Bool
+	// criar serializa o POST: no Supabase o e-mail é único.
+	criar sync.Mutex
 }
 
 func novoAuthFalso(t *testing.T, db *supabase.Client) *authFalso {
@@ -152,17 +157,32 @@ func novoAuthFalso(t *testing.T, db *supabase.Client) *authFalso {
 		switch {
 		case r.Method == http.MethodPost && r.URL.Path == base:
 			var corpo struct {
-				Email string `json:"email"`
+				Email     string         `json:"email"`
+				Metadados map[string]any `json:"user_metadata"`
 			}
 			_ = json.NewDecoder(r.Body).Decode(&corpo)
 			id := uuid.New()
-			if _, err := db.Pool().Exec(r.Context(),
-				`INSERT INTO auth.users (id, email) VALUES ($1, $2)`, id, corpo.Email); err != nil {
+			a.criar.Lock()
+			defer a.criar.Unlock()
+			tag, err := db.Pool().Exec(r.Context(), `
+				INSERT INTO auth.users (id, email, raw_user_meta_data)
+				SELECT $1, $2::text, $3
+				WHERE NOT EXISTS (SELECT 1 FROM auth.users WHERE email = $2::text)
+			`, id, corpo.Email, corpo.Metadados)
+			if err != nil {
 				w.WriteHeader(http.StatusInternalServerError)
+				return
+			}
+			if tag.RowsAffected() == 0 {
+				w.WriteHeader(http.StatusUnprocessableEntity)
+				_, _ = w.Write([]byte(`{"code":422,"error_code":"email_exists"}`))
 				return
 			}
 			a.criadas.Add(1)
 			_ = json.NewEncoder(w).Encode(map[string]string{"id": id.String()})
+		case r.Method == http.MethodDelete && a.recusaApagar.Load():
+			w.WriteHeader(http.StatusInternalServerError)
+			_, _ = w.Write([]byte(`{"code":500,"error_code":"unexpected_failure","msg":"falha ao apagar ` + emailTeste + `"}`))
 		case r.Method == http.MethodDelete && strings.HasPrefix(r.URL.Path, base+"/"):
 			id := strings.TrimPrefix(r.URL.Path, base+"/")
 			if _, err := db.Pool().Exec(r.Context(), `DELETE FROM auth.users WHERE id = $1`, id); err != nil {
