@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/christopheScantelbury/nota-mei-gateway/api/internal/auth"
 	"github.com/christopheScantelbury/nota-mei-gateway/api/internal/billing"
@@ -663,6 +664,9 @@ func (h *NFSeHandler) ConsultarNota(c *fiber.Ctx) error {
 
 // CancelarNota handles DELETE /v1/nfse/:id.
 // ME-31: validates 90-day cancellation window for ME/EPP (365 days for public sector).
+//
+// Query opcional (#339): codigo_motivo (1, 2 ou 9) e descricao_motivo (15 a 255
+// caracteres), que vão no evento enviado à Receita. Omitidos, vale o padrão.
 func (h *NFSeHandler) CancelarNota(c *fiber.Ctx) error {
 	mei := auth.GetMEI(c)
 	empresa := auth.GetEmpresa(c)
@@ -673,6 +677,11 @@ func (h *NFSeHandler) CancelarNota(c *fiber.Ctx) error {
 	notaID, err := uuid.Parse(c.Params("id"))
 	if err != nil {
 		return notFound(c)
+	}
+
+	cMotivo, xMotivo, err := parseMotivoCancelamento(c.Query("codigo_motivo"), c.Query("descricao_motivo"))
+	if err != nil {
+		return validationError(c, err.Error())
 	}
 
 	nota, err := h.loadNotaForOwner(c.Context(), notaID, mei, empresa)
@@ -718,7 +727,7 @@ func (h *NFSeHandler) CancelarNota(c *fiber.Ctx) error {
 	// same evento path; the MEI vs ME/EPP distinction only changes which
 	// row provides the cert + CNPJ.
 	if empresa != nil {
-		return h.cancelarNotaME(c, nota, empresa)
+		return h.cancelarNotaME(c, nota, empresa, cMotivo, xMotivo)
 	}
 	// MEI path: synthesize a minimal Empresa from the MEI for cancellation.
 	emp, lookupErr := h.authRepo.FindEmpresa(c.Context(), mei.ID)
@@ -728,7 +737,35 @@ func (h *NFSeHandler) CancelarNota(c *fiber.Ctx) error {
 			Msg("MEI sem empresas mirror — cancelamento bloqueado")
 		return internalError(c, "erro ao consultar dados da empresa")
 	}
-	return h.cancelarNotaME(c, nota, emp)
+	return h.cancelarNotaME(c, nota, emp, cMotivo, xMotivo)
+}
+
+// motivoCancelamentoPadrao vai à Receita quando o cliente da API não descreve o
+// motivo (TSMotivo exige de 15 a 255 caracteres).
+const motivoCancelamentoPadrao = "Cancelamento solicitado pelo prestador via API NotaFacil Gateway"
+
+// parseMotivoCancelamento valida o motivo opcional do cancelamento. Vazio mantém
+// o padrão: código 1 (erro na emissão) e motivoCancelamentoPadrao.
+func parseMotivoCancelamento(codigo, descricao string) (int, string, error) {
+	cMotivo := document.CMotivoCancErroEmissao
+	switch codigo {
+	case "", "1":
+	case "2":
+		cMotivo = document.CMotivoCancNaoPrestado
+	case "9":
+		cMotivo = document.CMotivoCancOutros
+	default:
+		return 0, "", errors.New("codigo_motivo deve ser 1 (erro na emissão), 2 (serviço não prestado) ou 9 (outros)")
+	}
+
+	xMotivo := strings.TrimSpace(descricao)
+	if xMotivo == "" {
+		return cMotivo, motivoCancelamentoPadrao, nil
+	}
+	if n := utf8.RuneCountInString(xMotivo); n < document.MinXMotivoLen || n > document.MaxXMotivoLen {
+		return 0, "", fmt.Errorf("descricao_motivo deve ter de %d a %d caracteres", document.MinXMotivoLen, document.MaxXMotivoLen)
+	}
+	return cMotivo, xMotivo, nil
 }
 
 // cancelarNotaME cancels a nota via the NFS-e Nacional evento path.
@@ -738,7 +775,7 @@ func (h *NFSeHandler) CancelarNota(c *fiber.Ctx) error {
 //	gzip+base64+JSON envelope with the signed <pedRegEvento> containing a
 //	TE101101 cancellation event. The chaveAcesso is the 50-digit code we
 //	stored in nota.numero_nfse at emission time.
-func (h *NFSeHandler) cancelarNotaME(c *fiber.Ctx, nota *nfse.Nota, empresa *auth.Empresa) error {
+func (h *NFSeHandler) cancelarNotaME(c *fiber.Ctx, nota *nfse.Nota, empresa *auth.Empresa, cMotivo int, xMotivo string) error {
 	ctx := c.Context()
 
 	cert, err := h.loadCertEmpresa(ctx, empresa)
@@ -751,14 +788,10 @@ func (h *NFSeHandler) cancelarNotaME(c *fiber.Ctx, nota *nfse.Nota, empresa *aut
 		chaveAcesso = *nota.NumeroNFSe
 	}
 
-	// Default xMotivo when none is supplied by the API client. Schema demands
-	// 15-255 chars (TSMotivo).
-	xMotivo := "Cancelamento solicitado pelo prestador via API NotaFacil Gateway"
-
 	eventoXML, err := document.BuildCancelamentoEvent(document.CancelamentoParams{
 		ChaveAcesso:     chaveAcesso,
 		CNPJPrestador:   empresa.CNPJ,
-		CodigoJustif:    document.CMotivoCancErroEmissao,
+		CodigoJustif:    cMotivo,
 		DescricaoMotivo: xMotivo,
 	})
 	if err != nil {
