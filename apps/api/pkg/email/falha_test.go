@@ -426,7 +426,7 @@ func TestFalha_MarcacaoDaFalhaRecusada(t *testing.T) {
 		max    int
 		estrag bool // conteúdo que não decifra
 	}{
-		"vai tentar de novo":   {sql: "ultimo_erro = $2, proxima_tentativa_em = now()", max: 12},
+		"vai tentar de novo":   {sql: "ultimo_erro = $3, proxima_tentativa_em = now()", max: 12},
 		"desistiu":             {sql: "status = 'falhou'", max: 2},
 		"conteúdo não decifra": {sql: "status = 'falhou'", max: 12, estrag: true},
 	} {

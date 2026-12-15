@@ -5,6 +5,8 @@ package integracao
 import (
 	"bytes"
 	"context"
+	"net/url"
+	"os"
 	"strings"
 	"testing"
 
@@ -23,9 +25,11 @@ const (
 	recusaTudo      = `NEW.status <> 'pendente' OR NEW.ultimo_erro IS NOT NULL`
 )
 
-// prepararMarcacao é a fila de prepararFila sem o erro da primeira tentativa.
+// prepararMarcacao é a fila de prepararFila sem o erro da primeira tentativa e com um
+// relógio que vencerFila adianta.
 func prepararMarcacao(t *testing.T) (*supabase.Client, *email.Outbox, *entregadorFalso, *bytes.Buffer) {
 	t.Helper()
+	relogioAdiantavel(t)
 	db, o, e, registro := prepararFila(t)
 	executar(t, db, `UPDATE email_outbox SET ultimo_erro = NULL WHERE tipo = $1`, tipoFilaTeste)
 	return db, o, e, registro
@@ -42,11 +46,35 @@ func outraReplica(t *testing.T, db *supabase.Client, e *entregadorFalso, registr
 	return o
 }
 
+// relogioAdiantavel troca o now() das conexões que o teste abrir daqui em diante. A fila
+// compara o proxima_tentativa_em que gravou, então o teste não pode mexer na coluna para
+// fazer o tempo passar. created_at segue o relógio do Postgres: só vale chamar Enviar
+// antes de adiantar.
+func relogioAdiantavel(t *testing.T) {
+	t.Helper()
+	db := abrirBanco(t)
+	apagar := func() { executar(t, db, `DROP SCHEMA IF EXISTS relogio_371 CASCADE`) }
+	apagar()
+	t.Cleanup(apagar)
+	executar(t, db, `CREATE SCHEMA relogio_371`)
+	executar(t, db, `CREATE TABLE relogio_371.relogio AS SELECT interval '0' AS adianto`)
+	executar(t, db, `CREATE FUNCTION relogio_371.now() RETURNS timestamptz LANGUAGE sql STABLE AS
+		$$ SELECT pg_catalog.now() + adianto FROM relogio_371.relogio $$`)
+
+	banco, err := url.Parse(os.Getenv("TEST_DATABASE_URL"))
+	if err != nil {
+		t.Fatal("TEST_DATABASE_URL inválida")
+	}
+	q := banco.Query()
+	q.Set("search_path", "relogio_371,pg_catalog,public")
+	banco.RawQuery = q.Encode()
+	t.Setenv("TEST_DATABASE_URL", banco.String())
+}
+
 // vencerFila adianta o relógio: as linhas pendentes podem ser lidas de novo.
 func vencerFila(t *testing.T, db *supabase.Client) {
 	t.Helper()
-	executar(t, db, `UPDATE email_outbox SET proxima_tentativa_em = now() - interval '1 minute'
-		WHERE tipo = $1 AND status = 'pendente'`, tipoFilaTeste)
+	executar(t, db, `UPDATE relogio_371.relogio SET adianto = adianto + interval '2 hours'`)
 }
 
 func exigirStatusFila(t *testing.T, db *supabase.Client, status string, quero int) {

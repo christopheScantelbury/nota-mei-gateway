@@ -12,6 +12,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -27,6 +28,15 @@ type linhaOutbox struct {
 	tentativas                   int
 	conteudo                     []byte
 	vencida                      bool
+	reserva, anterior            *time.Time // nil é a reserva do INSERT
+}
+
+// daReserva repete a condição do banco: a linha ainda é de quem a reservou.
+func (l *linhaOutbox) daReserva(r *time.Time) bool {
+	if l.status != "pendente" || (l.reserva == nil) != (r == nil) {
+		return false
+	}
+	return r == nil || r.Equal(*l.reserva)
 }
 
 type fakeOutboxDB struct {
@@ -35,6 +45,14 @@ type fakeOutboxDB struct {
 	erroDe      func(sql string) error // nil: o banco responde
 	erroNoFim   error                  // o que rows.Err() devolve, como o pgx faz quando a execução é recusada
 	semTipo     uuid.UUID              // esta linha volta com tipo nulo, que não cabe em string
+	reservas    int
+}
+
+// novaReserva devolve um proxima_tentativa_em que nenhuma outra gravação usou.
+func (f *fakeOutboxDB) novaReserva() *time.Time {
+	f.reservas++
+	r := time.Date(2026, 1, 1, 0, 0, f.reservas, 0, time.UTC)
+	return &r
 }
 
 func (f *fakeOutboxDB) QueryRow(context.Context, string, ...any) pgx.Row { return nil }
@@ -45,28 +63,28 @@ func (f *fakeOutboxDB) Exec(_ context.Context, sql string, a ...any) (pgconn.Com
 			return pgconn.CommandTag{}, err
 		}
 	}
-	switch {
-	case strings.Contains(sql, "INSERT INTO email_outbox"):
+	if strings.Contains(sql, "INSERT INTO email_outbox") {
 		if f.falhaInsert {
 			return pgconn.CommandTag{}, errors.New("db fora")
 		}
 		f.linhas[a[0].(uuid.UUID)] = &linhaOutbox{tipo: a[1].(string), status: "pendente", tentativas: 1, conteudo: a[3].([]byte)}
-	case strings.Contains(sql, "status = 'enviado'"):
-		l := f.linhas[a[0].(uuid.UUID)]
-		l.status, l.provedor = "enviado", a[1].(string)
-	case strings.Contains(sql, "status = 'falhou'"):
-		l := f.linhas[a[0].(uuid.UUID)]
-		l.status = "falhou"
-		if len(a) > 1 {
-			l.erro = a[1].(string)
-		}
-	case strings.Contains(sql, "ultimo_erro = $2, provedor = $3"):
-		f.linhas[a[0].(uuid.UUID)].erro = a[1].(string)
-	case strings.Contains(sql, "ultimo_erro = $2, proxima_tentativa_em"):
-		l := f.linhas[a[0].(uuid.UUID)]
-		l.erro, l.vencida = a[1].(string), false
+		return pgconn.NewCommandTag("INSERT 0 1"), nil
 	}
-	return pgconn.CommandTag{}, nil
+	l := f.linhas[a[0].(uuid.UUID)]
+	if !l.daReserva(a[1].(*time.Time)) {
+		return pgconn.NewCommandTag("UPDATE 0"), nil
+	}
+	switch {
+	case strings.Contains(sql, "status = 'enviado'"):
+		l.status, l.provedor = "enviado", a[2].(string)
+	case strings.Contains(sql, "status = 'falhou'"):
+		l.status, l.erro = "falhou", a[2].(string)
+	case strings.Contains(sql, "ultimo_erro = $3, provedor = $4"):
+		l.erro = a[2].(string)
+	case strings.Contains(sql, "ultimo_erro = $3, proxima_tentativa_em"):
+		l.erro, l.vencida, l.reserva = a[2].(string), false, f.novaReserva()
+	}
+	return pgconn.NewCommandTag("UPDATE 1"), nil
 }
 
 // fakeOutboxRows entrega as linhas como o Postgres: valores em binário e colunas
@@ -89,7 +107,17 @@ func (r *fakeOutboxRows) FieldDescriptions() []pgconn.FieldDescription {
 		{Name: "tentativas", DataTypeOID: pgtype.Int4OID, Format: pgtype.BinaryFormatCode},
 		{Name: "conteudo", DataTypeOID: pgtype.ByteaOID, Format: pgtype.BinaryFormatCode},
 		{Name: "entregue", DataTypeOID: pgtype.BoolOID, Format: pgtype.BinaryFormatCode},
+		{Name: "reserva", DataTypeOID: pgtype.TimestamptzOID, Format: pgtype.BinaryFormatCode},
+		{Name: "anterior", DataTypeOID: pgtype.TimestamptzOID, Format: pgtype.BinaryFormatCode},
 	}
+}
+
+func instante(em *time.Time) []byte {
+	if em == nil {
+		return nil
+	}
+	b, _ := pgtype.NewMap().Encode(pgtype.TimestamptzOID, pgtype.BinaryFormatCode, *em, nil)
+	return b
 }
 
 func (r *fakeOutboxRows) RawValues() [][]byte {
@@ -99,7 +127,8 @@ func (r *fakeOutboxRows) RawValues() [][]byte {
 	if l.erro == jaEntregue {
 		entregue[0] = 1
 	}
-	v := [][]byte{id[:], []byte(l.tipo), binary.BigEndian.AppendUint32(nil, uint32(l.tentativas)), l.conteudo, entregue}
+	v := [][]byte{id[:], []byte(l.tipo), binary.BigEndian.AppendUint32(nil, uint32(l.tentativas)), l.conteudo, entregue,
+		instante(l.reserva), instante(l.anterior)}
 	if id == r.db.semTipo {
 		v[1] = nil
 	}
@@ -117,6 +146,7 @@ func (f *fakeOutboxDB) Query(_ context.Context, sql string, _ ...any) (pgx.Rows,
 		if l.status == "pendente" && l.vencida {
 			l.tentativas++
 			l.vencida = false
+			l.anterior, l.reserva = l.reserva, f.novaReserva()
 			ids = append(ids, id)
 		}
 	}
@@ -238,7 +268,7 @@ func TestOutbox_ReenvioPeloAdminDepoisDaRecusa(t *testing.T) {
 				t.Fatalf("o e-mail saiu %d vezes, quero 1", len(e.entregues))
 			}
 			for _, l := range db.linhas {
-				l.tentativas, l.erro, l.vencida = 0, "", true
+				l.tentativas, l.erro, l.vencida, l.reserva = 0, "", true, db.novaReserva()
 			}
 			db.erroDe = nil
 			if n := o.Tick(context.Background()); n != 1 || len(e.entregues) != 2 {
