@@ -497,7 +497,7 @@ function CadastroPageInner() {
                 {form.certFile ? (
                   // `min-w-0` lets the flex child shrink; `truncate` adds
                   // overflow-hidden + text-ellipsis + whitespace-nowrap so very
-                  // long file names (e.g. 174031598_ALEF_HENRIQUE_DAS_CHAGAS_…)
+                  // long file names (e.g. certificado_a1_de_teste_nome_longo_…)
                   // don't blow past the container's right border.
                   <div className="flex items-center justify-center gap-2 min-w-0" title={form.certFile.name}>
                     <span aria-hidden="true">📎</span>

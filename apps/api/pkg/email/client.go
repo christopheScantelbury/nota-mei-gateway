@@ -16,7 +16,7 @@
 //	BREVO_API_KEY  chave da API HTTP (xkeysib-…)
 //	SMTP_HOST      servidor SMTP (ex.: smtp-relay.brevo.com)
 //	SMTP_PORT      porta SMTP (padrão 587; 2525 é tentada em seguida)
-//	SMTP_USER      login SMTP (ex.: aa973b001@smtp-brevo.com)
+//	SMTP_USER      login SMTP (ex.: login@smtp-brevo.com)
 //	SMTP_PASS      chave SMTP (xsmtpsib-…). Compat: se for uma xkeysib- e
 //	               BREVO_API_KEY estiver vazia, é usada como chave da API.
 //	EMAIL_RELAY_URL     ex.: https://www.emitirnotafacil.com.br/api/interno/email
@@ -31,6 +31,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/tls"
+	"crypto/x509"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -58,7 +59,8 @@ type Client struct {
 	relayURL string
 	relayKey string
 	hc       *http.Client
-	apiURL   string // sobrescrito em testes
+	apiURL   string         // sobrescrito em testes
+	tlsRaiz  *x509.CertPool // nil = raízes do sistema; sobrescrito em testes
 	dial     func(ctx context.Context, addr string) (net.Conn, error)
 }
 
@@ -117,6 +119,7 @@ func (c *Client) Enabled() bool { return c.apiEnabled() || c.relayEnabled() || c
 
 // SendRequest holds the data for one outbound email.
 type SendRequest struct {
+	Tipo    string // boas_vindas, nota_tomador…: vai para o log
 	To      []string
 	Subject string
 	HTML    string
@@ -158,7 +161,7 @@ func (c *Client) Entregar(ctx context.Context, req SendRequest) (Resultado, erro
 		id, err := c.sendRelay(ctx, req)
 		if err == nil {
 			if len(falhas) > 0 {
-				log.Ctx(ctx).Warn().Err(errors.Join(falhas...)).Msg("email: API do Brevo falhou, entregue pelo relay (fallback)")
+				log.Ctx(ctx).Warn().Err(errors.Join(falhas...)).Str("tipo", req.Tipo).Msg("email: API do Brevo falhou, entregue pelo relay (fallback)")
 			}
 			return Resultado{Provedor: "relay_smtp", MessageID: id}, nil
 		}
@@ -168,7 +171,7 @@ func (c *Client) Entregar(ctx context.Context, req SendRequest) (Resultado, erro
 		id, err := c.sendSMTP(ctx, req)
 		if err == nil {
 			if len(falhas) > 0 {
-				log.Ctx(ctx).Warn().Err(errors.Join(falhas...)).Msg("email: API do Brevo falhou, entregue pelo SMTP (fallback)")
+				log.Ctx(ctx).Warn().Err(errors.Join(falhas...)).Str("tipo", req.Tipo).Msg("email: API do Brevo falhou, entregue pelo SMTP (fallback)")
 			}
 			return Resultado{Provedor: "brevo_smtp", MessageID: id}, nil
 		}
@@ -217,16 +220,12 @@ func (c *Client) sendAPI(ctx context.Context, req SendRequest) (string, error) {
 
 	resp, err := c.hc.Do(httpReq)
 	if err != nil {
-		return "", err
+		return "", erroTransporte(err)
 	}
 	defer func() { _ = resp.Body.Close() }()
 	respBody, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		msg := string(respBody)
-		if len(msg) > 300 {
-			msg = msg[:300]
-		}
-		return "", fmt.Errorf("HTTP %d: %s", resp.StatusCode, msg)
+		return "", erroHTTP(resp.StatusCode, respBody)
 	}
 	var r struct {
 		MessageID string `json:"messageId"`
@@ -245,7 +244,7 @@ func (c *Client) sendRelay(ctx context.Context, req SendRequest) (string, error)
 		return "", errors.New("relay aceita um destinatário por vez")
 	}
 	_, to := parseFromAddr(req.To[0])
-	body, err := json.Marshal(map[string]string{"to": to, "subject": req.Subject, "html": req.HTML})
+	body, err := json.Marshal(map[string]string{"to": to, "subject": req.Subject, "html": req.HTML, "tipo": req.Tipo})
 	if err != nil {
 		return "", err
 	}
@@ -257,16 +256,12 @@ func (c *Client) sendRelay(ctx context.Context, req SendRequest) (string, error)
 	httpReq.Header.Set("Authorization", "Bearer "+c.relayKey)
 	resp, err := c.hc.Do(httpReq)
 	if err != nil {
-		return "", err
+		return "", erroTransporte(err)
 	}
 	defer func() { _ = resp.Body.Close() }()
 	respBody, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
 	if resp.StatusCode != http.StatusOK {
-		msg := string(respBody)
-		if len(msg) > 300 {
-			msg = msg[:300]
-		}
-		return "", fmt.Errorf("HTTP %d: %s", resp.StatusCode, msg)
+		return "", erroHTTP(resp.StatusCode, respBody)
 	}
 	var r struct {
 		MessageID string `json:"message_id"`
@@ -302,7 +297,7 @@ func (c *Client) smtpEnviar(ctx context.Context, addr string, to []string, msg [
 	defer cancel()
 	conn, err := c.dial(ctx, addr)
 	if err != nil {
-		return err
+		return fmt.Errorf("conexão: %w", erroTransporte(err))
 	}
 	if dl, ok := ctx.Deadline(); ok {
 		_ = conn.SetDeadline(dl)
@@ -311,7 +306,7 @@ func (c *Client) smtpEnviar(ctx context.Context, addr string, to []string, msg [
 	cl, err := smtp.NewClient(conn, host)
 	if err != nil {
 		_ = conn.Close()
-		return err
+		return fmt.Errorf("conexão: %w", erroTransporte(err))
 	}
 	// O caminho feliz encerra com Quit, que já fecha a conexão; este Close só
 	// libera o socket nos retornos antecipados, e o erro dele não acrescenta
@@ -320,33 +315,36 @@ func (c *Client) smtpEnviar(ctx context.Context, addr string, to []string, msg [
 	if ok, _ := cl.Extension("STARTTLS"); !ok {
 		return errors.New("servidor sem STARTTLS — envio recusado")
 	}
-	if err := cl.StartTLS(&tls.Config{ServerName: host, MinVersion: tls.VersionTLS12}); err != nil {
-		return fmt.Errorf("starttls: %w", err)
+	if err := cl.StartTLS(&tls.Config{ServerName: host, RootCAs: c.tlsRaiz, MinVersion: tls.VersionTLS12}); err != nil {
+		return fmt.Errorf("STARTTLS: %w", erroTransporte(err))
 	}
 	if err := cl.Auth(smtp.PlainAuth("", c.smtpUser, c.smtpPass, host)); err != nil {
-		return fmt.Errorf("auth: %w", err)
+		return fmt.Errorf("AUTH: %w", erroTransporte(err))
 	}
 	_, fromEmail := parseFromAddr(c.from)
 	if err := cl.Mail(fromEmail); err != nil {
-		return fmt.Errorf("mail from: %w", err)
+		return fmt.Errorf("MAIL FROM: %w", erroTransporte(err))
 	}
 	for _, addr := range to {
 		_, em := parseFromAddr(addr)
 		if err := cl.Rcpt(em); err != nil {
-			return fmt.Errorf("rcpt: %w", err)
+			return fmt.Errorf("RCPT TO: %w", erroTransporte(err))
 		}
 	}
 	w, err := cl.Data()
 	if err != nil {
-		return fmt.Errorf("data: %w", err)
+		return fmt.Errorf("DATA: %w", erroTransporte(err))
 	}
 	if _, err := w.Write(msg); err != nil {
-		return err
+		return fmt.Errorf("envio: %w", erroTransporte(err))
 	}
 	if err := w.Close(); err != nil {
-		return fmt.Errorf("data close: %w", err)
+		return fmt.Errorf("envio: %w", erroTransporte(err))
 	}
-	return cl.Quit()
+	if err := cl.Quit(); err != nil {
+		return fmt.Errorf("QUIT: %w", erroTransporte(err))
+	}
+	return nil
 }
 
 func (c *Client) montarMIME(req SendRequest) ([]byte, string) {

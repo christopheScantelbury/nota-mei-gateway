@@ -30,11 +30,17 @@ type linhaOutbox struct {
 type fakeOutboxDB struct {
 	linhas      map[uuid.UUID]*linhaOutbox
 	falhaInsert bool
+	erroDe      func(sql string) error // nil: o banco responde
 }
 
 func (f *fakeOutboxDB) QueryRow(context.Context, string, ...any) pgx.Row { return nil }
 
 func (f *fakeOutboxDB) Exec(_ context.Context, sql string, a ...any) (pgconn.CommandTag, error) {
+	if f.erroDe != nil {
+		if err := f.erroDe(sql); err != nil {
+			return pgconn.CommandTag{}, err
+		}
+	}
 	switch {
 	case strings.Contains(sql, "INSERT INTO email_outbox"):
 		if f.falhaInsert {
@@ -73,7 +79,12 @@ func (r *fakeOutboxRows) Scan(d ...any) error {
 	return nil
 }
 
-func (f *fakeOutboxDB) Query(context.Context, string, ...any) (pgx.Rows, error) {
+func (f *fakeOutboxDB) Query(_ context.Context, sql string, _ ...any) (pgx.Rows, error) {
+	if f.erroDe != nil {
+		if err := f.erroDe(sql); err != nil {
+			return nil, err
+		}
+	}
 	var ids []uuid.UUID
 	for id, l := range f.linhas {
 		if l.status == "pendente" && l.vencida {

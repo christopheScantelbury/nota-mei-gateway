@@ -8,6 +8,8 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"regexp"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -88,7 +90,7 @@ func (c *AuthAdminClient) CreateUser(ctx context.Context, p CreateUserParams) (u
 		return uuid.Nil, ErrUserExists
 	}
 	if resp.StatusCode >= 400 {
-		return uuid.Nil, fmt.Errorf("supabase auth admin: HTTP %d: %.500s", resp.StatusCode, respBody)
+		return uuid.Nil, NewAuthError("criar conta", resp.StatusCode, respBody)
 	}
 
 	var parsed struct {
@@ -98,7 +100,7 @@ func (c *AuthAdminClient) CreateUser(ctx context.Context, p CreateUserParams) (u
 		return uuid.Nil, fmt.Errorf("parse response: %w", err)
 	}
 	if parsed.ID == "" {
-		return uuid.Nil, fmt.Errorf("supabase auth admin: empty user id in response: %.200s", respBody)
+		return uuid.Nil, errors.New("supabase auth admin: empty user id in response")
 	}
 	id, err := uuid.Parse(parsed.ID)
 	if err != nil {
@@ -128,10 +130,37 @@ func (c *AuthAdminClient) DeleteUser(ctx context.Context, id uuid.UUID) error {
 	defer func() { _ = resp.Body.Close() }()
 
 	if resp.StatusCode >= 400 && resp.StatusCode != http.StatusNotFound {
-		body, _ := io.ReadAll(io.LimitReader(resp.Body, 4*1024))
-		return fmt.Errorf("supabase auth admin delete: HTTP %d: %.500s", resp.StatusCode, body)
+		corpo, _ := io.ReadAll(io.LimitReader(resp.Body, 4*1024))
+		return NewAuthError("apagar conta", resp.StatusCode, corpo)
 	}
 	return nil
+}
+
+// AuthError é uma recusa do Supabase Auth. Guarda só o status e o error_code: o
+// resto do corpo pode trazer o e-mail da conta, e este erro vai para o log.
+type AuthError struct {
+	Acao      string
+	Status    int
+	ErrorCode string
+}
+
+var errorCodeRe = regexp.MustCompile(`^[a-z0-9_]{1,60}$`)
+
+// NewAuthError monta o erro a partir da resposta do Supabase Auth, descartando
+// tudo do corpo que não seja um error_code bem formado.
+func NewAuthError(acao string, status int, corpo []byte) *AuthError {
+	var lido struct {
+		ErrorCode string `json:"error_code"`
+	}
+	_ = json.Unmarshal(corpo, &lido)
+	if !errorCodeRe.MatchString(lido.ErrorCode) {
+		lido.ErrorCode = ""
+	}
+	return &AuthError{Acao: acao, Status: status, ErrorCode: lido.ErrorCode}
+}
+
+func (e *AuthError) Error() string {
+	return strings.TrimSpace(fmt.Sprintf("supabase auth, %s: HTTP %d %s", e.Acao, e.Status, e.ErrorCode))
 }
 
 // ErrUserExists is returned by CreateUser when an auth.users row with the same

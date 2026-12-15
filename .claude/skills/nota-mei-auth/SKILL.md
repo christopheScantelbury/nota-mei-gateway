@@ -95,14 +95,14 @@ Rota gateada por `DEV_ADMIN_TOKEN` (env Vercel). Permite gerar magic link pra qu
 curl -X POST https://www.emitirnotafacil.com.br/api/dev/magic-link \
   -H "Authorization: Bearer $DEV_ADMIN_TOKEN" \
   -H "Content-Type: application/json" \
-  -d '{"email":"contato@scantelburydevs.com.br"}'
+  -d '{"email":"conta-de-teste@example.com"}'
 ```
 
 Resposta:
 ```json
 {
   "action_link": "https://www.emitirnotafacil.com.br/auth/callback?token_hash=...&type=magiclink&next=/home",
-  "email": "contato@scantelburydevs.com.br"
+  "email": "conta-de-teste@example.com"
 }
 ```
 

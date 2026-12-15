@@ -6,13 +6,22 @@
 // O remetente é fixo (EMAIL_FROM) — o relay não aceita "from" de fora.
 import { NextResponse, type NextRequest } from 'next/server'
 import { timingSafeEqual } from 'node:crypto'
-import { enviarSmtp } from '@/lib/email/smtp'
+import { enviarSmtp, ErroSmtp } from '@/lib/email/smtp'
 
 export const runtime = 'nodejs'
 export const dynamic = 'force-dynamic'
 export const maxDuration = 30
 
 const EMAIL_RE = /^[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+$/
+const TIPO_RE = /^[a-z_]{1,40}$/
+
+/** Etapa e código da falha, sem o texto do servidor (pode ter o destinatário). */
+function resumoDaFalha(e: unknown): { etapa?: string; codigo?: string } {
+  if (e instanceof ErroSmtp) return { etapa: e.etapa, codigo: e.codigo || undefined }
+  // Falha de rede ou TLS: o Node dá um código fixo (ECONNREFUSED, CERT_HAS_EXPIRED…).
+  const codigo = (e as { code?: unknown } | null)?.code
+  return { codigo: typeof codigo === 'string' ? codigo : undefined }
+}
 
 function autorizado(req: NextRequest): boolean {
   const segredo = process.env.EMAIL_RELAY_SECRET
@@ -25,11 +34,12 @@ function autorizado(req: NextRequest): boolean {
 export async function POST(req: NextRequest) {
   if (!autorizado(req)) return NextResponse.json({ error: 'UNAUTHORIZED' }, { status: 401 })
 
-  let body: { to?: unknown; subject?: unknown; html?: unknown }
+  let body: { to?: unknown; subject?: unknown; html?: unknown; tipo?: unknown }
   try { body = await req.json() } catch { body = {} }
   const to = typeof body.to === 'string' ? body.to.trim() : ''
   const subject = typeof body.subject === 'string' ? body.subject.slice(0, 300) : ''
   const html = typeof body.html === 'string' ? body.html : ''
+  const tipo = typeof body.tipo === 'string' && TIPO_RE.test(body.tipo) ? body.tipo : 'desconhecido'
   if (!EMAIL_RE.test(to) || !subject || !html || html.length > 1_000_000) {
     return NextResponse.json({ error: 'VALIDATION_ERROR' }, { status: 422 })
   }
@@ -49,8 +59,8 @@ export async function POST(req: NextRequest) {
     )
     return NextResponse.json({ ok: true, message_id: messageId })
   } catch (e) {
-    const msg = (e as Error).message.replace(/AUTH PLAIN \S+/g, 'AUTH PLAIN ***')
-    console.error('[email-relay] falha SMTP:', msg)
-    return NextResponse.json({ error: 'SMTP_FALHOU', message: msg.slice(0, 300) }, { status: 502 })
+    const falha = resumoDaFalha(e)
+    console.error('[email-relay] falha SMTP', { tipo, ...falha })
+    return NextResponse.json({ error: 'SMTP_FALHOU', ...falha }, { status: 502 })
   }
 }

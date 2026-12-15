@@ -105,7 +105,7 @@ Após qualquer rollback de backend:
 
 **Canais:**
 - WhatsApp Chris (Owner): +55 11 9XXXX-XXXX
-- Email backup: christophescantelbury@gmail.com
+- Email backup: contato pessoal do Chris (fora do repositório)
 - Stripe issues: dashboard.stripe.com → suporte chat
 
 ## 7. Validação Hard Launch — checklist

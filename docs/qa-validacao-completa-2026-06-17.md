@@ -47,15 +47,15 @@ de usuário em produção via Chrome MCP. Gera relatório final em
 
 | Perfil | Email | Role no banco |
 |---|---|---|
-| Super admin | `christophescantelbury@gmail.com` | super_admin (seed) + MEI Premium |
-| ME/EPP | `contato@scantelburydevs.com.br` | ME Business |
+| Super admin | `<EMAIL_SUPER_ADMIN>` | super_admin (seed) + MEI Premium |
+| ME/EPP | `<EMAIL_CONTA_ME>` | ME Business |
 | Outros perfis serão criados durante o QA |
 
 ---
 
 # 🔵 PERFIL 1 — Super Admin (Christophe / MEI Premium)
 
-**Login:** magic link de `christophescantelbury@gmail.com` → cai em /home.
+**Login:** magic link de `<EMAIL_SUPER_ADMIN>` → cai em /home.
 
 ## 1.1 · Sidebar — link Admin visível + label "Emissão via WhatsApp"
 
@@ -84,7 +84,7 @@ de usuário em produção via Chrome MCP. Gera relatório final em
   ```sql
   SELECT id, tipo, mensagem, url, screenshot_url, status, created_at
   FROM customer_feedback
-  WHERE user_id = '5a7353a4-add4-48a0-9843-718eb4f72680'
+  WHERE user_id = '<USER_ID_SUPER_ADMIN>'
   ORDER BY created_at DESC LIMIT 3;
   ```
   - Última row: tipo='sugestao', mensagem='QA test feedback', status='open'
@@ -92,12 +92,12 @@ de usuário em produção via Chrome MCP. Gera relatório final em
 ## 1.3 · /admin/permissoes — refetch tabela (BUG-001 fix)
 
 - Acessar `/admin/permissoes`
-- Esperado: tabela mostra `christophescantelbury@gmail.com` super_admin.
-  Outras rows existentes (contato@scantelburydevs.com.br pode ou não estar).
+- Esperado: tabela mostra `<EMAIL_SUPER_ADMIN>` super_admin.
+  Outras rows existentes (`<EMAIL_CONTA_ME>` pode ou não estar).
 
 **Criar admin não-super pra testar:**
 - Click "+ Adicionar admin"
-- Email: `contato@scantelburydevs.com.br` (existente no banco)
+- Email: `<EMAIL_CONTA_ME>` (existente no banco)
 - Role: `admin`
 - Notas: "QA validacao completa"
 - Submit
@@ -105,7 +105,7 @@ de usuário em produção via Chrome MCP. Gera relatório final em
   SEM F5 necessário. Status "sem grants" em vermelho na coluna.
 
 **Editar grants:**
-- Click "Editar" na row de contato@
+- Click "Editar" na row de `<EMAIL_CONTA_ME>`
 - Modal abre com matriz Página × Read × Write
 - Marcar: `/admin/usuarios` Ler ON, `/admin/notas` Ler ON + Escrever ON
 - Salvar
@@ -115,7 +115,7 @@ de usuário em produção via Chrome MCP. Gera relatório final em
 ```sql
 SELECT action, target_id, after_data, created_at
 FROM admin_audit_log
-WHERE user_id = '5a7353a4-add4-48a0-9843-718eb4f72680'
+WHERE user_id = '<USER_ID_SUPER_ADMIN>'
 ORDER BY created_at DESC LIMIT 5;
 ```
 - Deve mostrar entries: user_promote (criação) + user_grant_change (edit)
@@ -236,12 +236,12 @@ console.log('caso2', r2.status, await r2.json())
 
 ---
 
-# 🟣 PERFIL 2 — Admin não-super (contato@scantelburydevs.com.br)
+# 🟣 PERFIL 2 — Admin não-super (`<EMAIL_CONTA_ME>`)
 
 Admin criado no 1.3, com grants pra `/admin/usuarios` (R) + `/admin/notas` (R+W).
 
 **Login:** logout do Christophe + limpar cookies. Magic link admin para
-`contato@scantelburydevs.com.br`. Cai em /home.
+`<EMAIL_CONTA_ME>`. Cai em /home.
 
 ## 2.1 · Sidebar — link Admin aparece (fix `949d36a`)
 
@@ -282,9 +282,9 @@ acessar /admin imediatamente (cache distribuído resolvido).
 
 ---
 
-# 🟢 PERFIL 3 — MEI Premium (Alef / Christophe)
+# 🟢 PERFIL 3 — MEI Premium
 
-Voltar pra `christophescantelbury@gmail.com` (logout + limpar + magic link).
+Voltar pra `<EMAIL_SUPER_ADMIN>` (logout + limpar + magic link).
 
 ## 3.1 · Sidebar MEI
 
@@ -301,7 +301,7 @@ Voltar pra `christophescantelbury@gmail.com` (logout + limpar + magic link).
 
 ## 3.2 · /home mostra Plano "MEI Premium"
 
-- "Bom dia, Alef" + "Plano MEI Premium" + uso 0/100
+- "Bom dia, {primeiro nome}" + "Plano MEI Premium" + uso 0/100
 - (Cota pode ter rejeitadas históricas — observação não-bug)
 
 ## 3.3 · /billing — 4 cards MEI
@@ -327,7 +327,7 @@ Voltar pra `christophescantelbury@gmail.com` (logout + limpar + magic link).
 
 # 🟠 PERFIL 4 — ME Business (Scantelbury)
 
-Logout + limpar cookies. Magic link de `contato@scantelburydevs.com.br`
+Logout + limpar cookies. Magic link de `<EMAIL_CONTA_ME>`
 → /home como ME (não como admin agora — vamos focar no perfil dashboard).
 
 Pra desfazer o role admin temporariamente, ou simplesmente ignorar o link
@@ -358,10 +358,10 @@ Admin no sidebar e validar o dashboard ME.
 - SQL:
   ```sql
   SELECT tipo, mensagem, empresa_id, screenshot_url FROM customer_feedback
-  WHERE user_id = '4b41813c-3493-49c4-83f0-770aca31b8a6'
+  WHERE user_id = '<USER_ID_CONTA_ME>'
   ORDER BY created_at DESC LIMIT 1;
   ```
-- Esperado: row com `empresa_id` = `293aa44e-...` (ID da Scantelbury), `screenshot_url` não-null se enviou imagem
+- Esperado: row com `empresa_id` = ID da empresa da conta ME, `screenshot_url` não-null se enviou imagem
 
 ---
 
@@ -411,7 +411,7 @@ Logout + limpar cookies.
 
 # Magic Link real no email (validação cross-perfil)
 
-- Em janela anônima, abrir `/login` → digitar `christophescantelbury@gmail.com`
+- Em janela anônima, abrir `/login` → digitar `<EMAIL_SUPER_ADMIN>`
 - Aguardar email real chegar (até 2 min)
 - Validar visual: navy background, cyan accent, logo + Outfit + DM Mono no código
 - Click "Entrar no NotaFácil" → cai logado em `/home` (NÃO em `/login?error=`)
