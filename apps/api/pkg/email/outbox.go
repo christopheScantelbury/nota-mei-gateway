@@ -41,8 +41,8 @@ type Entregador interface {
 // reenviadas com espera crescente (1, 2, 4… até 60 min) até MaxTentativas;
 // depois a mensagem fica como "falhou" e pode ser reenviada pelo admin.
 //
-// Conteúdo cifrado: o corpo pode ter segredo (o e-mail de boas-vindas leva a
-// chave de API). Destinatário, assunto e HTML vão num JSON selado com
+// Conteúdo cifrado: o corpo pode ter segredo (o e-mail de boas-vindas leva o
+// código que ativa a chave de API). Destinatário, assunto e HTML vão num JSON selado com
 // AES-256-GCM (chave derivada da CERT_MASTER_KEY via HKDF, AAD = id da linha).
 // Na tabela ficam em claro só o tipo, o domínio do destinatário e o status.
 type Outbox struct {

@@ -12,7 +12,28 @@ const (
 	localsAPIKey  = "api_key"
 	localsMEI     = "mei"
 	localsEmpresa = "empresa"
+
+	localsAceitaPendente = "aceita_chave_pendente"
 )
+
+// PermitirChavePendente libera a rota para chaves ainda não ativadas. Vem antes do
+// middleware de autenticação; sem ele, a chave pendente recebe 403. A rota é que
+// decide o que a chave pendente pode fazer (APIKey.Pendente).
+func PermitirChavePendente(c *fiber.Ctx) error {
+	c.Locals(localsAceitaPendente, true)
+	return c.Next()
+}
+
+// RecusarChavePendente responde 403 explicando como ativar a chave.
+func RecusarChavePendente(c *fiber.Ctx) error {
+	return c.Status(fiber.StatusForbidden).JSON(fiber.Map{
+		"error": "API_KEY_PENDENTE",
+		"message": "Esta chave de API ainda não foi ativada. Abra o e-mail de boas-vindas enviado para o " +
+			"endereço do cadastro e clique em \"Ativar chave de API\". Até lá, ela só envia o primeiro " +
+			"certificado da conta.",
+		"request_id": c.Locals("request_id"),
+	})
+}
 
 // Middleware returns a Fiber handler that validates Bearer API keys and attaches
 // the authenticated APIKey and either MEI or Empresa to the request context locals.
@@ -55,6 +76,10 @@ func Middleware(repo *Repository) fiber.Handler {
 		}
 
 		c.Locals(localsAPIKey, apiKey)
+
+		if apiKey.Pendente && c.Locals(localsAceitaPendente) != true {
+			return RecusarChavePendente(c)
+		}
 
 		// Produção: sk_test_ é só sandbox. Os endpoints de NFS-e simulados são
 		// roteados antes deste middleware; qualquer outro endpoint com sk_test_

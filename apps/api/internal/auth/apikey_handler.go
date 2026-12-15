@@ -107,6 +107,8 @@ type apiKeyRow struct {
 	Label     string     `json:"label"`
 	CreatedAt time.Time  `json:"created_at"`
 	RevokedAt *time.Time `json:"revoked_at,omitempty"`
+	// Pendente: chave do cadastro que ainda não foi ativada pelo e-mail.
+	Pendente bool `json:"pendente"`
 	// Only populated on create — shown once.
 	APIKey string `json:"api_key,omitempty"`
 }
@@ -117,7 +119,7 @@ func (h *APIKeyHandler) ListKeys(c *fiber.Ctx) error {
 	meiID := c.Locals("jwt_user_id").(uuid.UUID)
 
 	rows, err := h.repo.db.Pool().Query(c.Context(), `
-		SELECT id, key_prefix, COALESCE(label, ''), created_at, revoked_at
+		SELECT id, key_prefix, COALESCE(label, ''), created_at, revoked_at, pendente
 		FROM api_keys
 		WHERE mei_id = $1
 		ORDER BY created_at DESC
@@ -133,7 +135,7 @@ func (h *APIKeyHandler) ListKeys(c *fiber.Ctx) error {
 	keys := make([]apiKeyRow, 0)
 	for rows.Next() {
 		var k apiKeyRow
-		if err := rows.Scan(&k.ID, &k.KeyPrefix, &k.Label, &k.CreatedAt, &k.RevokedAt); err != nil {
+		if err := rows.Scan(&k.ID, &k.KeyPrefix, &k.Label, &k.CreatedAt, &k.RevokedAt, &k.Pendente); err != nil {
 			continue
 		}
 		keys = append(keys, k)

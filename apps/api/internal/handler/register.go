@@ -179,13 +179,13 @@ func (h *RegisterHandler) Register(c *fiber.Ctx) error {
 	if h.emailSvc != nil {
 		reqEmail := strings.TrimSpace(strings.ToLower(req.Email))
 		razaoSocial := strings.TrimSpace(req.RazaoSocial)
-		rawAPIKey := result.APIKey
+		link := email.LinkAtivacaoChave(result.CodigoAtivacao)
 		cnpj := req.CNPJ
 		logger := log.Ctx(c.UserContext())
 		go func() {
 			ctx2, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 			defer cancel()
-			if err := h.emailSvc.SendBoasVindas(ctx2, reqEmail, razaoSocial, cnpj, rawAPIKey); err != nil {
+			if err := h.emailSvc.SendBoasVindas(ctx2, reqEmail, razaoSocial, cnpj, link); err != nil {
 				// Sem o erro: a resposta do provedor pode trazer o e-mail.
 				logger.Warn().Str("mei_id", result.MeiID.String()).Msg("email boas-vindas falhou")
 			}
@@ -193,9 +193,12 @@ func (h *RegisterHandler) Register(c *fiber.Ctx) error {
 	}
 
 	return c.Status(fiber.StatusCreated).JSON(fiber.Map{
-		"mei_id":  result.MeiID,
-		"api_key": result.APIKey,
-		"plano":   "Trial",
-		"message": "MEI cadastrado com sucesso. Guarde sua api_key — ela não será exibida novamente.",
+		"mei_id":           result.MeiID,
+		"api_key":          result.APIKey,
+		"api_key_pendente": true,
+		"plano":            "Trial",
+		"message": "MEI cadastrado com sucesso. Guarde sua api_key: ela não será exibida novamente. " +
+			"Para usá-la na API, abra o e-mail que enviamos e clique em \"Ativar chave de API\". " +
+			"Até lá, ela só envia o primeiro certificado.",
 	})
 }
