@@ -3,12 +3,15 @@ export const metadata = { title: 'Painel' }
 import Link from 'next/link'
 import { redirect } from 'next/navigation'
 import { createClient } from '@/lib/supabase/server'
+import { empresaDaTela } from '@/lib/empresa-da-tela'
+import { planoDaEmpresa } from '@/lib/plano-da-empresa'
+import PlanoIndisponivel from '@/components/dashboard/PlanoIndisponivel'
 import { firstWord } from '@/lib/strings'
 import StatusBadge from '@/components/ui/StatusBadge'
 import OnboardingChecklist from '@/components/dashboard/OnboardingChecklist'
-import { features, resolvePlanTier } from '@/lib/plan-tier'
+import { features } from '@/lib/plan-tier'
 import PrimeiraNotaCelebration from '@/components/dashboard/PrimeiraNotaCelebration'
-import type { Nota, NotaStatus, EmissaoMensal } from '@/lib/types'
+import type { Nota, NotaStatus } from '@/lib/types'
 import { formatBRL } from '@/lib/format'
 
 // ── Helpers ──────────────────────────────────────────────────────────────────
@@ -90,6 +93,7 @@ export default async function DashboardHome() {
   if (!user) redirect('/login')
 
   const competencia = currentCompetencia()
+  const empresa = await empresaDaTela(supabase, user.id)
 
   // Profile: try empresas first (ME/EPP), fall back to meis (MEI legacy)
   type ProfileData = {
@@ -102,6 +106,7 @@ export default async function DashboardHome() {
     .from('empresas')
     .select('razao_social, cert_valid_until, tipo, inscricao_municipal')
     .eq('user_id', user.id)
+    .eq('id', empresa.id ?? user.id)
     .maybeSingle<ProfileData>()
 
   let profileData: ProfileData | null = empresaProfile.data ?? null
@@ -123,12 +128,8 @@ export default async function DashboardHome() {
     (empresaProfile.data?.tipo as 'MEI' | 'ME' | 'EPP') ?? 'MEI'
 
   // Parallel fetches — RLS enforces isolation for both MEI and ME/EPP
-  const [emissaoResult, notasResult, keyResult, firstAutorizadaResult, statusBreakdownResult] = await Promise.all([
-    supabase
-      .from('emissoes_mensais')
-      .select('total_emitidas, renovacao_em, stripe_subscription_id, planos(nome, emissoes_limite)')
-      .eq('competencia', competencia)
-      .maybeSingle<EmissaoMensal>(),
+  const [plano, notasResult, keyResult, firstAutorizadaResult, statusBreakdownResult] = await Promise.all([
+    planoDaEmpresa(supabase, { id: empresa.id, userId: user.id }),
 
     supabase
       .from('notas_fiscais')
@@ -163,7 +164,6 @@ export default async function DashboardHome() {
   ])
 
   const mei = profileData
-  const emissao = emissaoResult.data
   const notas = notasResult.data ?? []
   const apiKey = keyResult.data
   const firstAutorizada = firstAutorizadaResult.data
@@ -172,11 +172,9 @@ export default async function DashboardHome() {
   const rawName = mei?.razao_social || user.email?.split('@')[0] || 'você'
   const displayName = firstWord(rawName)
 
-  const totalEmitidas = emissao?.total_emitidas ?? 0
-  const limite = emissao?.planos?.emissoes_limite ?? 5
-  const planoNome = emissao?.planos?.nome ?? 'Trial'
-  const planTier = resolvePlanTier(planoNome)
-  const usagePct = Math.min(100, Math.round((totalEmitidas / limite) * 100))
+  const totalEmitidas = plano?.emitidas ?? 0
+  const planTier = plano ? plano.tier : null
+  const usagePct = plano ? Math.min(100, Math.round((plano.emitidas / plano.limite) * 100)) : 0
 
   // Breakdown por status (mês atual)
   const breakdown = (statusBreakdownResult.data ?? []).reduce<Record<string, number>>((acc, n) => {
@@ -207,7 +205,8 @@ export default async function DashboardHome() {
           Bom dia, {displayName}
         </h1>
         <p className="text-text-2 mt-1 text-sm">
-          {formatCompetencia(competencia)} · Plano <span className="text-text-1 font-medium">{planoNome}</span>
+          {formatCompetencia(competencia)}
+          {plano && <> · Plano <span className="text-text-1 font-medium">{plano.nome}</span></>}
         </p>
       </div>
 
@@ -262,19 +261,23 @@ export default async function DashboardHome() {
               Ver histórico →
             </Link>
           </div>
-          <p className="font-display text-2xl font-extrabold mb-1">
-            {totalEmitidas}
-            <span className="text-text-2 text-base font-normal"> / {limite} emissões</span>
-          </p>
-          <UsageBar pct={usagePct} />
-          <div className="flex items-center justify-between mt-2">
-            <p className="text-xs text-text-2">{usagePct}% utilizado</p>
-            {emissao?.renovacao_em && (
-              <p className="text-xs text-text-2">
-                Renova em {new Intl.DateTimeFormat('pt-BR', { dateStyle: 'short', timeZone: 'America/Sao_Paulo' }).format(new Date(emissao.renovacao_em))}
+          {!plano ? <PlanoIndisponivel className="" /> : (
+            <>
+              <p className="font-display text-2xl font-extrabold mb-1">
+                {plano.emitidas}
+                <span className="text-text-2 text-base font-normal"> / {plano.limite} emissões</span>
               </p>
-            )}
-          </div>
+              <UsageBar pct={usagePct} />
+              <div className="flex items-center justify-between mt-2">
+                <p className="text-xs text-text-2">{usagePct}% utilizado</p>
+                {plano.renovacaoEm && (
+                  <p className="text-xs text-text-2">
+                    Renova em {new Intl.DateTimeFormat('pt-BR', { dateStyle: 'short', timeZone: 'America/Sao_Paulo' }).format(new Date(plano.renovacaoEm))}
+                  </p>
+                )}
+              </div>
+            </>
+          )}
 
           {/* Breakdown por status. Em TRIAL, todas (incluindo rejeitadas)
               consomem cota — backend incrementa em qualquer outcome. Em
@@ -297,7 +300,7 @@ export default async function DashboardHome() {
               {nRejeitadas > 0 && (
                 <span
                   className="inline-flex items-center gap-1.5 bg-nota-rejeitada/10 border border-nota-rejeitada/30 text-nota-rejeitada rounded-full px-2.5 py-0.5"
-                  title={planTier === 'trial' ? 'Tentativas rejeitadas consomem cota no plano trial' : 'Rejeitadas não consomem cota'}
+                  title={!planTier ? undefined : planTier === 'trial' ? 'Tentativas rejeitadas consomem cota no plano trial' : 'Rejeitadas não consomem cota'}
                 >
                   <span className="h-1.5 w-1.5 rounded-full bg-nota-rejeitada" />
                   {nRejeitadas} rejeitada{nRejeitadas !== 1 ? 's' : ''}
@@ -392,7 +395,7 @@ export default async function DashboardHome() {
         {/* API key card — só pra ME/EPP em plano Pro+. Trial e Starter não
             veem esse card (API/Webhook são features Pro). Quem quer integrar
             faz upgrade pelo /billing. */}
-        {empresaTipo !== 'MEI' && features.canUseAPI(planTier) && (
+        {empresaTipo !== 'MEI' && planTier && features.canUseAPI(planTier) && (
           <div className="rounded-xl border border-navy-600 bg-navy-700 p-5">
             <p className="text-xs text-text-2 uppercase tracking-wider font-semibold mb-4">
               Integração via API

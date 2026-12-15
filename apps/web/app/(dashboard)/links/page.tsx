@@ -3,6 +3,8 @@ export const metadata = { title: 'Links de Emissão' }
 import { redirect } from 'next/navigation'
 import { createClient } from '@/lib/supabase/server'
 import { empresaDaTela } from '@/lib/empresa-da-tela'
+import { planoDaEmpresa } from '@/lib/plano-da-empresa'
+import PlanoIndisponivel from '@/components/dashboard/PlanoIndisponivel'
 import PlanGate from '@/components/dashboard/PlanGate'
 import LinksList from './LinksList'
 
@@ -12,15 +14,8 @@ export default async function LinksPage() {
   if (!user) redirect('/login')
 
   const empresa = await empresaDaTela(supabase, user.id)
-
-  const competencia = new Date().toISOString().slice(0, 7)
-  const { data: emissao } = await supabase
-    .from('emissoes_mensais')
-    .select('planos(nome)')
-    .eq('competencia', competencia)
-    .maybeSingle<{ planos: { nome: string } | null }>()
-
-  const planName = emissao?.planos?.nome ?? 'Trial'
+  const plano = await planoDaEmpresa(supabase, { id: empresa.id, userId: user.id })
+  if (!plano) return <PlanoIndisponivel />
 
   // Carrega links — depois enriquecemos com nomes em queries separadas
   const { data: rawLinks } = await supabase
@@ -61,7 +56,7 @@ export default async function LinksPage() {
 
   return (
     <PlanGate
-      planName={planName}
+      planName={plano.nome}
       feature="webhooks"
       icon="🔗"
       title="Links de Emissão Rápida"

@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server'
 import { createClient } from '@/lib/supabase/server'
 import { getActiveEmpresaId } from '@/lib/empresa'
+import { planoDaEmpresa } from '@/lib/plano-da-empresa'
 
 // GET /api/empresa/me
 //
@@ -29,17 +30,8 @@ interface EmpresaInfo {
   regime_apuracao_sn: 1 | 2 | 3
   cnpj: string | null
   razao_social: string | null
-  plano: string  // nome do plano atual (Trial, Starter, Basic, Pro, Business)
-}
-
-async function getPlano(supabase: Awaited<ReturnType<typeof createClient>>): Promise<string> {
-  const competencia = new Date().toISOString().slice(0, 7)
-  const { data } = await supabase
-    .from('emissoes_mensais')
-    .select('planos(nome)')
-    .eq('competencia', competencia)
-    .maybeSingle<{ planos: { nome: string } | null }>()
-  return data?.planos?.nome ?? 'Trial'
+  /** nome do plano atual da empresa; null quando a consulta falha (#311). */
+  plano: string | null
 }
 
 export async function GET(): Promise<NextResponse> {
@@ -78,7 +70,7 @@ export async function GET(): Promise<NextResponse> {
 
   if (emp) {
     const isMei = emp.tipo === 'MEI'
-    const plano = await getPlano(supabase)
+    const plano = await planoDaEmpresa(supabase, { id: emp.id, userId: user.id })
     return NextResponse.json<EmpresaInfo>({
       id: emp.id,
       tipo: emp.tipo,
@@ -88,7 +80,7 @@ export async function GET(): Promise<NextResponse> {
       regime_apuracao_sn: emp.regime_apuracao_sn === 2 || emp.regime_apuracao_sn === 3 ? emp.regime_apuracao_sn : 1,
       cnpj: emp.cnpj,
       razao_social: emp.razao_social,
-      plano,
+      plano: plano?.nome ?? null,
     })
   }
 
@@ -100,7 +92,7 @@ export async function GET(): Promise<NextResponse> {
     .maybeSingle<{ cnpj: string; razao_social: string }>()
 
   if (mei) {
-    const plano = await getPlano(supabase)
+    const plano = await planoDaEmpresa(supabase, { id: null, userId: user.id })
     return NextResponse.json<EmpresaInfo>({
       id: user.id,
       tipo: 'MEI',
@@ -110,7 +102,7 @@ export async function GET(): Promise<NextResponse> {
       regime_apuracao_sn: 1,
       cnpj: mei.cnpj,
       razao_social: mei.razao_social,
-      plano,
+      plano: plano?.nome ?? null,
     })
   }
 

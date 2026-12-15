@@ -2,6 +2,9 @@ export const metadata = { title: 'Clientes' }
 
 import { redirect } from 'next/navigation'
 import { createClient } from '@/lib/supabase/server'
+import { empresaDaTela } from '@/lib/empresa-da-tela'
+import { planoDaEmpresa } from '@/lib/plano-da-empresa'
+import PlanoIndisponivel from '@/components/dashboard/PlanoIndisponivel'
 import PlanGate from '@/components/dashboard/PlanGate'
 import ClientesList from '@/components/dashboard/ClientesList'
 import type { Cliente } from '@/lib/types-cliente'
@@ -16,15 +19,9 @@ export default async function ClientesPage(
   const { data: { user } } = await supabase.auth.getUser()
   if (!user) redirect('/login')
 
-  // Resolve plano atual pra montar gate
-  const competencia = new Date().toISOString().slice(0, 7)
-  const { data: emissao } = await supabase
-    .from('emissoes_mensais')
-    .select('planos(nome)')
-    .eq('competencia', competencia)
-    .maybeSingle<{ planos: { nome: string } | null }>()
-
-  const planName = emissao?.planos?.nome ?? 'Trial'
+  const empresa = await empresaDaTela(supabase, user.id)
+  const plano = await planoDaEmpresa(supabase, { id: empresa.id, userId: user.id })
+  if (!plano) return <PlanoIndisponivel />
 
   // Carrega lista inicial (server-side) — client-side faz refresh em buscas
   const q          = searchParams.q?.trim() ?? ''
@@ -64,7 +61,7 @@ export default async function ClientesPage(
 
   return (
     <PlanGate
-      planName={planName}
+      planName={plano.nome}
       feature="clientesRead"
       icon="👥"
       title="Aba de Clientes disponível a partir do Starter"
@@ -74,7 +71,7 @@ export default async function ClientesPage(
       <ClientesList
         initial={clientes ?? []}
         total={count ?? 0}
-        planName={planName}
+        planName={plano.nome}
         allTags={allTags}
         searchQ={q}
         searchTag={tag}

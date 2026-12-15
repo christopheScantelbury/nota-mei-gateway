@@ -145,6 +145,13 @@ describe('link criado a partir de uma automação (#347)', () => {
     expect((await pedir()).status).toBe(201)
   })
 
+  it('automação antiga, sem empresa gravada: cria na empresa da tela', async () => {
+    automacao(null)
+    expect((await pedir()).status).toBe(201)
+    expect(gravados.map(g => g.linha.empresa_id)).toEqual(gravados.map(() => EMP_A))
+    expect(gravados.at(-1)?.tabela).toBe('emissao_links')
+  })
+
   it('automação de outra empresa da conta: recusa e não grava', async () => {
     automacao(EMP_B)
     const res = await pedir()
