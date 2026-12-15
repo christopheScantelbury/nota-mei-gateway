@@ -47,6 +47,8 @@ interface FormState {
 interface SuccessState {
   meiId: string
   apiKey: string
+  /** A chave só passa a valer na API depois do clique no e-mail. */
+  faltaAtivar: boolean
 }
 
 // ── Stepper UI ────────────────────────────────────────────────────────────────
@@ -224,9 +226,10 @@ function CadastroPageInner() {
         return
       }
 
-      const { mei_id: meiId, api_key: apiKey } = regData as {
+      const { mei_id: meiId, api_key: apiKey, api_key_pendente: faltaAtivar } = regData as {
         mei_id: string
         api_key: string
+        api_key_pendente?: boolean
       }
 
       // Upload certificate (optional)
@@ -250,7 +253,7 @@ function CadastroPageInner() {
         }
       }
 
-      setSuccess({ meiId, apiKey })
+      setSuccess({ meiId, apiKey, faltaAtivar: faltaAtivar === true })
       setAppStep('success')
     } catch (err) {
       setError(
@@ -329,6 +332,13 @@ function CadastroPageInner() {
           <Button variant="outline" fullWidth onClick={copyKey} className="mb-6">
             {copied ? '✅ Copiado!' : '📋 Copiar API Key'}
           </Button>
+          {success.faltaAtivar && (
+            <p className="text-text-2 text-sm mb-6">
+              <strong className="text-text-1">Falta ativar a chave.</strong> Abra o e-mail que
+              enviamos para {form.email.trim().toLowerCase()} e clique em &quot;Ativar chave de
+              API&quot;. O link vale por 7 dias.
+            </p>
+          )}
 
           <div className="border-t border-navy-600 pt-4 flex flex-col gap-2">
             <a

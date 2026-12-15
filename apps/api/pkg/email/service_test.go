@@ -38,7 +38,7 @@ func TestSendDevNoop(t *testing.T) {
 
 	// Should succeed silently (no SMTP connection attempted).
 	if err := svc.SendBoasVindas(context.Background(),
-		"mei@example.com", "MEI Ltda", "12345678000195", "sk_live_abc"); err != nil {
+		"mei@example.com", "MEI Ltda", "12345678000195", "https://example.com/ativar-chave#codigo=abc"); err != nil {
 		t.Errorf("dev-noop SendBoasVindas returned error: %v", err)
 	}
 
@@ -74,5 +74,35 @@ func TestNotaTomadorHTML_EscapaEDestinaAoTomador(t *testing.T) {
 	}
 	if strings.Contains(h, "wa.me") {
 		t.Error("e-mail do tomador não deve trazer o WhatsApp do suporte do NotaFácil")
+	}
+}
+
+// O e-mail de boas-vindas leva o botão de ativação, e não a chave de API.
+func TestBoasVindasHTML_BotaoDeAtivacao(t *testing.T) {
+	t.Setenv("APP_SITE_URL", "https://site.example/")
+	link := email.LinkAtivacaoChave("abc123")
+	if link != "https://site.example/ativar-chave#codigo=abc123" {
+		t.Fatalf("link = %q", link)
+	}
+	boasVindas := email.BoasVindasHTML(email.BoasVindasParams{
+		RazaoSocial: `<b>MEI</b> "Teste"`, CNPJ: "00000000000191", LinkAtivacao: link,
+	})
+	for nome, corpo := range map[string]string{
+		"boas-vindas": boasVindas,
+		"novo link":   email.AtivacaoChaveHTML(`<b>MEI</b> "Teste"`, link),
+	} {
+		for _, quer := range []string{
+			`href="` + link + `"`, "Ativar chave de API", "Se não foi você", "&lt;b&gt;MEI&lt;/b&gt;",
+		} {
+			if !strings.Contains(corpo, quer) {
+				t.Errorf("%s: falta %q", nome, quer)
+			}
+		}
+		if strings.Contains(corpo, "sk_live_") || strings.Contains(corpo, "<b>MEI</b>") {
+			t.Errorf("%s: traz a chave ou a razão social sem escapar", nome)
+		}
+	}
+	if !strings.Contains(boasVindas, "https://site.example/login") {
+		t.Error("boas-vindas: falta o link para entrar na conta")
 	}
 }

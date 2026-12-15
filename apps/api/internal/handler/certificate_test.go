@@ -67,6 +67,12 @@ func (s *stubARNSaver) SaveMEICertValidUntil(_ context.Context, _ uuid.UUID, _ t
 	return s.err
 }
 
+func (s *stubARNSaver) SavePrimeiroCertSecretARN(_ context.Context, meiID uuid.UUID, arn string) (bool, error) {
+	s.savedID = meiID
+	s.savedARN = arn
+	return s.err == nil, s.err
+}
+
 func TestCertificateHandler_MissingPassword(t *testing.T) {
 	app := fiber.New()
 	certH := handler.NewCertificateHandler(&stubCertManager{}, &stubARNSaver{}, (*supabase.Client)(nil))

@@ -40,6 +40,10 @@ func (f *fakeDB) QueryRow(_ context.Context, _ string, args ...any) pgx.Row {
 }
 
 func (f *fakeDB) Exec(_ context.Context, _ string, args ...any) (pgconn.CommandTag, error) {
+	if len(args) == 1 { // DELETE
+		delete(f.rows, args[0].(string))
+		return pgconn.CommandTag{}, nil
+	}
 	f.rows[args[0].(string)] = args[1].([]byte)
 	return pgconn.CommandTag{}, nil
 }
@@ -132,5 +136,28 @@ func TestDBProvider_Erros(t *testing.T) {
 
 	if _, err := NewDBProvider(db, base64.StdEncoding.EncodeToString([]byte("curta"))); err == nil {
 		t.Fatal("chave de 5 bytes deveria ser recusada")
+	}
+}
+
+func TestCachingProvider_DeleteCertApagaECacheEsquece(t *testing.T) {
+	db := &fakeDB{rows: map[string][]byte{}}
+	banco, err := NewDBProvider(db, testKey(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := NewCachingProvider(banco, NewCache(time.Minute))
+	ctx := context.Background()
+	ref, err := p.StoreCert(ctx, "x", testPFX(t, "senha"), "senha")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := p.GetCert(ctx, ref); err != nil {
+		t.Fatal(err)
+	}
+	if err := p.DeleteCert(ctx, ref); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := p.GetCert(ctx, ref); !errors.Is(err, ErrCertNotFound) {
+		t.Errorf("GetCert depois de apagar: %v, quero ErrCertNotFound", err)
 	}
 }

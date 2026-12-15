@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/christopheScantelbury/nota-mei-gateway/api/internal/auth"
@@ -42,7 +43,7 @@ func registerReq(body string) *http.Request {
 func TestRegister_Success(t *testing.T) {
 	meiID := uuid.New()
 	stub := &stubRegistrar{
-		result: &auth.RegisterMEIResult{MeiID: meiID, APIKey: "sk_live_abc123"},
+		result: &auth.RegisterMEIResult{MeiID: meiID, APIKey: "sk_live_abc123", CodigoAtivacao: "codigo-so-do-email"},
 	}
 	app := newRegisterApp(stub)
 
@@ -62,6 +63,14 @@ func TestRegister_Success(t *testing.T) {
 	}
 	if got["api_key"] == nil {
 		t.Error("response missing api_key")
+	}
+	if got["api_key_pendente"] != true {
+		t.Errorf("api_key_pendente = %v, want true", got["api_key_pendente"])
+	}
+	for campo, valor := range got {
+		if texto, ok := valor.(string); ok && strings.Contains(texto, "codigo-so-do-email") {
+			t.Errorf("o código de ativação saiu na resposta, em %q", campo)
+		}
 	}
 	if got["plano"] != "Trial" {
 		t.Errorf("plano = %v, want Trial", got["plano"])

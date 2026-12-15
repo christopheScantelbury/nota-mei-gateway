@@ -5,6 +5,7 @@ import (
 	"html"
 	"os"
 	"regexp"
+	"strings"
 
 	"github.com/google/uuid"
 )
@@ -237,28 +238,62 @@ func NotaRejeitadaHTML(p NotaRejeitadaParams) string {
 
 // BoasVindasParams holds the data for the welcome email.
 type BoasVindasParams struct {
-	RazaoSocial string
-	CNPJ        string
-	APIKey      string // full key, shown only once
+	RazaoSocial  string
+	CNPJ         string
+	LinkAtivacao string // página que ativa a chave de API devolvida no cadastro
 }
 
-// BoasVindasHTML returns the HTML body for the MEI welcome email.
+// BoasVindasHTML returns the HTML body for the MEI welcome email. A chave de API não
+// vai no e-mail: ela só aparece na resposta do cadastro.
 func BoasVindasHTML(p BoasVindasParams) string {
 	return htmlOpen() + fmt.Sprintf(`
 <div class="body">
   <h2>Bem-vindo ao NotaFácil MEI!</h2>
-  <p>Olá, <strong>%s</strong>! Seu cadastro foi realizado com sucesso. Sua API Key está logo abaixo — guarde-a em um local seguro, pois ela <strong>não será exibida novamente</strong>.</p>
+  <p>Olá, <strong>%s</strong>! Seu cadastro foi realizado com sucesso. Para emitir pelo site, é só <a style="color:#3B82F6;" href="%s">entrar na sua conta</a> com este e-mail.</p>
   <hr class="divider"/>
   <div class="label">CNPJ</div>
   <div class="value">%s</div>
-  <div class="label">Sua API Key</div>
-  <div class="code">%s</div>
   <hr class="divider"/>
-  <p class="hint">Use o header <code style="color:#3B82F6;">Authorization: Bearer &lt;sua-api-key&gt;</code> em todas as requisições.</p>
+`, html.EscapeString(p.RazaoSocial), html.EscapeString(siteURL()+"/login"), html.EscapeString(p.CNPJ)) +
+		blocoAtivacao(p.LinkAtivacao) + `
   <p class="hint">Consulte a documentação em <a style="color:#3B82F6;" href="https://api.emitirnotafacil.com.br/docs">api.emitirnotafacil.com.br/docs</a>.</p>
 </div>
-`, p.RazaoSocial, p.CNPJ, p.APIKey) +
-		htmlClose()
+` + htmlClose()
+}
+
+// AtivacaoChaveHTML é o e-mail com um novo link, pedido depois que o anterior venceu.
+func AtivacaoChaveHTML(razaoSocial, linkAtivacao string) string {
+	return htmlOpen() + fmt.Sprintf(`
+<div class="body">
+  <h2>Novo link para ativar sua chave de API</h2>
+  <p>Olá, <strong>%s</strong>. O link anterior venceu. Use este no lugar dele.</p>
+`, html.EscapeString(razaoSocial)) +
+		blocoAtivacao(linkAtivacao) + `
+</div>
+` + htmlClose()
+}
+
+func blocoAtivacao(link string) string {
+	return fmt.Sprintf(`
+  <p>Vai ligar o seu sistema ao NotaFácil pela API? Ative a chave criada no cadastro. Para usar só o site, não precisa.</p>
+  <p><a class="btn" href="%s">Ativar chave de API</a></p>
+  <p class="hint" style="margin-top:16px;">O link vale por 7 dias e só pode ser usado uma vez. Se vencer, a própria página envia outro.</p>
+  <p class="hint">Se não foi você quem fez este cadastro, ignore este e-mail.</p>
+`, html.EscapeString(link))
+}
+
+// siteURL é o endereço do site (APP_SITE_URL no ambiente sobrescreve o padrão).
+func siteURL() string {
+	if v := strings.TrimRight(os.Getenv("APP_SITE_URL"), "/"); v != "" {
+		return v
+	}
+	return "https://www.emitirnotafacil.com.br"
+}
+
+// LinkAtivacaoChave monta o endereço da página que ativa a chave. O código vai depois
+// do "#": o navegador não envia essa parte ao servidor.
+func LinkAtivacaoChave(codigo string) string {
+	return siteURL() + "/ativar-chave#codigo=" + codigo
 }
 
 // PagamentoFalhouParams holds the data for the payment-failed email.

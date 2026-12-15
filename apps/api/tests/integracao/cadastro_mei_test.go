@@ -84,6 +84,7 @@ func contar(t *testing.T, db *supabase.Client, sql string, args ...any) int {
 func limpar(t *testing.T, db *supabase.Client) {
 	t.Helper()
 	for _, cnpj := range []string{cnpjTeste, auth.SeedCNPJ} {
+		executar(t, db, `DELETE FROM cert_secrets WHERE ref LIKE '%' || (SELECT id FROM empresas WHERE cnpj = $1) || '%'`, cnpj)
 		executar(t, db, `DELETE FROM api_keys WHERE empresa_id IN (SELECT id FROM empresas WHERE cnpj = $1)`, cnpj)
 		executar(t, db, `DELETE FROM emissoes_mensais WHERE empresa_id IN (SELECT id FROM empresas WHERE cnpj = $1)`, cnpj)
 		executar(t, db, `DELETE FROM empresas WHERE cnpj = $1`, cnpj)
@@ -178,6 +179,15 @@ func novoAuthFalso(t *testing.T, db *supabase.Client) *authFalso {
 			}
 			a.criadas.Add(1)
 			_ = json.NewEncoder(w).Encode(map[string]string{"id": id.String()})
+		// Sessão: o token de teste é o próprio id da conta (ver sessao).
+		case r.Method == http.MethodGet && r.URL.Path == "/auth/v1/user":
+			id, email := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer "), ""
+			err := db.Pool().QueryRow(r.Context(), `SELECT email FROM auth.users WHERE id::text = $1`, id).Scan(&email)
+			if err != nil {
+				w.WriteHeader(http.StatusUnauthorized)
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]string{"id": id, "email": email})
 		case r.Method == http.MethodDelete && a.travaAoApagar.Load():
 			a.pedidosApagar.Add(1)
 			<-r.Context().Done()

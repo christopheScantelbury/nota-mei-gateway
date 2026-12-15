@@ -58,3 +58,15 @@ func (cp *CachingProvider) UpdateCert(ctx context.Context, secretARN string, pfx
 	cp.cache.Invalidate(secretARN)
 	return nil
 }
+
+// DeleteCert apaga o certificado da referência e o tira do cache. Só o provider do
+// banco apaga; nos outros a referência fica guardada, sem uso.
+func (cp *CachingProvider) DeleteCert(ctx context.Context, ref string) error {
+	cp.cache.Invalidate(ref)
+	if p, ok := cp.inner.(interface {
+		DeleteCert(ctx context.Context, ref string) error
+	}); ok {
+		return p.DeleteCert(ctx, ref)
+	}
+	return nil
+}

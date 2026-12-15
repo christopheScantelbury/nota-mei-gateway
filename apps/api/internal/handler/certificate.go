@@ -27,9 +27,17 @@ type certManager interface {
 type arnSaver interface {
 	SaveCertSecretARN(ctx context.Context, meiID uuid.UUID, arn string) error
 	SaveMEICertValidUntil(ctx context.Context, meiID uuid.UUID, validUntil time.Time) error
+	// SavePrimeiroCertSecretARN só grava se a conta ainda não tem certificado;
+	// devolve false quando já tem.
+	SavePrimeiroCertSecretARN(ctx context.Context, meiID uuid.UUID, arn string) (bool, error)
 	// ME/EPP equivalents:
 	SaveEmpresaCertARN(ctx context.Context, empresaID uuid.UUID, arn string) error
 	SaveEmpresaCertValidUntil(ctx context.Context, empresaID uuid.UUID, validUntil time.Time) error
+}
+
+// certApagador é opcional: apaga um certificado guardado que nenhuma conta usa.
+type certApagador interface {
+	DeleteCert(ctx context.Context, ref string) error
 }
 
 // CertificateHandler handles POST /v1/auth/certificate.
@@ -149,6 +157,15 @@ func (h *CertificateHandler) Renew(c *fiber.Ctx) error {
 		}
 	}
 
+	// Chave ainda não ativada só envia o primeiro certificado da conta.
+	pendente := false
+	if key := auth.GetAPIKey(c); key != nil {
+		pendente = key.Pendente
+	}
+	if pendente && (isEmpresa || secretARN != "") {
+		return auth.RecusarChavePendente(c)
+	}
+
 	// ── 3. Store or update the secret in AWS Secrets Manager ─────────────────
 	if secretARN == "" {
 		// First upload: create new secret and persist the ARN.
@@ -157,6 +174,10 @@ func (h *CertificateHandler) Renew(c *fiber.Ctx) error {
 			secretName = fmt.Sprintf("nota-mei-gateway/me/%s", entityID)
 		} else {
 			secretName = fmt.Sprintf("nota-mei-gateway/certs/%s", entityID)
+		}
+		if pendente {
+			// Nome próprio: se outro envio gravar antes, este não mexe no dele.
+			secretName += "/" + uuid.NewString()
 		}
 
 		newARN, storeErr := h.certProvider.StoreCert(c.Context(), secretName, pfxData, password)
@@ -189,6 +210,24 @@ func (h *CertificateHandler) Renew(c *fiber.Ctx) error {
 			}
 			// Persist cert_valid_until for dashboard expiry alert.
 			h.persistValidUntil(c.Context(), pfxData, password, entityID)
+		} else if pendente {
+			gravou, saveErr := h.arnSaver.SavePrimeiroCertSecretARN(c.Context(), entityID, newARN)
+			if saveErr != nil || !gravou {
+				h.apagarCert(c.Context(), newARN)
+			}
+			if saveErr != nil {
+				log.Ctx(c.Context()).Error().Err(saveErr).Str("mei_id", entityID.String()).
+					Msg("referência do primeiro certificado não foi salva")
+				return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{
+					"error":      "INTERNAL_ERROR",
+					"message":    "não foi possível salvar o certificado; tente novamente",
+					"request_id": c.Locals("request_id"),
+				})
+			}
+			if !gravou {
+				return auth.RecusarChavePendente(c)
+			}
+			h.persistValidUntilMEI(c.Context(), pfxData, password, entityID)
 		} else {
 			if saveErr := h.arnSaver.SaveCertSecretARN(c.Context(), entityID, newARN); saveErr != nil {
 				log.Ctx(c.Context()).Error().Err(saveErr).
@@ -274,6 +313,18 @@ func (h *CertificateHandler) persistValidUntilMEI(ctx context.Context, pfxData [
 	if saveErr := h.arnSaver.SaveMEICertValidUntil(ctx, meiID, validUntil); saveErr != nil {
 		log.Ctx(ctx).Warn().Err(saveErr).Str("mei_id", meiID.String()).
 			Msg("meis.cert_valid_until save failed")
+	}
+}
+
+// apagarCert remove um certificado guardado que não chegou a ser usado. Falha só vai
+// para o log: a conta não aponta para ele.
+func (h *CertificateHandler) apagarCert(ctx context.Context, ref string) {
+	apagador, ok := h.certProvider.(certApagador)
+	if !ok {
+		return
+	}
+	if err := apagador.DeleteCert(ctx, ref); err != nil {
+		log.Ctx(ctx).Warn().Err(err).Str("ref", ref).Msg("certificado sem uso não foi apagado")
 	}
 }
 

@@ -28,6 +28,12 @@ export default function ErrosPage() {
       fix: 'Cada MEI só acessa suas próprias notas. Verifique se está usando a chave correta.',
     },
     {
+      code: 'API_KEY_PENDENTE',
+      http: 403,
+      desc: 'A API Key foi criada no cadastro e ainda não foi ativada. Até lá, ela só envia o primeiro certificado.',
+      fix: 'Abra o e-mail de boas-vindas, clique em "Ativar chave de API" e confirme na página. Se o link venceu, a própria página envia outro. Chaves criadas no painel já nascem ativas.',
+    },
+    {
       code: 'NOT_FOUND',
       http: 404,
       desc: 'Recurso não encontrado.',

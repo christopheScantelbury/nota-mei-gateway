@@ -162,7 +162,10 @@ abaixo.
   - **Verificar: o nome do arquivo PFX longo aparece truncado** (não
     estourando a borda). Esse é o bug do screenshot anterior — confirme
     se foi corrigido.
-- Tela final: API key exibida UMA vez com botão "Copiar"
+- Tela final: API key exibida UMA vez com botão "Copiar" e o aviso "Falta ativar a chave"
+- Antes de ativar: a chave só envia o primeiro certificado; o resto → 403 API_KEY_PENDENTE
+- E-mail de boas-vindas → "Ativar chave de API" → página com botão de confirmação → chave liberada
+- Abrir o mesmo link de novo → "não é válido ou já foi usado"
 - Verificar DB: `auth.users` + `meis` + `empresas` + `emissoes_mensais` + `api_keys` todos criados
 
 ## CT-04 · Login + magic link

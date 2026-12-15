@@ -91,17 +91,28 @@ func (s *Service) SendNotaRejeitada(
 	return s.enviar(ctx, Mensagem{Tipo: "nota_rejeitada", Para: toEmail, Assunto: "Nota Fiscal Rejeitada — Código " + erroCodigo, HTML: html})
 }
 
-// SendBoasVindas sends the welcome email with the API key to a new MEI.
+// SendBoasVindas envia o e-mail de boas-vindas ao MEI, com o botão que ativa a chave de API.
 func (s *Service) SendBoasVindas(
 	ctx context.Context,
-	toEmail, razaoSocial, cnpj, apiKey string,
+	toEmail, razaoSocial, cnpj, linkAtivacao string,
 ) error {
 	html := BoasVindasHTML(BoasVindasParams{
-		RazaoSocial: razaoSocial,
-		CNPJ:        cnpj,
-		APIKey:      apiKey,
+		RazaoSocial:  razaoSocial,
+		CNPJ:         cnpj,
+		LinkAtivacao: linkAtivacao,
 	})
-	return s.enviar(ctx, Mensagem{Tipo: "boas_vindas", Para: toEmail, Assunto: "Bem-vindo ao Nota MEI Gateway — sua API Key", HTML: html})
+	return s.enviar(ctx, Mensagem{Tipo: "boas_vindas", Para: toEmail, Assunto: "Bem-vindo ao NotaFácil MEI — sua conta foi criada", HTML: html})
+}
+
+// SendAtivacaoChave envia um novo link de ativação da chave de API, para quando o do
+// e-mail de boas-vindas venceu.
+func (s *Service) SendAtivacaoChave(ctx context.Context, toEmail, razaoSocial, linkAtivacao string) error {
+	return s.enviar(ctx, Mensagem{
+		Tipo:    "ativacao_chave",
+		Para:    toEmail,
+		Assunto: "Novo link para ativar sua chave de API",
+		HTML:    AtivacaoChaveHTML(razaoSocial, linkAtivacao),
+	})
 }
 
 // SendPagamentoFalhou sends the payment-failed alert to the MEI.
