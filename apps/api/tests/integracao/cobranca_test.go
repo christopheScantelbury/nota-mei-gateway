@@ -3,9 +3,11 @@
 package integracao
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -33,6 +35,9 @@ const (
 	segredoWebhook     = "whsec_teste"
 	planoTesteCobranca = "ME Pro"
 	precoTesteCobranca = "price_teste_382"
+	valorTesteCobranca = 1234.50 // também marca os planos criados por estes testes
+	reservaBasic       = "price_reserva_basic"
+	reservaPro         = "price_reserva_pro"
 )
 
 type pedidoStripe struct {
@@ -59,16 +64,13 @@ func novoCenarioCobranca(t *testing.T) *cenarioCobranca {
 	c := &cenarioCobranca{cenario: novoCenario(t), emails: make(chan emailEnviado, 5)}
 
 	limparPlano := func() {
-		executar(t, c.db, `UPDATE emissoes_mensais SET plano_id = NULL WHERE plano_id IN (SELECT id FROM planos WHERE stripe_price_id = $1)`, precoTesteCobranca)
-		executar(t, c.db, `DELETE FROM planos WHERE stripe_price_id = $1`, precoTesteCobranca)
+		executar(t, c.db, `UPDATE emissoes_mensais SET plano_id = NULL WHERE plano_id IN (SELECT id FROM planos WHERE preco_mensal_brl = $1)`, valorTesteCobranca)
+		executar(t, c.db, `DELETE FROM planos WHERE preco_mensal_brl = $1`, valorTesteCobranca)
 		executar(t, c.db, `DELETE FROM stripe_events WHERE stripe_event_id LIKE 'evt_teste_%'`)
 	}
 	limparPlano()
 	t.Cleanup(limparPlano)
-	executar(t, c.db, `
-		INSERT INTO planos (nome, tipo_empresa, emissoes_limite, preco_mensal_brl, preco_excedente_brl, stripe_price_id, ativo)
-		VALUES ($1, 'ME', 100, 1234.50, 0.50, $2, true)
-	`, planoTesteCobranca, precoTesteCobranca)
+	c.plano(planoTesteCobranca, "ME", precoTesteCobranca)
 
 	stripeFalso := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		bruto, _ := io.ReadAll(r.Body)
@@ -103,12 +105,26 @@ func novoCenarioCobranca(t *testing.T) *cenarioCobranca {
 	app := fiber.New()
 	app.Post("/v1/webhooks/stripe", handler.NewStripeWebhookHandler(segredoWebhook, c.db).
 		WithEmailService(servico).WithSiteURL(siteTeste).Handle)
-	cobranca := handler.NewBillingHandler(nil, billing.NewRepository(c.db), "", "", "", "", siteTeste)
+	cobranca := handler.NewBillingHandler(nil, billing.NewRepository(c.db), "", reservaBasic, reservaPro, "", siteTeste)
 	v1 := app.Group("/v1", auth.Middleware(auth.NewRepository(c.db)))
 	v1.Get("/billing/portal", cobranca.GetPortal)
 	v1.Post("/billing/checkout", cobranca.CreateCheckout)
 	c.app = app
 	return c
+}
+
+// plano grava um plano ativo. Tipo e preço vazios viram NULL.
+func (c *cenarioCobranca) plano(nome, tipo, preco string) (id uuid.UUID) {
+	c.t.Helper()
+	err := c.db.Pool().QueryRow(context.Background(), `
+		INSERT INTO planos (nome, tipo_empresa, emissoes_limite, preco_mensal_brl, preco_excedente_brl, stripe_price_id, ativo)
+		VALUES ($1, NULLIF($2, ''), 100, $3, 0.50, NULLIF($4, ''), true)
+		RETURNING id
+	`, nome, tipo, valorTesteCobranca, preco).Scan(&id)
+	if err != nil {
+		c.t.Fatalf("gravar plano: %v", err)
+	}
+	return id
 }
 
 // chave cria uma chave de API da empresa. A de MEI leva o id nas duas colunas.
@@ -156,12 +172,18 @@ func (c *cenarioCobranca) pedidoUnico() pedidoStripe {
 	return c.pedidos[0]
 }
 
-// recusar entrega ao webhook, assinado, o aviso do Stripe de pagamento recusado.
+// recusar simula o aviso do Stripe de pagamento recusado.
 func (c *cenarioCobranca) recusar(assinatura string) {
 	c.t.Helper()
-	corpo := fmt.Sprintf(`{"id":"evt_teste_%s","object":"event","type":"invoice.payment_failed","api_version":"2026-03-25.dahlia",
-		"data":{"object":{"id":"in_1","object":"invoice","amount_due":123450,
-		"parent":{"type":"subscription_details","subscription_details":{"subscription":%q}}}}}`, uuid.NewString(), assinatura)
+	c.avisar("invoice.payment_failed", fmt.Sprintf(`{"id":"in_1","object":"invoice","amount_due":123450,
+		"parent":{"type":"subscription_details","subscription_details":{"subscription":%q}}}`, assinatura))
+}
+
+// avisar entrega ao webhook um evento assinado, como o Stripe faz.
+func (c *cenarioCobranca) avisar(tipo, objeto string) {
+	c.t.Helper()
+	corpo := fmt.Sprintf(`{"id":"evt_teste_%s","object":"event","type":%q,"api_version":"2026-03-25.dahlia",
+		"data":{"object":%s}}`, uuid.NewString(), tipo, objeto)
 	assinado := webhook.GenerateTestSignedPayload(&webhook.UnsignedPayload{Payload: []byte(corpo), Secret: segredoWebhook})
 	req := httptest.NewRequest(http.MethodPost, "/v1/webhooks/stripe", strings.NewReader(corpo))
 	req.Header.Set("Stripe-Signature", assinado.Header)
@@ -268,12 +290,15 @@ func TestCheckout_VoltaParaPaginasDoSite(t *testing.T) {
 			c := novoCenarioCobranca(t)
 			u := c.novoUsuario("dono")
 			var chave string
+			slug := "pro"
 			if tipo == "MEI" {
+				c.plano("MEI Plus", "MEI", "price_teste_382_mei")
 				chave = c.chave(c.novoMEI(u, "MEI Um", "11111111000101"), true)
+				slug = "plus"
 			} else {
 				chave = c.chave(c.novaME(u, "ME Dois", "22222222000102"), false)
 			}
-			status, corpo := c.chamar(http.MethodPost, "/v1/billing/checkout", chave, map[string]string{"plano": "pro"})
+			status, corpo := c.chamar(http.MethodPost, "/v1/billing/checkout", chave, map[string]string{"plano": slug})
 			if status != http.StatusOK {
 				t.Fatalf("status = %d; corpo=%s", status, corpo)
 			}
@@ -283,6 +308,149 @@ func TestCheckout_VoltaParaPaginasDoSite(t *testing.T) {
 			}
 			if got := p.campos.Get("cancel_url"); got != siteTeste+"/billing/cancelado" {
 				t.Errorf("cancelado = %q", got)
+			}
+		})
+	}
+}
+
+// empresaDoTipo cria a empresa e a chave dela. "migrada" é a ME que veio de MEI e
+// continua usando a chave antiga.
+func (c *cenarioCobranca) empresaDoTipo(tipo string) (empresaTeste, string) {
+	c.t.Helper()
+	u := c.novoUsuario("dono")
+	switch tipo {
+	case "MEI", "migrada":
+		e := c.novoMEI(u, "MEI Um", "11111111000101")
+		if tipo == "migrada" {
+			executar(c.t, c.db, `UPDATE empresas SET tipo = 'ME' WHERE id = $1`, e.id)
+		}
+		return e, c.chave(e, true)
+	default:
+		e := c.novaME(u, "Empresa Dois", "22222222000102")
+		executar(c.t, c.db, `UPDATE empresas SET tipo = $1 WHERE id = $2`, tipo, e.id)
+		return e, c.chave(e, false)
+	}
+}
+
+// O plano precisa ser do tipo da empresa. O slug "basic" é o MEI Plus e o "pro" é o
+// ME Pro; os dois têm preço reserva no ambiente.
+func TestCheckout_ConfereOTipoDoPlano(t *testing.T) {
+	const semPlano = "fora do banco"
+	casos := []struct {
+		nome, empresa, slug, tipoDoPlano, preco string
+		erro                                    string // vazio = abre o checkout
+		precoCobrado                            string
+	}{
+		{"ME com plano de MEI", "ME", "basic", "MEI", "price_a", "PLANO_DE_OUTRO_TIPO", ""},
+		{"EPP com plano de MEI", "EPP", "basic", "MEI", "price_a", "PLANO_DE_OUTRO_TIPO", ""},
+		{"ME com plano antigo sem tipo", "ME", "basic", "", "price_a", "PLANO_DE_OUTRO_TIPO", ""},
+		{"ME que veio de MEI com plano de MEI", "migrada", "basic", "MEI", "price_a", "PLANO_DE_OUTRO_TIPO", ""},
+		{"MEI com plano de ME", "MEI", "pro", "ME", "price_a", "PLANO_DE_OUTRO_TIPO", ""},
+		{"reserva: ME com plano de MEI", "ME", "basic", "MEI", "", "PLANO_DE_OUTRO_TIPO", ""},
+		{"reserva: MEI com plano de ME", "MEI", "pro", "ME", "", "PLANO_DE_OUTRO_TIPO", ""},
+		{"reserva: plano fora do banco", "ME", "pro", semPlano, "", "VALIDATION_ERROR", ""},
+		{"plano sem preço e sem reserva", "ME", "me-pro", "ME", "", "VALIDATION_ERROR", ""},
+		{"slug desconhecido", "ME", "nao-existe", "ME", "price_a", "VALIDATION_ERROR", ""},
+
+		{"EPP com plano de ME", "EPP", "pro", "ME", "price_a", "", "price_a"},
+		{"ME que veio de MEI com plano de ME", "migrada", "pro", "ME", "price_a", "", "price_a"},
+		{"MEI com plano antigo sem tipo", "MEI", "basic", "", "price_a", "", "price_a"},
+		{"MEI com plano ALL", "MEI", "pro", "ALL", "price_a", "", "price_a"},
+		{"ME com plano ALL", "ME", "basic", "ALL", "price_a", "", "price_a"},
+		{"reserva: ME com plano de ME", "ME", "pro", "ME", "", "", reservaPro},
+		{"reserva: MEI com plano de MEI", "MEI", "basic", "MEI", "", "", reservaBasic},
+	}
+	for _, caso := range casos {
+		t.Run(caso.nome, func(t *testing.T) {
+			c := novoCenarioCobranca(t)
+			executar(t, c.db, `DELETE FROM planos WHERE preco_mensal_brl = $1`, valorTesteCobranca)
+			if caso.tipoDoPlano != semPlano {
+				nome := planoTesteCobranca
+				if caso.slug == "basic" {
+					nome = "MEI Plus"
+				}
+				c.plano(nome, caso.tipoDoPlano, caso.preco)
+			}
+			_, chave := c.empresaDoTipo(caso.empresa)
+			status, corpo := c.chamar(http.MethodPost, "/v1/billing/checkout", chave, map[string]string{"plano": caso.slug})
+			if caso.erro != "" {
+				if status != http.StatusUnprocessableEntity || !strings.Contains(corpo, caso.erro) {
+					t.Errorf("status = %d, quero 422 %s; corpo=%s", status, caso.erro, corpo)
+				}
+				if len(c.pedidos) != 0 {
+					t.Error("plano recusado não pode chamar o Stripe")
+				}
+				return
+			}
+			if status != http.StatusOK {
+				t.Fatalf("status = %d, quero 200; corpo=%s", status, corpo)
+			}
+			if got := c.pedidoUnico().campos.Get("line_items[0][price]"); got != caso.precoCobrado {
+				t.Errorf("preço = %q, quero %q", got, caso.precoCobrado)
+			}
+		})
+	}
+}
+
+// Sem conseguir ler o plano não há checkout, nem pelo preço reserva.
+func TestCheckout_FalhaAoLerOPlanoNaoChamaOStripe(t *testing.T) {
+	c := novoCenarioCobranca(t)
+	_, chave := c.empresaDoTipo("ME")
+	executar(t, c.db, `ALTER TABLE planos RENAME COLUMN stripe_price_id TO stripe_price_id_fora`)
+	voltar := sync.OnceFunc(func() {
+		executar(t, c.db, `ALTER TABLE planos RENAME COLUMN stripe_price_id_fora TO stripe_price_id`)
+	})
+	t.Cleanup(voltar)
+	status, corpo := c.chamar(http.MethodPost, "/v1/billing/checkout", chave, map[string]string{"plano": "pro"})
+	voltar()
+	if status != http.StatusInternalServerError || len(c.pedidos) != 0 {
+		t.Errorf("status = %d com %d pedidos ao Stripe, quero 500 e nenhum; corpo=%s", status, len(c.pedidos), corpo)
+	}
+}
+
+// Quem paga pelo checkout da API sai do grátis: os dados que foram na assinatura
+// voltam no aviso do Stripe, e o webhook ativa o plano da empresa certa.
+func TestCheckout_AssinaturaPagaAtivaOPlano(t *testing.T) {
+	for _, tipo := range []string{"MEI", "ME", "EPP", "migrada"} {
+		t.Run(tipo, func(t *testing.T) {
+			c := novoCenarioCobranca(t)
+			plano := c.plano("MEI Plus", "ALL", "price_teste_382_todos")
+			e, chave := c.empresaDoTipo(tipo)
+			status, corpo := c.chamar(http.MethodPost, "/v1/billing/checkout", chave, map[string]string{"plano": "plus"})
+			if status != http.StatusOK {
+				t.Fatalf("status = %d; corpo=%s", status, corpo)
+			}
+
+			ler := func(prefixo string) map[string]string {
+				dados := map[string]string{}
+				for campo, v := range c.pedidoUnico().campos {
+					if nome, ok := strings.CutPrefix(campo, prefixo+"["); ok {
+						dados[strings.TrimSuffix(nome, "]")] = v[0]
+					}
+				}
+				return dados
+			}
+			daSessao, daAssinatura := ler("metadata"), ler("subscription_data[metadata]")
+			if !maps.Equal(daSessao, daAssinatura) {
+				t.Errorf("sessão levou %v e a assinatura levou %v", daSessao, daAssinatura)
+			}
+			if daAssinatura["plano_id"] != plano.String() {
+				t.Errorf("plano_id da assinatura = %q, quero %s", daAssinatura["plano_id"], plano)
+			}
+
+			// Sem os itens, o plano só pode vir dos dados que o checkout enviou.
+			dados, err := json.Marshal(daAssinatura)
+			if err != nil {
+				t.Fatal(err)
+			}
+			c.avisar("customer.subscription.created", fmt.Sprintf(
+				`{"id":"sub_nova","object":"subscription","status":"active","items":{"object":"list","data":[]},"metadata":%s}`, dados))
+			if n := contar(t, c.db, `
+				SELECT COUNT(*) FROM emissoes_mensais
+				WHERE empresa_id = $1 AND plano_id = $2
+				  AND stripe_subscription_id = 'sub_nova' AND stripe_subscription_status = 'active'
+			`, e.id, plano); n != 1 {
+				t.Errorf("a empresa ficou com %d linhas no plano pago, quero 1", n)
 			}
 		})
 	}
