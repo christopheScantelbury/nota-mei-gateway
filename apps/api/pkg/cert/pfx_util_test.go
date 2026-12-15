@@ -206,8 +206,6 @@ func TestLerA1_ChaveSemCertificado(t *testing.T) {
 	}
 }
 
-// Dois certificados diferentes com a mesma chave: não dá para saber qual é o do titular,
-// e o arquivo é recusado na leitura e ao guardar. Uma cópia do mesmo certificado não conta.
 // Uma renovação pode manter a chave e o arquivo trazer o certificado antigo e o novo.
 func TestLerA1_MaisDeUmCertificadoDaChave(t *testing.T) {
 	chaveAC, ac := parDeTeste(t, "AC DE TESTE")
