@@ -83,14 +83,16 @@ func (s *Seeder) Seed(ctx context.Context) (*SeedResult, error) {
 	// 3. Ensure a Trial emissoes_mensais row exists for the current month.
 	//    No conflict target: the table has UNIQUE(mei_id, competencia) and
 	//    UNIQUE(empresa_id, competencia), and a re-seed hits both.
+	planoID, err := buscarPlanoTrialMEI(ctx, tx)
+	if err != nil {
+		return nil, fmt.Errorf("seed: %w", err)
+	}
 	competencia := time.Now().UTC().Format("2006-01")
 	_, err = tx.Exec(ctx, `
 		INSERT INTO emissoes_mensais (mei_id, empresa_id, plano_id, competencia, total_emitidas)
-		SELECT $1, $2,
-		       (SELECT id FROM planos WHERE nome = 'Trial' LIMIT 1),
-		       $3, 0
+		VALUES ($1, $2, $3, $4, 0)
 		ON CONFLICT DO NOTHING
-	`, meiID, empresaID, competencia)
+	`, meiID, empresaID, planoID, competencia)
 	if err != nil {
 		return nil, fmt.Errorf("seed: upsert emissoes_mensais: %w", err)
 	}

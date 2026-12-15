@@ -256,10 +256,7 @@ func (r *Repository) RegisterMEI(ctx context.Context, p RegisterMEIParams) (*Reg
 		return nil, err
 	}
 
-	var planID uuid.UUID
-	err = tx.QueryRow(ctx,
-		`SELECT id FROM planos WHERE nome = 'Trial' AND ativo = true LIMIT 1`,
-	).Scan(&planID)
+	planID, err := buscarPlanoTrialMEI(ctx, tx)
 	if err != nil {
 		return nil, err
 	}

@@ -78,8 +78,8 @@ jobs:
       RECEITA_API_URL: https://homologacao.nfse.gov.br/m/app/api/recepcionar-lote-rps/v1
       API_BASE_URL: http://localhost:8080
       AWS_REGION: sa-east-1
-      STRIPE_SECRET_KEY: ${{ secrets.STRIPE_SECRET_KEY_TEST }}
-      STRIPE_WEBHOOK_SECRET: ${{ secrets.STRIPE_WEBHOOK_SECRET_TEST }}
+      # As chaves do Stripe ficam só no step "Start API server": nenhum outro step
+      # precisa delas, e o que está aqui é visível para todo código de teste.
       STRIPE_PRICE_STARTER: price_1TT2gTHImHeWw3exWO3O5V4m
       STRIPE_PRICE_BASIC: price_1TT2gUHImHeWw3exmsVBCE8F
       STRIPE_PRICE_PRO: price_1TT2gVHImHeWw3exmF1hu0Qt
@@ -122,6 +122,21 @@ jobs:
           done
           psql -v ON_ERROR_STOP=1 -f supabase/seed.sql
 
+      # ── Testes de integração no banco ─────────────────────────────────────
+      # Rodam a consulta de verdade num banco à parte (cópia do migrado), porque
+      # mudam a tabela planos e não podem afetar o E2E. Ver #326.
+      - name: Testes de integração (Postgres)
+        working-directory: apps/api
+        env:
+          PGPASSWORD: postgres
+          PGHOST: localhost
+          PGUSER: postgres
+          TEST_DATABASE_URL: postgresql://postgres:postgres@localhost:5432/integracao
+        run: |
+          set -euo pipefail
+          createdb -T postgres integracao
+          go test -count=1 -v -tags=integracao ./tests/integracao/
+
       # ── Build & start API ─────────────────────────────────────────────────
       - name: Build API server
         working-directory: apps/api
@@ -163,7 +178,8 @@ jobs:
         working-directory: apps/api
         run: |
           set -o pipefail
-          go test -v -timeout=5m -tags=e2e ./tests/e2e/ 2>&1 | tee /tmp/e2e-report.txt
+          # -count=1: sem isso o Go repete o resultado guardado no cache, sem chamar a API.
+          go test -count=1 -v -timeout=5m -tags=e2e ./tests/e2e/ 2>&1 | tee /tmp/e2e-report.txt
         env:
           E2E_API_URL: http://localhost:8080
 
