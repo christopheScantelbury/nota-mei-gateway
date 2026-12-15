@@ -21,6 +21,25 @@ export interface SmtpMensagem {
   html: string
 }
 
+/**
+ * Recusa do servidor SMTP: só a etapa e o código ("550" ou "550 5.1.1"). O texto
+ * da resposta fica de fora, porque pode repetir o endereço do destinatário.
+ */
+export class ErroSmtp extends Error {
+  readonly codigo: string
+  constructor(readonly etapa: string, resposta: string) {
+    const m = resposta.match(/^(\d{3})(?:[ -](\d\.\d{1,3}\.\d{1,3})\b)?/)
+    const codigo = m ? [m[1], m[2]].filter(Boolean).join(' ') : ''
+    super(`SMTP ${etapa}: ${codigo || 'resposta inválida'}`)
+    this.name = 'ErroSmtp'
+    this.codigo = codigo
+  }
+}
+
+function erroTimeout(): Error {
+  return Object.assign(new Error('timeout SMTP'), { code: 'ETIMEDOUT' })
+}
+
 function enderecoDe(addr: string): string {
   const m = addr.match(/<([^>]+)>/)
   return (m ? m[1] : addr).trim()
@@ -105,12 +124,12 @@ export async function enviarSmtp(cfg: SmtpConfig, m: SmtpMensagem, timeoutMs = 2
   const msgId = `<${Date.now()}.${Math.random().toString(36).slice(2)}.relay@${dominio}>`
 
   let sock: net.Socket | tls.TLSSocket = net.connect({ host: cfg.host, port: cfg.port })
-  sock.setTimeout(timeoutMs, () => sock.destroy(new Error('timeout SMTP')))
+  sock.setTimeout(timeoutMs, () => sock.destroy(erroTimeout()))
   const leitor = new Leitor(sock)
 
   const esperar = async (codigo: string, etapa: string) => {
     const r = await leitor.ler()
-    if (!r.startsWith(codigo)) throw new Error(`SMTP ${etapa}: ${r.slice(0, 200)}`)
+    if (!r.startsWith(codigo)) throw new ErroSmtp(etapa, r)
     return r
   }
   const cmd = async (linha: string, codigo: string, etapa: string) => {
@@ -122,13 +141,13 @@ export async function enviarSmtp(cfg: SmtpConfig, m: SmtpMensagem, timeoutMs = 2
     await new Promise<void>((res, rej) => { sock.once('connect', res); sock.once('error', rej) })
     await esperar('220', 'saudação')
     const ehlo = await cmd(`EHLO ${dominio}`, '250', 'EHLO')
-    if (!/STARTTLS/i.test(ehlo)) throw new Error('servidor sem STARTTLS')
+    if (!/STARTTLS/i.test(ehlo)) throw new ErroSmtp('STARTTLS', '')
     await cmd('STARTTLS', '220', 'STARTTLS')
 
     const seguro = tls.connect({ socket: sock as net.Socket, servername: cfg.host, minVersion: 'TLSv1.2' })
     leitor.anexar(seguro)
     await new Promise<void>((res, rej) => { seguro.once('secureConnect', res); seguro.once('error', rej) })
-    seguro.setTimeout(timeoutMs, () => seguro.destroy(new Error('timeout SMTP')))
+    seguro.setTimeout(timeoutMs, () => seguro.destroy(erroTimeout()))
     sock = seguro
 
     await cmd(`EHLO ${dominio}`, '250', 'EHLO (TLS)')
