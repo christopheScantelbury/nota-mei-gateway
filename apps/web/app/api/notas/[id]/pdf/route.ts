@@ -1,7 +1,14 @@
 import { NextResponse } from 'next/server'
 import { createClient } from '@/lib/supabase/server'
+import { SESSAO_EXPIRADA } from '@/lib/notas/cancelamento'
 
 const API_BASE = process.env.NEXT_PUBLIC_API_URL ?? 'https://api.emitirnotafacil.com.br'
+
+// O PDF abre em outra aba: o erro é uma frase legível, não JSON (#339).
+const erro = (status: number, texto: string) =>
+  new NextResponse(texto, { status, headers: { 'Content-Type': 'text/plain; charset=utf-8' } })
+
+const INDISPONIVEL = 'Não foi possível abrir o PDF agora. Feche esta aba e tente de novo em alguns minutos.'
 
 // Proxies GET /v1/nfse/:id/pdf forwarding the user's Supabase JWT. The backend
 // either 3xx-redirects to a presigned S3 URL / public consulta page (no auth
@@ -10,12 +17,18 @@ const API_BASE = process.env.NEXT_PUBLIC_API_URL ?? 'https://api.emitirnotafacil
 export async function GET(_req: Request, { params }: { params: { id: string } }) {
   const supabase = createClient()
   const { data: { session } } = await supabase.auth.getSession()
-  if (!session) return NextResponse.json({ error: 'UNAUTHORIZED' }, { status: 401 })
+  if (!session) return erro(401, SESSAO_EXPIRADA)
 
-  const backendRes = await fetch(`${API_BASE}/v1/nfse/${params.id}/pdf`, {
-    headers: { Authorization: `Bearer ${session.access_token}` },
-    redirect: 'manual',
-  })
+  let backendRes: Response
+  try {
+    backendRes = await fetch(`${API_BASE}/v1/nfse/${params.id}/pdf`, {
+      headers: { Authorization: `Bearer ${session.access_token}` },
+      redirect: 'manual',
+    })
+  } catch (err) {
+    console.error('[api/notas/pdf] API inacessível', err)
+    return erro(503, INDISPONIVEL)
+  }
 
   // Backend redirected to a presigned S3 URL or the public consultation page.
   if (backendRes.status >= 300 && backendRes.status < 400) {
@@ -23,12 +36,10 @@ export async function GET(_req: Request, { params }: { params: { id: string } })
     if (location) return NextResponse.redirect(location)
   }
 
+  if (backendRes.status === 401) return erro(401, SESSAO_EXPIRADA)
   if (!backendRes.ok) {
-    const body = await backendRes.json().catch(() => ({}))
-    return NextResponse.json(
-      { message: (body as { message?: string }).message ?? 'Falha ao obter PDF' },
-      { status: backendRes.status },
-    )
+    const body = (await backendRes.json().catch(() => ({}))) as { message?: string }
+    return erro(backendRes.status, body.message ? `Não foi possível abrir o PDF: ${body.message}.` : INDISPONIVEL)
   }
 
   // Backend streamed the PDF bytes directly.

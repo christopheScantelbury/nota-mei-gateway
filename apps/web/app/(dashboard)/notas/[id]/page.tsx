@@ -2,6 +2,7 @@ import Link from 'next/link'
 import { notFound, redirect } from 'next/navigation'
 import { createClient } from '@/lib/supabase/server'
 import StatusBadge from '@/components/ui/StatusBadge'
+import { cancelamentoNoPainel } from '@/lib/notas/cancelamento'
 import { situacaoErroTemporario, TEXTO_ERRO_TEMPORARIO } from '@/lib/notas/erro-temporario'
 import NotaStatusPoller from '@/components/dashboard/NotaStatusPoller'
 import NotaTimeline from '@/components/dashboard/NotaTimeline'
@@ -9,9 +10,9 @@ import CancelarNotaButton from '@/components/dashboard/CancelarNotaButton'
 import WebhookDeliveryLog from '@/components/dashboard/WebhookDeliveryLog'
 import EnviarNotaEmail from '@/components/dashboard/EnviarNotaEmail'
 import ISSBadge from '@/components/nota/ISSBadge'
-import SubstituicaoDeadline from '@/components/nota/SubstituicaoDeadline'
 import ISSRecolhimentoCard from '@/components/nota/ISSRecolhimentoCard'
 import { AcoesDaNota }  from './components/AcoesDaNota'
+import { SubstituicaoIndisponivel } from './components/SubstituicaoIndisponivel'
 import { ErroRejeicao } from '@/app/(dashboard)/notas/nova/components/ErroRejeicao'
 import type { Nota } from '@/lib/types'
 import { formatBRL, formatDoc, formatCompetencia } from '@/lib/format'
@@ -38,22 +39,22 @@ export default async function NotaDetailPage({
   } = await supabase.auth.getUser()
   if (!user) redirect('/login')
 
-  // Determine if ME/EPP or MEI
-  const { data: empresa } = await supabase
-    .from('empresas')
-    .select('id, tipo')
-    .eq('id', user.id)
-    .single()
-
-  // ME/EPP notes are linked by empresa_id; for MEI, RLS handles isolation automatically
-  let notaQuery = supabase.from('notas_fiscais').select('*').eq('id', params.id)
-  if (empresa) {
-    notaQuery = notaQuery.eq('empresa_id', empresa.id)
-  }
-
-  const { data: nota } = await notaQuery.single<Nota>()
+  // A RLS só devolve notas das empresas do usuário.
+  const { data: nota } = await supabase
+    .from('notas_fiscais')
+    .select('*')
+    .eq('id', params.id)
+    .single<Nota>()
 
   if (!nota) notFound()
+
+  // MEI ou ME/EPP: vale a empresa que emitiu a nota. Procurar por id = usuário não
+  // acha a ME cadastrada como ME, que tem id próprio, e a tratava como MEI (#339).
+  const { data: empresa } = await supabase
+    .from('empresas')
+    .select('tipo')
+    .eq('id', nota.empresa_id ?? user.id)
+    .maybeSingle<{ tipo: string }>()
 
   const empresaTipo = empresa?.tipo ?? 'MEI'
   // E-mail do tomador para o botão "Enviar por e-mail" (pedido original ou envio automático).
@@ -63,13 +64,18 @@ export default async function NotaDetailPage({
   }
   const emailTomador = extras.auto_email_destino ?? extras.dados_emissao?.tomador?.email ?? ''
 
+  const notaAcoes = {
+    id: nota.id,
+    numero_rps: nota.numero_rps,
+    status: nota.status,
+    emitida_em: nota.emitida_em,
+    tomador_tipo: (nota as any).tomador_tipo,
+  }
+
   // For ME/EPP, cancellation is handled by AcoesDaNota modal
   const canCancel = nota.status === 'AUTORIZADA' && empresaTipo === 'MEI'
   const hasXML    = nota.status === 'AUTORIZADA' || nota.status === 'CANCELADA'
   const hasPDF    = nota.status === 'AUTORIZADA'
-  const abrirModal = (searchParams.acao === 'cancelar' || searchParams.acao === 'substituir')
-    ? (searchParams.acao as 'cancelar' | 'substituir')
-    : undefined
 
   return (
     <div className="p-4 sm:p-8 max-w-3xl">
@@ -99,14 +105,17 @@ export default async function NotaDetailPage({
           <NotaStatusPoller notaId={nota.id} status={nota.status} />
           {/* ME-42: ISS recolhimento badge */}
           <ISSBadge regime={nota.regime_tributario} issRetido={nota.iss_retido} />
-          {/* ME-43: substitution deadline countdown */}
-          <SubstituicaoDeadline
-            status={nota.status}
-            emitidaEm={nota.emitida_em}
-            regime={nota.regime_tributario}
-          />
         </div>
       </div>
+
+      {/* Links antigos de "Substituir" (#339) */}
+      {searchParams.acao === 'substituir' && (
+        <SubstituicaoIndisponivel
+          notaId={nota.id}
+          status={nota.status}
+          cancelamento={cancelamentoNoPainel(notaAcoes, empresaTipo)}
+        />
+      )}
 
       {/* Rejeição SEFIN — componente rico com ação de correção */}
       {nota.status === 'REJEITADA' && (
@@ -208,17 +217,11 @@ export default async function NotaDetailPage({
         />
       )}
 
-      {/* ME/EPP actions (cancel / substitute with deadline display) */}
+      {/* Ações de ME/EPP: cancelar, com prazo, e como corrigir a nota */}
       <AcoesDaNota
-        nota={{
-          id: nota.id,
-          numero_rps: nota.numero_rps,
-          status: nota.status,
-          emitida_em: nota.emitida_em,
-          tomador_tipo: (nota as any).tomador_tipo,
-        }}
+        nota={notaAcoes}
         empresaTipo={empresaTipo}
-        abrirModal={abrirModal}
+        abrirCancelamento={searchParams.acao === 'cancelar'}
       />
 
       {/* Actions */}

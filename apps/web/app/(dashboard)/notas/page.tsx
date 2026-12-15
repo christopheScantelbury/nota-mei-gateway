@@ -7,7 +7,6 @@ import StatusBadge from '@/components/ui/StatusBadge'
 import NotasFilterBar from '@/components/dashboard/NotasFilterBar'
 import ExportCSVButton from '@/components/dashboard/ExportCSVButton'
 import ISSBadge from '@/components/nota/ISSBadge'
-import SubstituicaoDeadline from '@/components/nota/SubstituicaoDeadline'
 import { EmptyStateME } from './components/EmptyStateME'
 import { NotaActionsMenu } from './components/NotaActionsMenu'
 import type { Nota, NotaStatus } from '@/lib/types'
@@ -113,6 +112,14 @@ export default async function NotasPage({
 
   const { data: notas, count } = await query.returns<Nota[]>()
 
+  // Tipo da empresa que emitiu cada nota, para as ações do menu. A consulta acima
+  // (id = usuário) não acha a ME cadastrada como ME, que tem id próprio (#339).
+  const { data: empresas } = await supabase
+    .from('empresas')
+    .select('id, tipo')
+    .returns<{ id: string; tipo: string }[]>()
+  const tipoDaEmpresa = new Map<string | null, string>(empresas?.map(e => [e.id, e.tipo]))
+
   const totalPages = Math.ceil((count ?? 0) / PAGE_SIZE)
   const rows = notas ?? []
 
@@ -183,11 +190,6 @@ export default async function NotasPage({
                 <div className="flex flex-wrap items-center gap-1.5 mb-3">
                   <StatusBadge status={n.status} erroCodigo={n.erro_codigo} />
                   <ISSBadge regime={n.regime_tributario} issRetido={n.iss_retido} compact />
-                  <SubstituicaoDeadline
-                    status={n.status}
-                    emitidaEm={n.emitida_em}
-                    regime={n.regime_tributario}
-                  />
                 </div>
 
                 {/* Footer row: competência/date + actions */}
@@ -208,7 +210,7 @@ export default async function NotasPage({
                         emitida_em: n.emitida_em,
                         tomador_tipo: (n as any).tomador_tipo,
                       }}
-                      empresaTipo={empresa?.tipo ?? 'MEI'}
+                      empresaTipo={tipoDaEmpresa.get(n.empresa_id) ?? 'MEI'}
                     />
                   </div>
                 </div>
@@ -260,12 +262,6 @@ export default async function NotasPage({
                         <StatusBadge status={n.status} erroCodigo={n.erro_codigo} />
                         {/* ME-42: ISS recolhimento badge (compact) */}
                         <ISSBadge regime={n.regime_tributario} issRetido={n.iss_retido} compact />
-                        {/* ME-43: substitution deadline (compact) */}
-                        <SubstituicaoDeadline
-                          status={n.status}
-                          emitidaEm={n.emitida_em}
-                          regime={n.regime_tributario}
-                        />
                       </div>
                     </td>
                     <td className="px-4 py-3 text-text-2">{formatDate(n.emitida_em ?? n.created_at)}</td>
@@ -281,7 +277,7 @@ export default async function NotasPage({
                             emitida_em: n.emitida_em,
                             tomador_tipo: (n as any).tomador_tipo,
                           }}
-                          empresaTipo={empresa?.tipo ?? 'MEI'}
+                          empresaTipo={tipoDaEmpresa.get(n.empresa_id) ?? 'MEI'}
                         />
                       </div>
                     </td>

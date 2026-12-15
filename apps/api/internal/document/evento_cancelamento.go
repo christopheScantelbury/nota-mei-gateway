@@ -15,6 +15,7 @@ import (
 	"fmt"
 	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 // ── XML types per pedRegEvento_v1.01.xsd ──────────────────────────────────────
@@ -95,9 +96,10 @@ func BuildCancelamentoEvent(p CancelamentoParams) ([]byte, error) {
 		return nil, fmt.Errorf("cancelamento: CNPJ inválido")
 	}
 	motivo := strings.TrimSpace(p.DescricaoMotivo)
-	if len(motivo) < MinXMotivoLen || len(motivo) > MaxXMotivoLen {
+	// TSMotivo conta caracteres, não bytes: "é" vale 1.
+	if n := utf8.RuneCountInString(motivo); n < MinXMotivoLen || n > MaxXMotivoLen {
 		return nil, fmt.Errorf("cancelamento: xMotivo deve ter entre %d e %d caracteres (recebi %d)",
-			MinXMotivoLen, MaxXMotivoLen, len(motivo))
+			MinXMotivoLen, MaxXMotivoLen, n)
 	}
 	if p.CodigoJustif != CMotivoCancErroEmissao &&
 		p.CodigoJustif != CMotivoCancNaoPrestado &&
