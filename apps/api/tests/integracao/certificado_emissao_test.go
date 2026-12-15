@@ -308,10 +308,10 @@ func TestCertificado_Titular(t *testing.T) {
 	}
 }
 
-// Par de chave incompatível e certificado vencido são recusados sem mexer na conta: no
+// Par de chave incompatível, dois certificados com a mesma chave e certificado vencido são recusados sem mexer na conta: no
 // cadastro, com a chave ainda não ativada, e depois, pela conta e pela chave. No último
 // dia de validade, o certificado ainda é aceito.
-func TestCertificado_ParIncompativelOuVencido(t *testing.T) {
+func TestCertificado_ArquivoRecusado(t *testing.T) {
 	s := novoCenarioChave(t)
 	conta, chave, codigo := s.cadastro(t)
 	dia := func(validade time.Duration) string {
@@ -328,6 +328,7 @@ func TestCertificado_ParIncompativelOuVencido(t *testing.T) {
 				pfx           []byte
 			}{
 				{"INVALID_CERTIFICATE", "O arquivo está inválido ou incompleto", pfxParTrocado(t, cnpjTeste)},
+				{"INVALID_CERTIFICATE", "O arquivo traz mais de um certificado", pfxReemitido(t, cnpjTeste)},
 				{"CERTIFICADO_VENCIDO", "Este certificado venceu em " + dia(vencido), pfxDeTeste(t, cnpjTeste, vencido)},
 			} {
 				status, corpo := s.enviarCert(t, credencial, c.pfx)

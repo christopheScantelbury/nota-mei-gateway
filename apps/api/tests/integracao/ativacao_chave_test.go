@@ -60,6 +60,27 @@ func pfxParTrocado(t *testing.T, cnpj string) []byte {
 	return pfxDe(t, outra, folha)
 }
 
+// pfxReemitido traz dois certificados diferentes da mesma chave.
+func pfxReemitido(t *testing.T, cnpj string) []byte {
+	t.Helper()
+	chave, atual := certCom(t, "EMPRESA DE TESTE:"+cnpj, 48*time.Hour)
+	modelo := &x509.Certificate{SerialNumber: big.NewInt(1), Subject: atual.Subject,
+		NotBefore: time.Now().Add(-72 * time.Hour), NotAfter: time.Now().Add(24 * time.Hour)}
+	der, err := x509.CreateCertificate(rand.Reader, modelo, modelo, &chave.PublicKey, chave)
+	if err != nil {
+		t.Fatal(err)
+	}
+	anterior, err := x509.ParseCertificate(der)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pfx, err := pkcs12.Modern.Encode(chave, atual, []*x509.Certificate{anterior}, senhaPFX)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return pfx
+}
+
 func certCom(t *testing.T, nome string, validade time.Duration) (*rsa.PrivateKey, *x509.Certificate) {
 	t.Helper()
 	chave, err := rsa.GenerateKey(rand.Reader, 2048)

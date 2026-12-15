@@ -145,8 +145,13 @@ func (h *CertificateHandler) Renew(c *fiber.Ctx) error {
 			"O arquivo está inválido ou incompleto: a chave privada não corresponde ao certificado. "+
 				"Exporte de novo o e-CNPJ A1 com a chave privada e envie outra vez")
 	}
+	if errors.Is(err, cert.ErrMaisDeUmCertificado) {
+		return recusarCertificado(c, "INVALID_CERTIFICATE",
+			"O arquivo traz mais de um certificado com a mesma chave. "+
+				"Exporte só o e-CNPJ A1 atual, com a chave privada, e envie outra vez")
+	}
 	if err != nil {
-		return recusarCertificado(c, "INVALID_CERTIFICATE", "Certificado inválido ou senha incorreta: "+err.Error())
+		return recusarArquivo(c, contaID, err)
 	}
 	if a1.CNPJ == "" {
 		return recusarCertificado(c, "CERTIFICADO_SEM_CNPJ",
@@ -168,7 +173,7 @@ func (h *CertificateHandler) Renew(c *fiber.Ctx) error {
 	ref, err := h.certProvider.StoreCert(c.Context(), prefixo+contaID.String()+"/"+uuid.NewString(), pfxData, password)
 	if err != nil {
 		if isCertParseError(err) {
-			return recusarCertificado(c, "INVALID_CERTIFICATE", "Certificado inválido ou senha incorreta: "+err.Error())
+			return recusarArquivo(c, contaID, err)
 		}
 		log.Ctx(c.Context()).Error().Err(err).Str("conta_id", contaID.String()).Msg("certificado não foi guardado")
 		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{
@@ -205,6 +210,13 @@ func (h *CertificateHandler) Renew(c *fiber.Ctx) error {
 
 // horaDeBrasilia é fixa porque o Brasil não tem horário de verão desde 2019.
 var horaDeBrasilia = time.FixedZone("BRT", -3*60*60)
+
+// recusarArquivo responde que o arquivo não abriu. O erro técnico fica só no log.
+func recusarArquivo(c *fiber.Ctx, contaID uuid.UUID, err error) error {
+	log.Ctx(c.UserContext()).Warn().Err(err).Str("conta_id", contaID.String()).Msg("arquivo do certificado não abriu")
+	return recusarCertificado(c, "INVALID_CERTIFICATE",
+		"Certificado inválido ou senha incorreta. Confira a senha e se o arquivo é o e-CNPJ A1 (.pfx) com a chave privada")
+}
 
 func recusarCertificado(c *fiber.Ctx, codigo, mensagem string) error {
 	return c.Status(fiber.StatusUnprocessableEntity).JSON(fiber.Map{

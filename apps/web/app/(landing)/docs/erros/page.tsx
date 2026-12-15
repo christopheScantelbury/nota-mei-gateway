@@ -96,8 +96,8 @@ export default function ErrosPage() {
     {
       code: 'INVALID_CERTIFICATE',
       http: 422,
-      desc: 'O arquivo não abriu com a senha enviada, ou a chave privada dele não corresponde ao certificado. Ele não foi guardado.',
-      fix: 'Confira a senha. Se ela está certa, exporte de novo o e-CNPJ A1 (.pfx) com a chave privada.',
+      desc: 'O arquivo não abriu com a senha enviada, a chave privada dele não corresponde ao certificado, ou há mais de um certificado para a mesma chave. Ele não foi guardado.',
+      fix: 'Confira a senha. Se ela está certa, exporte de novo só o e-CNPJ A1 (.pfx) atual, com a chave privada.',
     },
     {
       code: 'INSCRICAO_MUNICIPAL_OBRIGATORIA',

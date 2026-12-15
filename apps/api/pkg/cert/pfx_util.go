@@ -32,6 +32,10 @@ func (a A1) Vencido(agora time.Time) bool { return agora.After(a.ValidoAte) }
 // certificados dele: a assinatura feita com esse par não seria válida.
 var ErrChaveSemCertificado = errors.New("a chave privada não corresponde a nenhum certificado do arquivo")
 
+// ErrMaisDeUmCertificado indica que certificados diferentes do arquivo têm a mesma chave,
+// como numa reemissão que a manteve: não dá para saber qual é o do titular.
+var ErrMaisDeUmCertificado = errors.New("mais de um certificado do arquivo corresponde à chave privada")
+
 // LerA1 abre o PFX em memória e devolve o CNPJ e a validade do certificado do titular.
 // A chave privada não sai daqui.
 func LerA1(pfx []byte, senha string) (A1, error) {
@@ -44,7 +48,8 @@ func LerA1(pfx []byte, senha string) (A1, error) {
 
 // abrirPFX devolve a chave privada e os certificados do arquivo, o do titular na frente.
 // A biblioteca supõe que ele é o primeiro, mas alguns arquivos trazem a cadeia antes.
-// Sem um certificado que corresponda à chave, devolve ErrChaveSemCertificado.
+// A chave tem de corresponder a um só certificado: nenhum dá ErrChaveSemCertificado, e
+// dois diferentes dão ErrMaisDeUmCertificado. Cópias do mesmo certificado são aceitas.
 func abrirPFX(pfx []byte, senha string) (chave any, certs []*x509.Certificate, err error) {
 	chave, primeiro, demais, err := pkcs12.DecodeChain(pfx, senha)
 	if err != nil {
@@ -64,6 +69,11 @@ func abrirPFX(pfx []byte, senha string) (chave any, certs []*x509.Certificate, e
 		return nil, nil, ErrChaveSemCertificado
 	}
 	titular := certs[i]
+	for _, c := range certs[i+1:] {
+		if publica.Equal(c.PublicKey) && !c.Equal(titular) {
+			return nil, nil, ErrMaisDeUmCertificado
+		}
+	}
 	return chave, slices.Insert(slices.Delete(certs, i, i+1), 0, titular), nil
 }
 

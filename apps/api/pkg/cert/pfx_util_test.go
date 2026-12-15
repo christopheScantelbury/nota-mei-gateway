@@ -206,6 +206,54 @@ func TestLerA1_ChaveSemCertificado(t *testing.T) {
 	}
 }
 
+// Dois certificados diferentes com a mesma chave: não dá para saber qual é o do titular,
+// e o arquivo é recusado na leitura e ao guardar. Uma cópia do mesmo certificado não conta.
+func TestLerA1_MaisDeUmCertificadoDaChave(t *testing.T) {
+	chave, titular := parDeTeste(t, "TESTE:11222333000181")
+	modelo := &x509.Certificate{SerialNumber: big.NewInt(2), Subject: pkix.Name{CommonName: "TESTE:11222333000181"},
+		NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(48 * time.Hour)}
+	der, err := x509.CreateCertificate(rand.Reader, modelo, modelo, &chave.PublicKey, chave)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reemitido, err := x509.ParseCertificate(der)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, ac := parDeTeste(t, "AC DE TESTE")
+	for _, c := range []struct {
+		caso   string
+		certs  []*x509.Certificate
+		recusa error
+	}{
+		{"o atual na frente", []*x509.Certificate{reemitido, titular}, ErrMaisDeUmCertificado},
+		{"o anterior na frente", []*x509.Certificate{titular, reemitido}, ErrMaisDeUmCertificado},
+		{"separados pela cadeia", []*x509.Certificate{titular, ac, reemitido}, ErrMaisDeUmCertificado},
+		{"cópia do mesmo certificado", []*x509.Certificate{titular, ac, titular}, nil},
+	} {
+		t.Run(c.caso, func(t *testing.T) {
+			pfx, err := pkcs12.Modern.Encode(chave, c.certs[0], c.certs[1:], "s3nha")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := LerA1(pfx, "s3nha"); !errors.Is(err, c.recusa) {
+				t.Errorf("LerA1 = %v, quero %v", err, c.recusa)
+			}
+			db := &fakeDB{rows: map[string][]byte{}}
+			p, err := NewDBProvider(db, testKey(t))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := p.StoreCert(context.Background(), "x", pfx, "s3nha"); !errors.Is(err, c.recusa) {
+				t.Errorf("StoreCert = %v, quero %v", err, c.recusa)
+			}
+			if c.recusa != nil && len(db.rows) != 0 {
+				t.Errorf("%d certificado(s) guardado(s), quero nenhum", len(db.rows))
+			}
+		})
+	}
+}
+
 func TestA1_Vencido(t *testing.T) {
 	a1 := A1{ValidoAte: time.Date(2026, 12, 15, 23, 59, 59, 0, horaDeTeste)}
 	for _, c := range []struct {
