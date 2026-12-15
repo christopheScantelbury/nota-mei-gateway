@@ -3,8 +3,8 @@ export const metadata = { title: 'Configurações' }
 import { redirect } from 'next/navigation'
 import { createClient } from '@/lib/supabase/server'
 import ConfiguracoesTabs from '@/components/dashboard/ConfiguracoesTabs'
-import { resolvePlanTier } from '@/lib/plan-tier'
-import { empresasDaConta } from '@/lib/empresa'
+import { empresaDaTela } from '@/lib/empresa-da-tela'
+import { planoDaEmpresa } from '@/lib/plano-da-empresa'
 
 export default async function ConfiguracoesPage() {
   const supabase = await createClient()
@@ -27,15 +27,14 @@ export default async function ConfiguracoesPage() {
 
   // Com várias empresas, a tela é da empresa ativa: os dados e o certificado
   // salvos aqui vão para a empresa mostrada (#341).
-  const { ids, ativaId } = await empresasDaConta(supabase, user.id)
-  if (ids.length > 1 && !ativaId) redirect('/seletor-empresa')
+  const empresa = await empresaDaTela(supabase, user.id)
 
   // Try empresas first (ME/EPP), fall back to meis (MEI legacy)
   const empresaResult = await supabase
     .from('empresas')
     .select('id, cnpj, razao_social, email, municipio_ibge, cert_valid_until, tipo, inscricao_municipal, regime_tributario, regime_apuracao_sn')
     .eq('user_id', user.id)
-    .eq('id', ativaId ?? user.id)
+    .eq('id', empresa.id ?? user.id)
     .maybeSingle<ProfileData>()
 
   let profileData: ProfileData | null = empresaResult.data ?? null
@@ -65,13 +64,7 @@ export default async function ConfiguracoesPage() {
     .returns<{ id: string; key_prefix: string; label: string | null; created_at: string }[]>()
 
   // Plan tier pra gating das abas API.
-  const competencia = `${new Date().getUTCFullYear()}-${String(new Date().getUTCMonth() + 1).padStart(2, '0')}`
-  const { data: planoData } = await supabase
-    .from('emissoes_mensais')
-    .select('planos(nome)')
-    .eq('competencia', competencia)
-    .maybeSingle<{ planos: { nome: string } | null }>()
-  const planTier = resolvePlanTier(planoData?.planos?.nome)
+  const plano = await planoDaEmpresa(supabase, { id: empresa.id, userId: user.id })
 
   return (
     <div className="p-4 sm:p-8 max-w-3xl">
@@ -88,7 +81,7 @@ export default async function ConfiguracoesPage() {
         mei={profileData}
         apiKeys={keysResult.data ?? []}
         empresaTipo={empresaTipo}
-        planTier={planTier}
+        planTier={plano ? plano.tier : null}
       />
     </div>
   )

@@ -1,6 +1,9 @@
 import Link from 'next/link'
 import { notFound, redirect } from 'next/navigation'
 import { createClient } from '@/lib/supabase/server'
+import { empresaDaTela } from '@/lib/empresa-da-tela'
+import { planoDaEmpresa } from '@/lib/plano-da-empresa'
+import PlanoIndisponivel from '@/components/dashboard/PlanoIndisponivel'
 import { hasFeature } from '@/lib/plans'
 import { formatBRL, formatCNPJ, formatCPF } from '@/lib/format'
 import ClienteDetailActions from '@/components/dashboard/ClienteDetailActions'
@@ -47,15 +50,9 @@ export default async function ClienteDetailPage(props: { params: Promise<{ id: s
     .returns<NotaSummary[]>()
 
   // Plano (pra mostrar/esconder botões de edição)
-  const competencia = new Date().toISOString().slice(0, 7)
-  const { data: emissao } = await supabase
-    .from('emissoes_mensais')
-    .select('planos(nome)')
-    .eq('competencia', competencia)
-    .maybeSingle<{ planos: { nome: string } | null }>()
-
-  const planName = emissao?.planos?.nome ?? 'Trial'
-  const canCrud  = hasFeature(planName, 'clientesCrud')
+  const empresa = await empresaDaTela(supabase, user.id)
+  const plano = await planoDaEmpresa(supabase, { id: empresa.id, userId: user.id })
+  const canCrud  = !!plano && hasFeature(plano.nome, 'clientesCrud')
   const documento = cliente.tipo === 'PJ' ? formatCNPJ(cliente.documento) : formatCPF(cliente.documento)
 
   return (
@@ -82,6 +79,8 @@ export default async function ClienteDetailPage(props: { params: Promise<{ id: s
           canCrud={canCrud}
         />
       </div>
+
+      {!plano && <PlanoIndisponivel className="mb-6" />}
 
       {/* Tags */}
       {cliente.tags.length > 0 && (

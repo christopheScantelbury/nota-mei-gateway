@@ -3,7 +3,9 @@
 import { redirect } from 'next/navigation'
 import FalarComSuporte from '@/components/dashboard/FalarComSuporte'
 import { createClient } from '@/lib/supabase/server'
-import type { EmissaoMensal } from '@/lib/types'
+import { empresaDaTela } from '@/lib/empresa-da-tela'
+import { historicoDaEmpresa, planoDaEmpresa } from '@/lib/plano-da-empresa'
+import PlanoIndisponivel from '@/components/dashboard/PlanoIndisponivel'
 import UsageChart from '@/components/dashboard/UsageChart'
 import InvoiceList from '@/components/dashboard/InvoiceList'
 import CheckoutModal from '@/components/dashboard/CheckoutModal'
@@ -51,9 +53,12 @@ export default async function BillingPage() {
 
   const competencia = currentCompetencia()
   const months6 = lastMonths(6)
+  const empresa = await empresaDaTela(supabase, user.id)
+  const dono = { id: empresa.id, userId: user.id }
 
   // Detecta se o user é MEI legacy (tabela meis) ou empresa ME/EPP.
-  // Catálogo de planos mostrado é selecionado conforme o tipo.
+  // Catálogo de planos mostrado é selecionado conforme o tipo. É a mesma regra
+  // do checkout, que escolhe pela conta: os dois têm de mudar juntos.
   const [{ data: meiRow }, { data: empresaRow }] = await Promise.all([
     supabase.from('meis').select('id').eq('id', user.id).maybeSingle<{ id: string }>(),
     supabase.from('empresas').select('id, tipo').eq('user_id', user.id).maybeSingle<{ id: string; tipo: string }>(),
@@ -62,53 +67,42 @@ export default async function BillingPage() {
   const planosDisponiveis = await getBillingPlans(isMEI)
 
   // Parallel fetches
-  const [emissaoResult, historico6Result] = await Promise.all([
-    // Current month
-    supabase
-      .from('emissoes_mensais')
-      .select(`
-        id, mei_id, competencia, total_emitidas,
-        stripe_subscription_id, stripe_subscription_status, renovacao_em,
-        planos ( nome, emissoes_limite, preco_mensal_brl )
-      `)
-      .eq('competencia', competencia)
-      .single<EmissaoMensal>(),
-
-    // Last 6 months for chart + history table
-    supabase
-      .from('emissoes_mensais')
-      .select('competencia, total_emitidas, planos(nome, emissoes_limite)')
-      .in('competencia', months6)
-      .order('competencia', { ascending: false })
-      .returns<{ competencia: string; total_emitidas: number; planos: { nome: string; emissoes_limite: number } | null }[]>(),
+  const [plano, historico6] = await Promise.all([
+    planoDaEmpresa(supabase, dono),
+    historicoDaEmpresa(supabase, dono, months6), // chart + history table
   ])
 
-  const emissao       = emissaoResult.data
-  const historico6    = historico6Result.data ?? []
+  // Sem saber o plano, a tela não mostra uso nem oferece contratação: quem já
+  // assina poderia contratar de novo.
+  if (!plano) {
+    return (
+      <div className="p-4 sm:p-8 max-w-4xl">
+        <h1 className="font-display text-3xl font-extrabold mb-8">Plano &amp; Faturamento</h1>
+        <PlanoIndisponivel className="" />
+      </div>
+    )
+  }
 
-  const totalEmitidas = emissao?.total_emitidas ?? 0
-  const limite        = emissao?.planos?.emissoes_limite ?? 5
-  const planoNome     = emissao?.planos?.nome ?? 'Trial'
-  const subStatus     = emissao?.stripe_subscription_status
-  const usagePct      = Math.min(100, Math.round((totalEmitidas / limite) * 100))
+  const { nome: planoNome, limite, emitidas: totalEmitidas, assinaturaStatus: subStatus } = plano
+  const usagePct = Math.min(100, Math.round((totalEmitidas / limite) * 100))
 
   // Build chart data (last 6 months, oldest→newest for left-to-right display)
-  const histMap = new Map(historico6.map(r => [r.competencia, r]))
+  const histMap = new Map((historico6 ?? []).map(r => [r.competencia, r]))
   const chartData = [...months6].reverse().map(m => {
     const row = histMap.get(m)
     return {
       mes:      formatCompetenciaShort(m),
-      emitidas: row?.total_emitidas ?? 0,
-      limite:   row?.planos?.emissoes_limite ?? limite,
+      emitidas: row?.emitidas ?? 0,
+      limite:   row?.plano?.limite ?? limite,
     }
   })
 
   // History table (sorted newest first)
-  const historyRows: HistoricoRow[] = historico6.map(r => ({
+  const historyRows: HistoricoRow[] = (historico6 ?? []).map(r => ({
     competencia:    r.competencia,
-    plano_nome:     r.planos?.nome ?? '—',
-    total_emitidas: r.total_emitidas,
-    emissoes_limite: r.planos?.emissoes_limite ?? 0,
+    plano_nome:     r.plano?.nome ?? '—',
+    total_emitidas: r.emitidas,
+    emissoes_limite: r.plano?.limite ?? 0,
   }))
 
   return (
@@ -142,11 +136,11 @@ export default async function BillingPage() {
           />
         </div>
         <p className="text-xs text-text-2 mt-1.5">{usagePct}% do limite mensal utilizado</p>
-        {emissao?.renovacao_em && (
+        {plano.renovacaoEm && (
           <p className="text-xs text-text-2 mt-3">
             Renova em{' '}
             <span className="text-text-1">
-              {new Intl.DateTimeFormat('pt-BR', { dateStyle: 'long', timeZone: 'America/Sao_Paulo' }).format(new Date(emissao.renovacao_em))}
+              {new Intl.DateTimeFormat('pt-BR', { dateStyle: 'long', timeZone: 'America/Sao_Paulo' }).format(new Date(plano.renovacaoEm))}
             </span>
           </p>
         )}
@@ -158,7 +152,7 @@ export default async function BillingPage() {
       </div>
 
       {/* Portal button */}
-      {emissao?.stripe_subscription_id && (
+      {plano.assinaturaId && (
         <div className="rounded-xl border border-navy-600 p-5 mb-6 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
           <div>
             <p className="font-medium mb-0.5">Gerenciar assinatura</p>
@@ -177,7 +171,11 @@ export default async function BillingPage() {
       <div className="rounded-xl border border-navy-600 bg-navy-700 p-6 mb-6">
         <h2 className="font-display text-lg font-bold mb-1">Emissões nos últimos 6 meses</h2>
         <p className="text-xs text-text-2 mb-4">Linha tracejada = limite do plano</p>
-        {chartData.every(d => d.emitidas === 0) ? (
+        {!historico6 ? (
+          <div className="flex items-center justify-center h-32 text-text-2 text-sm">
+            Não deu para carregar o histórico agora. Recarregue a página daqui a pouco.
+          </div>
+        ) : chartData.every(d => d.emitidas === 0) ? (
           <div className="flex items-center justify-center h-32 text-text-2 text-sm">
             Nenhuma emissão registrada nos últimos 6 meses.
           </div>
@@ -261,11 +259,11 @@ export default async function BillingPage() {
       )}
 
       {/* Stripe invoices — client component, loads async */}
-      {emissao?.stripe_subscription_id && <InvoiceList />}
+      {plano.assinaturaId && <InvoiceList />}
 
       {/* Plan cards */}
       <h2 className="font-display text-xl font-bold mb-4" id="planos">
-        {emissao?.stripe_subscription_id ? 'Alterar plano' : 'Escolha seu plano'}
+        {plano.assinaturaId ? 'Alterar plano' : 'Escolha seu plano'}
       </h2>
       <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
         {planosDisponiveis.map((p) => {
