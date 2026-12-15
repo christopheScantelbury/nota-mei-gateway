@@ -318,3 +318,103 @@ func TestFalha_BancoDaFilaSoComSQLSTATE(t *testing.T) {
 		})
 	}
 }
+
+// O Postgres recusa a execução e o pgx só conta em rows.Err(): a falha vai para o
+// log, e nada é enviado, porque a reserva das linhas lidas pode ter sido desfeita.
+func TestFalha_LeituraDaFilaRecusadaNoFim(t *testing.T) {
+	var saida bytes.Buffer
+	db := &fakeOutboxDB{linhas: map[uuid.UUID]*linhaOutbox{}}
+	e := &fakeEntregador{falhas: 1}
+	o, err := NewOutbox(db, e, chave(), zerolog.New(&saida))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = o.Enviar(context.Background(), Mensagem{Tipo: "boas_vindas", Para: destinoTeste, Assunto: "s", HTML: "h"})
+	db.vencerTodas()
+	db.erroNoFim = &pgconn.PgError{Code: "42501", Message: "corpo-do-provedor " + destinoTeste}
+
+	saida.Reset()
+	if n := o.Tick(context.Background()); n != 0 || len(e.entregues) != 0 {
+		t.Errorf("a leitura falhou e saíram %d e-mails", len(e.entregues))
+	}
+	contem(t, "log", saida.String(), `"level":"error"`, "falha ao ler a fila", `"error":"SQLSTATE 42501"`)
+	semDestino(t, "log", saida.String())
+}
+
+// Uma linha que não cabe no tipo esperado vai para o log com o id, e as outras saem.
+func TestFalha_LinhaIlegivelNaoSeguraOLote(t *testing.T) {
+	var saida bytes.Buffer
+	db := &fakeOutboxDB{linhas: map[uuid.UUID]*linhaOutbox{}}
+	e := &fakeEntregador{falhas: 3}
+	o, err := NewOutbox(db, e, chave(), zerolog.New(&saida))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for range 3 {
+		_ = o.Enviar(context.Background(), Mensagem{Tipo: "boas_vindas", Para: destinoTeste, Assunto: "s", HTML: "h"})
+	}
+	for id := range db.linhas {
+		db.semTipo = id
+		break
+	}
+	db.vencerTodas()
+
+	saida.Reset()
+	if n := o.Tick(context.Background()); n != 2 {
+		t.Errorf("saíram %d, quero as 2 linhas boas", n)
+	}
+	contem(t, "log", saida.String(), `"level":"error"`, `"outbox_id":"`+db.semTipo.String()+`"`, `"coluna":"tipo"`)
+	semDestino(t, "log", saida.String())
+}
+
+// O envio falha e o banco também recusa a marcação: o log diz qual é o item.
+func TestFalha_MarcacaoDaFalhaRecusada(t *testing.T) {
+	for nome, caso := range map[string]struct {
+		sql    string
+		max    int
+		estrag bool // conteúdo que não decifra
+	}{
+		"vai tentar de novo":   {sql: "ultimo_erro = $2, proxima_tentativa_em = now()", max: 12},
+		"desistiu":             {sql: "status = 'falhou'", max: 2},
+		"conteúdo não decifra": {sql: "status = 'falhou'", max: 12, estrag: true},
+	} {
+		t.Run(nome, func(t *testing.T) {
+			var saida bytes.Buffer
+			db := &fakeOutboxDB{linhas: map[uuid.UUID]*linhaOutbox{}}
+			o, err := NewOutbox(db, &fakeEntregador{falhas: 100}, chave(), zerolog.New(&saida))
+			if err != nil {
+				t.Fatal(err)
+			}
+			o.MaxTentativas = caso.max
+			_ = o.Enviar(context.Background(), Mensagem{Tipo: "boas_vindas", Para: destinoTeste, Assunto: "s", HTML: "h"})
+			var id uuid.UUID
+			for i, l := range db.linhas {
+				id = i
+				if caso.estrag {
+					l.conteudo = []byte("curto")
+				}
+			}
+			db.vencerTodas()
+			db.erroDe = func(sql string) error {
+				if strings.Contains(sql, caso.sql) {
+					return &pgconn.PgError{Code: "53100", Message: "corpo-do-provedor " + destinoTeste}
+				}
+				return nil
+			}
+
+			saida.Reset()
+			o.Tick(context.Background())
+			var achou bool
+			for _, linha := range strings.Split(saida.String(), "\n") {
+				if strings.Contains(linha, "SQLSTATE 53100") {
+					achou = true
+					contem(t, "log", linha, `"outbox_id":"`+id.String()+`"`)
+				}
+			}
+			if !achou {
+				t.Errorf("a recusa do banco não foi para o log: %s", saida.String())
+			}
+			semDestino(t, "log", saida.String())
+		})
+	}
+}
