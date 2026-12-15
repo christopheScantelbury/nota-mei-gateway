@@ -129,13 +129,13 @@ Cenários novos do pacote 2026-06-05:
 
 ```bash
 # Toggle persona + magic link automático
-SUPABASE_SERVICE_ROLE_KEY=... DEV_ADMIN_TOKEN=... ./scripts/qa-persona.sh me-sn
+SUPABASE_SERVICE_ROLE_KEY=... DEV_ADMIN_TOKEN=... QA_EMAIL=... ./scripts/qa-persona.sh me-sn
 
 # Magic link manual pra qualquer email
 curl -s -X POST https://www.emitirnotafacil.com.br/api/dev/magic-link \
   -H "Authorization: Bearer $DEV_ADMIN_TOKEN" \
   -H "Content-Type: application/json" \
-  -d '{"email":"contato@scantelburydevs.com.br"}'
+  -d '{"email":"conta-de-teste@example.com"}'
 ```
 
 Action_link retornado funciona em janela anônima (cookies novos). Se já tem sessão de outro user, limpar via DevTools console:

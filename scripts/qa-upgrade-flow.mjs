@@ -5,7 +5,7 @@
 //   - API /v1/health (todos os serviços ok)
 //   - AI endpoint removido (404)
 //   - Slug resolution (slugToPlanoNome → planos.nome → stripe_price_id)
-//   - Plano dos admins (christophe@gmail = MEI Premium, contato@scantelburydevs = ME Business)
+//   - Plano dos admins (uma conta MEI Premium e uma ME Business)
 //   - Inactivity timeout do Supabase (introspection, não roda timeout real)
 //
 // Não faz pagamento real (precisa de browser pra Stripe Checkout interativo).
@@ -241,13 +241,13 @@ async function checkAdminPlans() {
   console.log('\n── 7. Plano dos admins (graceful upgrade) ──')
   const cases = [
     {
-      label: 'christophescantelbury@gmail.com',
+      label: 'conta MEI Premium',
       owner: 'mei_id=eq.5a7353a4-add4-48a0-9843-718eb4f72680',
       expectedPlan: 'MEI Premium',
       expectedLimit: 100,
     },
     {
-      label: 'contato@scantelburydevs.com.br',
+      label: 'conta ME Business',
       owner: 'empresa_id=eq.293aa44e-b758-4ea5-8c77-273ddef75bbb',
       expectedPlan: 'ME Business',
       expectedLimit: 300,

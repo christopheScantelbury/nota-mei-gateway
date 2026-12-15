@@ -60,14 +60,13 @@ abaixo.
    credenciais (gitignored). Use para acessos administrativos quando
    precisar conferir DB ou logs.
 
-2. **`C:\Users\Chris\174031598_ALEF_HENRIQUE_DAS_CHAGAS_00256647275_34488964000142.pfx`** —
-   cert A1 ICP-Brasil real do Alef. Senha: `060294`. Use para upload via
-   tela de cert.
+2. **Certificado A1 de teste** — use o certificado de teste indicado fora do
+   repositório (caminho e senha ficam em local privado) ou gere um de teste.
+   Nunca grave arquivo, senha nem dados do titular no repositório.
 
-3. **Conta de teste existente:** MEI Alef já cadastrado no sistema. Email
-   da conta auth.users: o do dono do projeto (vai chegar magic link de
-   verdade no e-mail real). Use email novo (`teste-{date}@example.com`)
-   se quiser testar fluxo de cadastro fresh.
+3. **Conta de teste existente:** use a conta de teste indicada fora do
+   repositório (o magic link chega no e-mail dela). Use email novo
+   (`teste-{date}@example.com`) se quiser testar fluxo de cadastro fresh.
 
 4. **CPFs/CNPJs para tomador de teste:**
    - CNPJ: `00.000.000/0001-91` (Banco do Brasil — sempre aceito)
@@ -77,7 +76,7 @@ abaixo.
 
 5. **Códigos de serviço válidos para emissão:**
    - NBS `01010210` + cTribNac `010101` (desenvolvimento de software)
-   - NBS `01010210` + cTribNac `140101` (manutenção de computadores — CNAE do Alef)
+   - NBS `01010210` + cTribNac `140101` (manutenção de computadores)
 
 6. **Logs e DB:**
    - Railway logs via `RAILWAY_ACCOUNT_TOKEN` no ACESSOS
@@ -98,7 +97,7 @@ abaixo.
 5. **Limpe notas R$1 após testar:**
    ```sql
    DELETE FROM notas_fiscais
-   WHERE empresa_id = '5a7353a4-add4-48a0-9843-718eb4f72680'
+   WHERE empresa_id = '<EMPRESA_ID_DE_TESTE>'
      AND valor_servico <= 1
      AND created_at > NOW() - interval '6 hours';
    ```
@@ -148,15 +147,15 @@ abaixo.
 - Step 1 (Dados do MEI):
   - CNPJ inválido (12 dígitos) → mensagem de erro inline
   - CNPJ válido não-MEI (e.g. de SA) → 400 NOT_MEI mostrado na UI
-  - CNPJ MEI válido (use `34488964000142` se MEI ainda não existe, ou
-    gere outro via lookup CNPJ.ws) → avança
+  - CNPJ MEI válido (use o da conta de teste, se ainda não existir, ou
+    outro via lookup CNPJ.ws) → avança
   - Email duplicado → 409 CONFLICT
   - Email/razão social vazios → validação inline
 - Step 2 (Localização):
   - IBGE 7 dígitos
   - Município não habilitado → mensagem clara com link `gov.br/nfse`
 - Step 3 (Certificado A1):
-  - Upload PFX do Alef + senha `060294` → sucesso
+  - Upload do PFX de teste + senha correta → sucesso
   - Upload PFX corrompido → 422 INVALID_CERTIFICATE
   - Upload sem senha → validação inline
   - "Pular por agora" → conta criada sem cert (status `cert_secret_arn NULL`)
@@ -519,7 +518,7 @@ Ao final, gere um arquivo `docs/qa-report-{YYYY-MM-DD}.md` com:
 7. **Limpe notas de teste** no fim:
    ```sql
    DELETE FROM notas_fiscais
-   WHERE empresa_id = '5a7353a4-add4-48a0-9843-718eb4f72680'
+   WHERE empresa_id = '<EMPRESA_ID_DE_TESTE>'
      AND valor_servico <= 1
      AND created_at > NOW() - interval '6 hours';
    ```
@@ -551,5 +550,5 @@ prompt inicial.
 Antes de spawnar a sessão, garanta que:
 - ✅ Chrome MCP extension instalada e conectada
 - ✅ Acesso ao `ACESSOS.local.md`
-- ✅ PFX do Alef em `C:\Users\Chris\...`
+- ✅ Certificado A1 de teste disponível fora do repositório
 - ✅ Dashboard em produção respondendo (`curl https://api.emitirnotafacil.com.br/v1/health`)
