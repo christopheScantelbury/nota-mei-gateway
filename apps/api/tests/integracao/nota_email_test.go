@@ -172,7 +172,8 @@ linhas:
 
 func (c *cenarioNotaEmail) exigirLogSemDados() {
 	c.t.Helper()
-	for _, proibido := range []string{"@", "example.com", tomadorNotaEmail, "Empresa ME", "texto-do-banco", "1e400"} {
+	// O valor vai entre aspas, soltas ou escapadas pelo JSON: sem elas, um UUID pode conter 1e400.
+	for _, proibido := range []string{"@", "example.com", tomadorNotaEmail, "Empresa ME", "texto-do-banco", `"1e400"`, `\"1e400\"`} {
 		if strings.Contains(c.registro.String(), proibido) {
 			c.t.Errorf("log traz %q: %s", proibido, c.registro)
 		}
