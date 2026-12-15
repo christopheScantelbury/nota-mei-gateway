@@ -1,6 +1,7 @@
 package handler
 
 import (
+	"fmt"
 	"math"
 	"time"
 
@@ -8,6 +9,7 @@ import (
 	"github.com/christopheScantelbury/nota-mei-gateway/api/internal/billing"
 	stripeClient "github.com/christopheScantelbury/nota-mei-gateway/api/pkg/stripe"
 	"github.com/gofiber/fiber/v2"
+	"github.com/google/uuid"
 	"github.com/rs/zerolog/log"
 	stripelib "github.com/stripe/stripe-go/v81"
 	portalsession "github.com/stripe/stripe-go/v81/billingportal/session"
@@ -22,7 +24,7 @@ type BillingHandler struct {
 	priceBasic    string
 	pricePro      string
 	priceBusiness string
-	apiBase       string
+	siteURL       string // endereço do site, para onde o Stripe devolve o cliente
 }
 
 // NewBillingHandler creates a BillingHandler.
@@ -30,7 +32,7 @@ func NewBillingHandler(
 	sc *stripeClient.Client,
 	repo *billing.Repository,
 	priceStarter, priceBasic, pricePro, priceBusiness string,
-	apiBase string,
+	siteURL string,
 ) *BillingHandler {
 	return &BillingHandler{
 		stripe:        sc,
@@ -39,7 +41,7 @@ func NewBillingHandler(
 		priceBasic:    priceBasic,
 		pricePro:      pricePro,
 		priceBusiness: priceBusiness,
-		apiBase:       apiBase,
+		siteURL:       siteURL,
 	}
 }
 
@@ -99,26 +101,37 @@ func max(a, b int) int {
 	return b
 }
 
-// GetPortal handles GET /v1/billing/portal — creates a Stripe Customer Portal session.
+// GetPortal handles GET /v1/billing/portal — creates a Stripe Customer Portal session
+// for the company of the API key (MEI, ME or EPP).
 func (h *BillingHandler) GetPortal(c *fiber.Ctx) error {
-	mei := auth.GetMEI(c)
-	if mei == nil {
-		return internalError(c, "MEI not in context")
+	var empresaID uuid.UUID
+	if mei := auth.GetMEI(c); mei != nil {
+		empresaID = mei.ID
+	} else if empresa := auth.GetEmpresa(c); empresa != nil {
+		empresaID = empresa.ID
+	} else {
+		return internalError(c, "nenhuma empresa autenticada no contexto")
 	}
-	if mei.StripeCustomerID == nil {
+
+	clienteID, err := h.billingRepo.FindStripeCustomer(c.Context(), empresaID)
+	if err != nil {
+		log.Ctx(c.Context()).Error().Err(err).Str("empresa_id", empresaID.String()).Msg("stripe customer lookup error")
+		return internalError(c, "erro ao buscar a assinatura da empresa")
+	}
+	if clienteID == "" {
 		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{
 			"error":   "NO_STRIPE_CUSTOMER",
-			"message": "MEI ainda não tem uma assinatura ativa",
+			"message": "a empresa ainda não tem uma assinatura ativa",
 		})
 	}
 
 	params := &stripelib.BillingPortalSessionParams{
-		Customer:  stripelib.String(*mei.StripeCustomerID),
-		ReturnURL: stripelib.String(h.apiBase + "/dashboard/billing"),
+		Customer:  stripelib.String(clienteID),
+		ReturnURL: stripelib.String(h.siteURL + "/billing"),
 	}
 	s, err := portalsession.New(params)
 	if err != nil {
-		log.Ctx(c.Context()).Error().Err(err).Str("mei_id", mei.ID.String()).Msg("stripe portal error")
+		log.Ctx(c.Context()).Error().Err(err).Str("empresa_id", empresaID.String()).Msg("stripe portal error")
 		return internalError(c, "erro ao criar portal de cobrança")
 	}
 
@@ -128,8 +141,8 @@ func (h *BillingHandler) GetPortal(c *fiber.Ctx) error {
 // CreateCheckout handles POST /v1/billing/checkout — creates a Stripe Checkout Session.
 //
 // Accepts both MEI and Empresa (ME/EPP) contexts. The plan slug in the request
-// body is resolved against the planos table to fetch the current stripe_price_id
-// — this keeps the handler in sync with the catalog without env-var updates.
+// body is resolved against the planos table, which gives the price and the company
+// type the plan is for; a plan of another type is refused before calling Stripe.
 //
 // Accepted slugs (frontend → planos.nome):
 //
@@ -150,17 +163,44 @@ func (h *BillingHandler) CreateCheckout(c *fiber.Ctx) error {
 		return validationError(c, "corpo inválido")
 	}
 
-	// Resolve slug → stripe_price_id via DB (single source of truth).
-	priceID, planoNome, err := h.billingRepo.FindStripePriceBySlug(c.Context(), body.Plano)
+	// Preço, id e tipo do plano vêm da tabela planos.
+	plano, err := h.billingRepo.FindPlanoBySlug(c.Context(), body.Plano)
 	if err != nil {
-		// Fallback: legacy env-var lookup (only if DB lookup hits an unexpected error).
-		log.Ctx(c.Context()).Warn().Err(err).Str("plano", body.Plano).Msg("FindStripePriceBySlug failed, fallback to env vars")
-		priceID = h.priceForPlanoLegacy(body.Plano)
+		log.Ctx(c.Context()).Error().Err(err).Str("plano", body.Plano).Msg("checkout: plano lookup error")
+		return internalError(c, "não foi possível conferir o plano agora; tente de novo em instantes")
+	}
+	priceID := ""
+	if plano != nil {
+		if plano.StripePriceID != nil {
+			priceID = *plano.StripePriceID
+		}
+		if priceID == "" {
+			priceID = h.precoReserva(body.Plano)
+		}
 	}
 	if priceID == "" {
+		return validationError(c, "plano inválido ou indisponível para checkout: "+body.Plano)
+	}
+
+	var empresaID uuid.UUID
+	if empresa != nil {
+		empresaID = empresa.ID
+	} else {
+		empresaID = mei.ID
+	}
+	tipoEmpresa, err := h.billingRepo.FindTipoEmpresa(c.Context(), empresaID)
+	if err != nil {
+		log.Ctx(c.Context()).Error().Err(err).Str("empresa_id", empresaID.String()).Msg("checkout: company type lookup error")
+		return internalError(c, "não foi possível conferir a empresa agora; tente de novo em instantes")
+	}
+	if !plano.Atende(tipoEmpresa) {
+		certo := "ME"
+		if tipoEmpresa == "MEI" {
+			certo = "MEI"
+		}
 		return c.Status(fiber.StatusUnprocessableEntity).JSON(fiber.Map{
-			"error":      "VALIDATION_ERROR",
-			"message":    "plano inválido ou indisponível para checkout: " + body.Plano,
+			"error":      "PLANO_DE_OUTRO_TIPO",
+			"message":    fmt.Sprintf("O plano %s não atende empresa %s. Escolha um plano de %s. Nada foi cobrado.", plano.Nome, tipoEmpresa, certo),
 			"request_id": c.Locals("request_id"),
 		})
 	}
@@ -170,40 +210,43 @@ func (h *BillingHandler) CreateCheckout(c *fiber.Ctx) error {
 		LineItems: []*stripelib.CheckoutSessionLineItemParams{
 			{Price: stripelib.String(priceID), Quantity: stripelib.Int64(1)},
 		},
-		SuccessURL: stripelib.String(h.apiBase + "/dashboard/billing?checkout=success"),
-		CancelURL:  stripelib.String(h.apiBase + "/dashboard/billing?checkout=cancel"),
+		SuccessURL: stripelib.String(h.siteURL + "/billing/sucesso?session_id={CHECKOUT_SESSION_ID}"),
+		CancelURL:  stripelib.String(h.siteURL + "/billing/cancelado"),
 	}
 
-	// Customer + metadata: prefer empresa when present, else MEI.
+	var clienteID *string
+	var emailCobranca string
 	if empresa != nil {
-		if empresa.StripeCustomerID != nil {
-			params.Customer = stripelib.String(*empresa.StripeCustomerID)
-		} else {
-			params.CustomerEmail = stripelib.String(empresa.Email)
-		}
-		params.AddMetadata("empresa_id", empresa.ID.String())
-		params.AddMetadata("tipo_empresa", empresa.Tipo)
+		clienteID, emailCobranca = empresa.StripeCustomerID, empresa.Email
 	} else {
-		if mei.StripeCustomerID != nil {
-			params.Customer = stripelib.String(*mei.StripeCustomerID)
-		} else {
-			params.CustomerEmail = stripelib.String(mei.Email)
-		}
-		params.AddMetadata("mei_id", mei.ID.String())
+		clienteID, emailCobranca = mei.StripeCustomerID, mei.Email
 	}
-	params.AddMetadata("plano_slug", body.Plano)
-	params.AddMetadata("plano_nome", planoNome)
+	if clienteID != nil {
+		params.Customer = stripelib.String(*clienteID)
+	} else {
+		params.CustomerEmail = stripelib.String(emailCobranca)
+	}
+
+	// O webhook lê estes dados em dois lugares: na sessão, para guardar o cliente do
+	// Stripe, e na assinatura, para ativar o plano da empresa.
+	dados := map[string]string{
+		"plano_slug":   body.Plano,
+		"plano_nome":   plano.Nome,
+		"plano_id":     plano.ID.String(),
+		"tipo_empresa": tipoEmpresa,
+	}
+	if tipoEmpresa == "MEI" && mei != nil {
+		dados["mei_id"] = empresaID.String()
+	} else {
+		dados["empresa_id"] = empresaID.String()
+	}
+	params.Metadata = dados
+	params.SubscriptionData = &stripelib.CheckoutSessionSubscriptionDataParams{Metadata: dados}
 
 	s, err := checkoutsession.New(params)
 	if err != nil {
-		ownerID := ""
-		if empresa != nil {
-			ownerID = empresa.ID.String()
-		} else {
-			ownerID = mei.ID.String()
-		}
 		log.Ctx(c.Context()).Error().Err(err).
-			Str("owner_id", ownerID).
+			Str("empresa_id", empresaID.String()).
 			Str("plano", body.Plano).
 			Str("price_id", priceID).
 			Msg("stripe checkout error")
@@ -213,9 +256,9 @@ func (h *BillingHandler) CreateCheckout(c *fiber.Ctx) error {
 	return c.JSON(fiber.Map{"url": s.URL})
 }
 
-// priceForPlanoLegacy is a fallback for the legacy env-var-based price resolution,
-// kept only for backward compatibility while DB rows propagate.
-func (h *BillingHandler) priceForPlanoLegacy(plano string) string {
+// precoReserva devolve o preço configurado no ambiente, usado só quando o plano está
+// no banco sem preço.
+func (h *BillingHandler) precoReserva(plano string) string {
 	switch plano {
 	case "starter":
 		return h.priceStarter
