@@ -2,6 +2,7 @@ import Link from 'next/link'
 import { notFound, redirect } from 'next/navigation'
 import { createClient } from '@/lib/supabase/server'
 import StatusBadge from '@/components/ui/StatusBadge'
+import { cancelamentoNoPainel } from '@/lib/notas/cancelamento'
 import { situacaoErroTemporario, TEXTO_ERRO_TEMPORARIO } from '@/lib/notas/erro-temporario'
 import NotaStatusPoller from '@/components/dashboard/NotaStatusPoller'
 import NotaTimeline from '@/components/dashboard/NotaTimeline'
@@ -63,6 +64,14 @@ export default async function NotaDetailPage({
   }
   const emailTomador = extras.auto_email_destino ?? extras.dados_emissao?.tomador?.email ?? ''
 
+  const notaAcoes = {
+    id: nota.id,
+    numero_rps: nota.numero_rps,
+    status: nota.status,
+    emitida_em: nota.emitida_em,
+    tomador_tipo: (nota as any).tomador_tipo,
+  }
+
   // For ME/EPP, cancellation is handled by AcoesDaNota modal
   const canCancel = nota.status === 'AUTORIZADA' && empresaTipo === 'MEI'
   const hasXML    = nota.status === 'AUTORIZADA' || nota.status === 'CANCELADA'
@@ -101,7 +110,11 @@ export default async function NotaDetailPage({
 
       {/* Links antigos de "Substituir" (#339) */}
       {searchParams.acao === 'substituir' && (
-        <SubstituicaoIndisponivel notaId={nota.id} status={nota.status} />
+        <SubstituicaoIndisponivel
+          notaId={nota.id}
+          status={nota.status}
+          cancelamento={cancelamentoNoPainel(notaAcoes, empresaTipo)}
+        />
       )}
 
       {/* Rejeição SEFIN — componente rico com ação de correção */}
@@ -206,13 +219,7 @@ export default async function NotaDetailPage({
 
       {/* Ações de ME/EPP: cancelar, com prazo, e como corrigir a nota */}
       <AcoesDaNota
-        nota={{
-          id: nota.id,
-          numero_rps: nota.numero_rps,
-          status: nota.status,
-          emitida_em: nota.emitida_em,
-          tomador_tipo: (nota as any).tomador_tipo,
-        }}
+        nota={notaAcoes}
         empresaTipo={empresaTipo}
         abrirCancelamento={searchParams.acao === 'cancelar'}
       />

@@ -165,6 +165,43 @@ describe('Substituir fora do painel (#339)', () => {
     expect(screen.queryByText(/corrigir e substituir/i)).toBeNull()
   })
 
+  // O aviso segue a mesma regra do botão: 90 dias, 365 para órgão público, MEI sem prazo na tela.
+  const ORGAO = { tomador_tipo: 'ORGAO_PUBLICO' }
+  it.each([
+    ['ME no dia 89', 'ME', { emitida_em: haDias(89) }, true],
+    ['ME no dia 91', 'ME', { emitida_em: haDias(91) }, false],
+    ['ME que migrou de MEI, no dia 91', 'ME', { empresaId: USER, emitida_em: haDias(91) }, false],
+    ['ME para órgão público no dia 91', 'ME', { ...ORGAO, emitida_em: haDias(91) }, true],
+    ['ME para órgão público no dia 364', 'ME', { ...ORGAO, emitida_em: haDias(364) }, true],
+    ['ME para órgão público no dia 366', 'ME', { ...ORGAO, emitida_em: haDias(366) }, false],
+    ['MEI no dia 400', 'MEI', { emitida_em: haDias(400) }, true],
+  ] as const)('link antigo, %s: só manda cancelar se a página oferece', async (_caso, tipo, nota, oferece) => {
+    montarBanco(tipo, nota)
+    await abrirNota('substituir')
+    const botao = screen.getByRole('button', { name: /^cancelar( nota)?$/i }) as HTMLButtonElement
+    expect(!botao.disabled).toBe(oferece)
+
+    const quadro = screen.getByRole('status')
+    expect(quadro.textContent).toMatch(/nada foi alterado: esta nota continua valendo/i)
+    if (oferece) {
+      expect(quadro.textContent).toMatch(/cancele a nota nesta página.*emitir outra igual/i)
+      expect(quadro.textContent).not.toMatch(/prazo/i)
+    } else {
+      expect(quadro.textContent).toMatch(/o prazo para cancelar pelo painel terminou/i)
+      expect(quadro.textContent).not.toMatch(/cancele|emitir|prefeitura/i)
+      expect(within(quadro).queryByRole('link')).toBeNull()
+    }
+  })
+
+  it('link antigo em nota de ME sem data de emissão: nem manda cancelar nem fala em prazo', async () => {
+    montarBanco('ME', { emitida_em: null })
+    await abrirNota('substituir')
+    expect(screen.queryByRole('button', { name: /^cancelar( nota)?$/i })).toBeNull()
+    const quadro = screen.getByRole('status')
+    expect(quadro.textContent).toMatch(/nada foi alterado: esta nota continua valendo/i)
+    expect(quadro.textContent).not.toMatch(/cancele|prazo/i)
+  })
+
   it('link antigo em nota já cancelada: manda direto para "Emitir outra igual"', async () => {
     montarBanco('ME', { status: 'CANCELADA', cancelada_em: haDias(1) })
     await abrirNota('substituir')

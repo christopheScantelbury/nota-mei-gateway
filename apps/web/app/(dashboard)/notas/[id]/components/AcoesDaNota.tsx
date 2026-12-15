@@ -3,6 +3,7 @@
 import { useEffect, useState } from 'react'
 import { ModalConfirmarCancelamento } from './ModalConfirmarCancelamento'
 import { Button } from '@/components/ui/Button'
+import { prazoCancelamento } from '@/lib/notas/cancelamento'
 
 type Props = {
   nota: {
@@ -15,18 +16,6 @@ type Props = {
   empresaTipo: string
   /** Veio do menu da lista (?acao=cancelar): abre a confirmação direto. */
   abrirCancelamento?: boolean
-}
-
-function calcPrazo(emitidaEm: string, tomadorPublico: boolean) {
-  const agora  = new Date()
-  const limite = new Date(emitidaEm)
-  limite.setDate(limite.getDate() + (tomadorPublico ? 365 : 90))
-
-  const msPerDay = 1000 * 60 * 60 * 24
-  return {
-    podeCancelar: agora < limite,
-    diasCancel: Math.max(0, Math.ceil((limite.getTime() - agora.getTime()) / msPerDay)),
-  }
 }
 
 export function AcoesDaNota({ nota, empresaTipo, abrirCancelamento = false }: Props) {
@@ -42,8 +31,7 @@ export function AcoesDaNota({ nota, empresaTipo, abrirCancelamento = false }: Pr
   if (empresaTipo === 'MEI')        return null
   if (!nota.emitida_em)             return null
 
-  const tomadorPublico = nota.tomador_tipo === 'ORGAO_PUBLICO'
-  const { podeCancelar, diasCancel } = calcPrazo(nota.emitida_em, tomadorPublico)
+  const { podeCancelar, diasCancel, tomadorPublico } = prazoCancelamento(nota.emitida_em, nota.tomador_tipo)
 
   return (
     <>

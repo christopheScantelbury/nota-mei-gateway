@@ -6,7 +6,12 @@ const API_BASE = process.env.NEXT_PUBLIC_API_URL ?? 'https://api.emitirnotafacil
 
 const erro = (status: number, message: string) => NextResponse.json({ message }, { status })
 
+const lerJSON = (texto: string) => {
+  try { return JSON.parse(texto) } catch { return null }
+}
+
 // POST /api/notas/:id/cancelar — corpo { motivo: 1..4 } (MOTIVOS_CANCELAMENTO).
+// Sem corpo nenhum é a aba aberta antes de existir motivo: vale o padrão da API.
 // Repassa à API Go com o token da sessão; só responde ok quando ela confirma.
 export async function POST(
   req: Request,
@@ -19,18 +24,22 @@ export async function POST(
 
   if (!session) return erro(401, SESSAO_EXPIRADA)
 
-  const corpo = await req.json().catch(() => null)
-  const motivo = MOTIVOS_CANCELAMENTO.find(m => m.valor === corpo?.motivo)
-  if (!motivo) return erro(422, 'Escolha o motivo do cancelamento. Se ele não aparecer, atualize a página.')
-
-  const qs = new URLSearchParams({
-    codigo_motivo: String(motivo.codigo),
-    descricao_motivo: motivo.descricao,
-  })
+  // null = não deu para ler o corpo; é diferente de vazio.
+  const texto = await req.text().catch(() => null)
+  let qs = ''
+  if (texto !== '') {
+    const corpo = texto === null ? null : lerJSON(texto)
+    const motivo = MOTIVOS_CANCELAMENTO.find(m => m.valor === corpo?.motivo)
+    if (!motivo) return erro(422, 'Escolha o motivo do cancelamento. Se ele não aparecer, atualize a página.')
+    qs = '?' + new URLSearchParams({
+      codigo_motivo: String(motivo.codigo),
+      descricao_motivo: motivo.descricao,
+    })
+  }
 
   let apiRes: Response
   try {
-    apiRes = await fetch(`${API_BASE}/v1/nfse/${params.id}?${qs}`, {
+    apiRes = await fetch(`${API_BASE}/v1/nfse/${params.id}${qs}`, {
       method: 'DELETE',
       headers: { Authorization: `Bearer ${session.access_token}` },
     })

@@ -1,8 +1,13 @@
 import Link from 'next/link'
+import type { cancelamentoNoPainel } from '@/lib/notas/cancelamento'
 
 // Destino dos links antigos de "Substituir" (?acao=substituir e
 // /notas/nova?substituir=), que prometiam uma troca que não acontecia (#339).
-export function SubstituicaoIndisponivel({ notaId, status }: { notaId: string; status: string }) {
+export function SubstituicaoIndisponivel({ notaId, status, cancelamento }: {
+  notaId: string
+  status: string
+  cancelamento: ReturnType<typeof cancelamentoNoPainel>
+}) {
   const emitirOutra = (
     <Link href={`/notas/nova?de=${notaId}`} className="font-semibold text-brand-cyan hover:underline">
       Emitir outra igual
@@ -22,8 +27,14 @@ export function SubstituicaoIndisponivel({ notaId, status }: { notaId: string; s
         </p>
       ) : status === 'AUTORIZADA' ? (
         <p className="text-sm text-text-2">
-          Nada foi alterado: esta nota continua valendo. Para corrigir, primeiro cancele a nota nesta
-          página. Depois de cancelada, use {emitirOutra}, corrija os dados e emita de novo.
+          Nada foi alterado: esta nota continua valendo.
+          {cancelamento === 'disponivel' && (
+            <>
+              {' '}Para corrigir, primeiro cancele a nota nesta página. Depois de cancelada,
+              use {emitirOutra}, corrija os dados e emita de novo.
+            </>
+          )}
+          {cancelamento === 'encerrado' && ' O prazo para cancelar pelo painel terminou.'}
         </p>
       ) : (
         <p className="text-sm text-text-2">Nada foi alterado nesta nota.</p>

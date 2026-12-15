@@ -14,15 +14,13 @@ const ID = '00000000-0000-4000-8000-000000000001'
 const api = vi.fn()
 const json = (status: number, corpo: unknown) => new Response(JSON.stringify(corpo), { status })
 
-const cancelar = (corpo: unknown = { motivo: 1 }) =>
+const enviar = (init: RequestInit) =>
   POST(
-    new Request(`http://localhost/api/notas/${ID}/cancelar`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: corpo === undefined ? undefined : JSON.stringify(corpo),
-    }),
+    new Request(`http://localhost/api/notas/${ID}/cancelar`, { method: 'POST', ...init }),
     { params: { id: ID } },
   )
+const cancelar = (corpo: unknown = { motivo: 1 }) =>
+  enviar({ headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(corpo) })
 
 beforeEach(() => {
   sessao = { access_token: 'token-de-teste' }
@@ -51,12 +49,55 @@ describe('POST /api/notas/[id]/cancelar (#339)', () => {
     expect(init.headers.Authorization).toBe('Bearer token-de-teste')
   })
 
-  it.each([[{}], [{ motivo: 7 }], [{ motivo: 'x' }], [null]])(
+  it.each([[{}], [{ motivo: 0 }], [{ motivo: 5 }], [{ motivo: '1' }], [{ motivo: 'x' }], [[]], [''], [null]])(
     'sem motivo válido (%j): 422 e nada vai para a API', async corpo => {
       const res = await cancelar(corpo)
       expect(res.status).toBe(422)
       expect(api).not.toHaveBeenCalled()
     })
+
+  it.each([['{"motivo":'], ['motivo=1'], [' ']])(
+    'corpo que não é JSON (%j): 422 e nada vai para a API', async body => {
+      const res = await enviar({ body })
+      expect(res.status).toBe(422)
+      expect(api).not.toHaveBeenCalled()
+    })
+
+  it('corpo que não deu para ler inteiro: 422, não passa por vazio', async () => {
+    const body = new ReadableStream({ start: c => c.error(new Error('conexão caiu')) })
+    const res = await enviar({ body, duplex: 'half' } as RequestInit)
+    expect(res.status).toBe(422)
+    expect(api).not.toHaveBeenCalled()
+  })
+
+  // Aba aberta antes do deploy: manda o POST sem corpo e não conhece os motivos.
+  describe.each([['sem corpo', undefined], ['corpo vazio', '']])('%s', (_caso, body) => {
+    it('cancela sem mandar motivo: vale o padrão da API', async () => {
+      const res = await enviar({ body })
+      expect(res.status).toBe(200)
+      expect(await res.json()).toEqual({ ok: true })
+      expect(api).toHaveBeenCalledTimes(1)
+      const [url, init] = api.mock.calls[0]
+      const u = new URL(url)
+      expect(u.pathname).toBe(`/v1/nfse/${ID}`)
+      expect(u.search).toBe('')
+      expect(init.method).toBe('DELETE')
+      expect(init.headers.Authorization).toBe('Bearer token-de-teste')
+    })
+
+    it('também só confirma com status CANCELADA', async () => {
+      api.mockResolvedValue(json(200, { nota_id: ID, status: 'AUTORIZADA' }))
+      const res = await enviar({ body })
+      expect(res.status).toBe(502)
+      expect((await res.json()).message).toMatch(/não conseguimos confirmar/i)
+    })
+
+    it('sem sessão: 401 e nada vai para a API', async () => {
+      sessao = null
+      expect((await enviar({ body })).status).toBe(401)
+      expect(api).not.toHaveBeenCalled()
+    })
+  })
 
   it('sem sessão: 401 em linguagem simples e nada vai para a API', async () => {
     sessao = null

@@ -2,6 +2,7 @@
 
 import { useState, useRef, useEffect, type CSSProperties } from 'react'
 import { Button } from '@/components/ui/Button'
+import { prazoCancelamento } from '@/lib/notas/cancelamento'
 
 type Props = {
   nota: {
@@ -15,12 +16,6 @@ type Props = {
 
 // Três itens de 44 px, mais folga.
 const ALTURA_MENU = 150
-
-function dentroDoPrazoDeCancelar(emitidaEm: string, tomadorPublico: boolean) {
-  const limite = new Date(emitidaEm)
-  limite.setDate(limite.getDate() + (tomadorPublico ? 365 : 90))
-  return new Date() < limite
-}
 
 export function NotaActionsMenu({ nota, empresaTipo }: Props) {
   const [aberto, setAberto] = useState(false)
@@ -53,7 +48,7 @@ export function NotaActionsMenu({ nota, empresaTipo }: Props) {
   if (nota.status !== 'AUTORIZADA' || empresaTipo === 'MEI') return null
   if (!nota.emitida_em) return null
 
-  const podeCancelar = dentroDoPrazoDeCancelar(nota.emitida_em, nota.tomador_tipo === 'ORGAO_PUBLICO')
+  const { podeCancelar } = prazoCancelamento(nota.emitida_em, nota.tomador_tipo)
 
   // position: fixed porque a tabela tem overflow e cortava o menu (#339). Perto do
   // fim da janela, abre para cima.
