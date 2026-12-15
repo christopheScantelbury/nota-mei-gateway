@@ -21,7 +21,7 @@ export interface StripeInvoice {
  * Calls Stripe REST API server-side — no Stripe SDK required.
  */
 export async function GET() {
-  const supabase = createClient()
+  const supabase = await createClient()
   const { data: { session } } = await supabase.auth.getSession()
   if (!session) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })

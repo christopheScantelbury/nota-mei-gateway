@@ -13,10 +13,8 @@ export const dynamic = 'force-dynamic'
 
 const SESSION_COOKIE = 'nf_session_id'
 
-export async function GET(
-  req: NextRequest,
-  { params }: { params: { key: string } },
-) {
+export async function GET(req: NextRequest, props: { params: Promise<{ key: string }> }) {
+  const params = await props.params
   const existing = req.cookies.get(SESSION_COOKIE)?.value
   const sessionId = existing ?? randomUUID()
 

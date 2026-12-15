@@ -40,7 +40,7 @@ export async function GET(request: Request): Promise<NextResponse> {
     new URL(request.url).searchParams.get('return_url') ??
     `${process.env.NEXT_PUBLIC_API_URL?.replace('api.', '').replace('/api', '') ?? ''}/billing`
 
-  const supabase = createClient()
+  const supabase = await createClient()
   const {
     data: { session },
   } = await supabase.auth.getSession()

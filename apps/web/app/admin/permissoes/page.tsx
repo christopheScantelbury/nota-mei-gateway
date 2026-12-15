@@ -17,7 +17,7 @@ interface AdminRow {
 }
 
 export default async function PermissoesPage() {
-  const sb = createClient()
+  const sb = await createClient()
   const { data: { user } } = await sb.auth.getUser()
   if (!user) redirect('/login')
 

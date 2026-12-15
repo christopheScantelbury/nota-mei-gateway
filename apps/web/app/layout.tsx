@@ -1,11 +1,12 @@
 ﻿import type { Metadata, Viewport } from 'next'
 import Script from 'next/script'
-import { Outfit, Inter, DM_Sans, DM_Mono } from 'next/font/google'
+import localFont from 'next/font/local'
 import { Toaster } from 'sonner'
 import { ThemeProvider } from 'next-themes'
 import { OrgStructuredData } from '@/components/seo/StructuredData'
 import PWAProvider from '@/components/pwa/PWAProvider'
 import NavigationProgress from '@/components/ui/NavigationProgress'
+import DestravaNavegacao from '@/components/ui/DestravaNavegacao'
 import CookieBanner from '@/components/consent/CookieBanner'
 import AttributionCapture from '@/components/analytics/AttributionCapture'
 import ErrorTrackingSetup from '@/components/ErrorTrackingSetup'
@@ -13,32 +14,48 @@ import { GA_ID, ADS_ID, gtagInitScript, gtagSrc } from '@/lib/analytics/gtag'
 import './globals.css'
 
 // ── Fonts ──────────────────────────────────────────────────────────────────
-const outfit = Outfit({
-  subsets: ['latin'],
+// Arquivos em app/fonts, com as licenças OFL: o build não baixa nada. São os do
+// Google Fonts para o subconjunto latin. Outfit, Inter e DM Sans são variáveis,
+// então um arquivo só atende todos os pesos.
+const outfit = localFont({
+  src: [
+    { path: './fonts/outfit.woff2', weight: '400' },
+    { path: './fonts/outfit.woff2', weight: '600' },
+    { path: './fonts/outfit.woff2', weight: '700' },
+    { path: './fonts/outfit.woff2', weight: '800' },
+  ],
   variable: '--font-outfit',
   display: 'swap',
-  weight: ['400', '600', '700', '800'],
 })
 
-const inter = Inter({
-  subsets: ['latin'],
+const inter = localFont({
+  src: './fonts/inter.woff2',
+  weight: '100 900',
   variable: '--font-inter',
   display: 'swap',
 })
 
 // DM Sans — nova tipografia oficial (brand-kit v2.0)
-const dmSans = DM_Sans({
-  subsets: ['latin'],
+const dmSans = localFont({
+  src: [
+    { path: './fonts/dm-sans.woff2', weight: '300' },
+    { path: './fonts/dm-sans.woff2', weight: '400' },
+    { path: './fonts/dm-sans.woff2', weight: '500' },
+    { path: './fonts/dm-sans.woff2', weight: '600' },
+    { path: './fonts/dm-sans.woff2', weight: '700' },
+  ],
   variable: '--font-dm-sans',
   display: 'swap',
-  weight: ['300', '400', '500', '600', '700'],
 })
 
-const dmMono = DM_Mono({
-  subsets: ['latin'],
+const dmMono = localFont({
+  src: [
+    { path: './fonts/dm-mono-300.woff2', weight: '300' },
+    { path: './fonts/dm-mono-400.woff2', weight: '400' },
+    { path: './fonts/dm-mono-500.woff2', weight: '500' },
+  ],
   variable: '--font-dm-mono',
   display: 'swap',
-  weight: ['300', '400', '500'],
 })
 
 // ── Metadata ───────────────────────────────────────────────────────────────
@@ -177,6 +194,9 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
 
           {/* Top-bar de progresso pra feedback imediato em qualquer navegação SPA */}
           <NavigationProgress />
+
+          {/* Contorno do travamento de navegação do Next 15.5 */}
+          <DestravaNavegacao />
 
           {children}
 

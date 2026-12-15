@@ -16,10 +16,11 @@ import SectionRenderer from '@/components/landing/SectionRenderer'
 
 export const metadata = { title: 'Preview — Admin' }
 
-interface Props { params: { slug: string } }
+interface Props { params: Promise<{ slug: string }> }
 
-export default async function PreviewPage({ params }: Props) {
-  const sb = createClient()
+export default async function PreviewPage(props: Props) {
+  const params = await props.params
+  const sb = await createClient()
   const { data: { user } } = await sb.auth.getUser()
   if (!user) redirect('/login')
 

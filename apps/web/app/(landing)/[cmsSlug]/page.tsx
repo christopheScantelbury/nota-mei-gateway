@@ -17,11 +17,12 @@ import Navbar from '@/components/landing/Navbar'
 import LandingFooter from '@/components/landing/LandingFooter'
 
 interface Props {
-  params: { cmsSlug: string }
-  searchParams: { preview?: string }
+  params: Promise<{ cmsSlug: string }>
+  searchParams: Promise<{ preview?: string }>
 }
 
-export async function generateMetadata({ params }: Props): Promise<Metadata> {
+export async function generateMetadata(props: Props): Promise<Metadata> {
+  const params = await props.params
   const page = await getPublishedPage(params.cmsSlug)
   if (!page) return {}
   return {
@@ -31,13 +32,15 @@ export async function generateMetadata({ params }: Props): Promise<Metadata> {
   }
 }
 
-export default async function CMSLandingPage({ params, searchParams }: Props) {
+export default async function CMSLandingPage(props: Props) {
+  const searchParams = await props.searchParams
+  const params = await props.params
   const preview = searchParams.preview === '1'
 
   // Em preview, exige user admin logado.
   let page = null
   if (preview) {
-    const sb = createClient()
+    const sb = await createClient()
     const { data: { user } } = await sb.auth.getUser()
     if (user) {
       const ctx = await getAdminContext(user.id, sb)

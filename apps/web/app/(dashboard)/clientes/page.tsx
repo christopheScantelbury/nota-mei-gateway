@@ -6,12 +6,13 @@ import PlanGate from '@/components/dashboard/PlanGate'
 import ClientesList from '@/components/dashboard/ClientesList'
 import type { Cliente } from '@/lib/types-cliente'
 
-export default async function ClientesPage({
-  searchParams,
-}: {
-  searchParams: { q?: string; tag?: string; arquivados?: string }
-}) {
-  const supabase = createClient()
+export default async function ClientesPage(
+  props: {
+    searchParams: Promise<{ q?: string; tag?: string; arquivados?: string }>
+  }
+) {
+  const searchParams = await props.searchParams
+  const supabase = await createClient()
   const { data: { user } } = await supabase.auth.getUser()
   if (!user) redirect('/login')
 

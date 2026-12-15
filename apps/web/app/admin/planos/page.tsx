@@ -24,7 +24,7 @@ export interface PlanoRow {
 }
 
 export default async function PlanosPage() {
-  const sb = createClient()
+  const sb = await createClient()
   const { data: { user } } = await sb.auth.getUser()
   if (!user) redirect('/login')
 

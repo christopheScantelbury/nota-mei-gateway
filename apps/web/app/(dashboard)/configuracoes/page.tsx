@@ -7,7 +7,7 @@ import { resolvePlanTier } from '@/lib/plan-tier'
 import { empresasDaConta } from '@/lib/empresa'
 
 export default async function ConfiguracoesPage() {
-  const supabase = createClient()
+  const supabase = await createClient()
   // Use getUser() (validates JWT server-side) instead of getSession() (trusts client cookie)
   const { data: { user } } = await supabase.auth.getUser()
   if (!user) redirect('/login')

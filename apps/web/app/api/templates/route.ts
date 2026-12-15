@@ -27,7 +27,7 @@ export interface NotaTemplate {
 
 /** GET /api/templates — list active templates for the authenticated MEI */
 export async function GET() {
-  const supabase = createClient()
+  const supabase = await createClient()
   const {
     data: { session },
   } = await supabase.auth.getSession()
@@ -51,7 +51,7 @@ export async function GET() {
 
 /** POST /api/templates — create a new template */
 export async function POST(req: Request) {
-  const supabase = createClient()
+  const supabase = await createClient()
   const {
     data: { session },
   } = await supabase.auth.getSession()

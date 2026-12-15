@@ -86,7 +86,8 @@ async function fetchLinkData(token: string): Promise<{
 }
 
 // GET /api/emitir-publico/:token — devolve resumo pra confirmação
-export async function GET(_req: NextRequest, { params }: { params: { token: string } }) {
+export async function GET(_req: NextRequest, props: { params: Promise<{ token: string }> }) {
+  const params = await props.params
   const result = await fetchLinkData(params.token)
   if ('error' in result) {
     return NextResponse.json({ error: result.error }, { status: result.status })
@@ -107,7 +108,8 @@ export async function GET(_req: NextRequest, { params }: { params: { token: stri
 }
 
 // POST /api/emitir-publico/:token — emite a nota usando a internal_api_key
-export async function POST(_req: NextRequest, { params }: { params: { token: string } }) {
+export async function POST(_req: NextRequest, props: { params: Promise<{ token: string }> }) {
+  const params = await props.params
   // Rate limit
   const now  = Date.now()
   const last = lastEmissaoAt.get(params.token) ?? 0

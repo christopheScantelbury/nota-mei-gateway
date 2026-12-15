@@ -12,8 +12,9 @@ type Filtro = (typeof FILTROS)[number]
 
 // Fila de e-mails da API (email_outbox). Destinatário/assunto/corpo ficam
 // cifrados no banco — aqui só aparecem tipo, domínio, status e erro.
-export default async function EmailsPage({ searchParams }: { searchParams: { f?: string } }) {
-  const sb = createClient()
+export default async function EmailsPage(props: { searchParams: Promise<{ f?: string }> }) {
+  const searchParams = await props.searchParams
+  const sb = await createClient()
   const { data: { user } } = await sb.auth.getUser()
   if (!user) redirect('/login')
 

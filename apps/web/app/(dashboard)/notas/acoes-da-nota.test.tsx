@@ -65,8 +65,8 @@ function montarBanco(
 }
 
 const abrirNota = async (acao?: string) =>
-  render(await NotaDetailPage({ params: { id: NOTA }, searchParams: { acao } }))
-const abrirLista = async () => render(await NotasPage({ searchParams: {} }))
+  render(await NotaDetailPage({ params: Promise.resolve({ id: NOTA }), searchParams: Promise.resolve({ acao }) }))
+const abrirLista = async () => render(await NotasPage({ searchParams: Promise.resolve({}) }))
 
 const api = vi.fn()
 const json = (status: number, corpo: unknown) => new Response(JSON.stringify(corpo), { status })

@@ -22,8 +22,9 @@ interface EmpresaInfo {
   created_at: string
 }
 
-export default async function ChamadoPage({ params }: { params: { id: string } }) {
-  const sb = createClient()
+export default async function ChamadoPage(props: { params: Promise<{ id: string }> }) {
+  const params = await props.params
+  const sb = await createClient()
   const { data: { user } } = await sb.auth.getUser()
   if (!user) redirect('/login')
   const ctx = await getAdminContext(user.id, sb)

@@ -15,9 +15,10 @@ const lerJSON = (texto: string) => {
 // Repassa à API Go com o token da sessão; só responde ok quando ela confirma.
 export async function POST(
   req: Request,
-  { params }: { params: { id: string } }
+  props: { params: Promise<{ id: string }> }
 ) {
-  const supabase = createClient()
+  const params = await props.params
+  const supabase = await createClient()
   const {
     data: { session },
   } = await supabase.auth.getSession()

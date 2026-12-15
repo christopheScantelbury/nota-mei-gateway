@@ -7,10 +7,11 @@ import { createAdminClient } from '@/lib/supabase/admin'
 import { canWrite, getAdminContext } from '@/lib/admin/permissions'
 import { logAdminAction } from '@/lib/admin/audit'
 
-interface Ctx { params: { slug: string; id: string } }
+interface Ctx { params: Promise<{ slug: string; id: string }> }
 
-export async function DELETE(_request: NextRequest, { params }: Ctx) {
-  const sb = createClient()
+export async function DELETE(_request: NextRequest, props: Ctx) {
+  const params = await props.params
+  const sb = await createClient()
   const { data: { user } } = await sb.auth.getUser()
   if (!user) return NextResponse.json({ error: 'UNAUTHORIZED' }, { status: 401 })
 

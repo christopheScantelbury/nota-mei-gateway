@@ -15,7 +15,7 @@ async function sha256Hex(input: string): Promise<string> {
 
 // POST /api/keys — create a new API key
 export async function POST(request: NextRequest): Promise<NextResponse> {
-  const supabase = createClient()
+  const supabase = await createClient()
   const { data: { session } } = await supabase.auth.getSession()
   if (!session) return NextResponse.json({ error: 'UNAUTHORIZED' }, { status: 401 })
 
@@ -79,7 +79,7 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
 
 // DELETE /api/keys?id=<keyId> — revoke a key (RLS enforces ownership)
 export async function DELETE(request: NextRequest): Promise<NextResponse> {
-  const supabase = createClient()
+  const supabase = await createClient()
   const { data: { session } } = await supabase.auth.getSession()
   if (!session) return NextResponse.json({ error: 'UNAUTHORIZED' }, { status: 401 })
 

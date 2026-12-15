@@ -58,12 +58,13 @@ function SortLink({ col, label, currentSort, currentOrder, base }: SortLinkProps
   )
 }
 
-export default async function NotasPage({
-  searchParams,
-}: {
-  searchParams: { page?: string; status?: string; q?: string; sort?: string; order?: string; competencia?: string }
-}) {
-  const supabase = createClient()
+export default async function NotasPage(
+  props: {
+    searchParams: Promise<{ page?: string; status?: string; q?: string; sort?: string; order?: string; competencia?: string }>
+  }
+) {
+  const searchParams = await props.searchParams
+  const supabase = await createClient()
   const { data: { user } } = await supabase.auth.getUser()
   if (!user) redirect('/login')
 

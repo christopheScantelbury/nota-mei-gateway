@@ -1,5 +1,5 @@
 /**
- * Tipos compartilhados entre rotas e UI. Vive em /lib porque Next.js 14 não
+ * Tipos compartilhados entre rotas e UI. Vive em /lib porque o Next.js não
  * permite exports custom (incluindo `export interface`) em arquivos route.ts.
  */
 export interface RecorrenciaRow {
