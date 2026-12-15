@@ -107,7 +107,7 @@ export async function GET(req: NextRequest) {
 
     if (logErr) {
       if (logErr.code === '23505') { skipped++; continue } // já nudgeado
-      console.error('[cron/reativacao-cert] log insert failed', { email: e.email, err: logErr.message })
+      console.error('[cron/reativacao-cert] log insert failed', { empresa_id: e.id, err: logErr.message })
       failed++
       continue
     }

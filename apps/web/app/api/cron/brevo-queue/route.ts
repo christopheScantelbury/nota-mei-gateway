@@ -100,8 +100,9 @@ export async function GET(req: NextRequest) {
         .eq('id', ev.id)
 
       if (newStatus === 'dead') {
+        // Sem e-mail nem event_id (que pode ser montado com ele): o id acha a linha.
         console.error('[cron/brevo-queue] dead letter', {
-          event_id: ev.event_id, email: ev.email, last_error: result.message,
+          id: ev.id, event_name: ev.event_name, last_error: result.message,
         })
       }
     }

@@ -16,6 +16,18 @@ function getKey(): string | null {
   return process.env.BREVO_API_KEY ?? null
 }
 
+/**
+ * Resume uma recusa do Brevo: status HTTP e código ("HTTP 400 invalid_parameter").
+ * A mensagem do provedor fica de fora, porque pode repetir o e-mail do contato.
+ */
+async function resumoDoErro(res: Response): Promise<string> {
+  const corpo = (await res.json().catch(() => null)) as { code?: unknown } | null
+  const code = corpo?.code
+  return typeof code === 'string' && /^[A-Za-z][\w-]{0,49}$/.test(code)
+    ? `HTTP ${res.status} ${code}`
+    : `HTTP ${res.status}`
+}
+
 export interface TrackEventInput {
   event_name: string
   identifiers: { email_id: string }
@@ -39,8 +51,7 @@ export async function trackEvent(input: TrackEventInput): Promise<{ ok: boolean;
   })
 
   if (res.ok) return { ok: true, status: res.status }
-  const text = await res.text().catch(() => '')
-  return { ok: false, status: res.status, message: text.slice(0, 500) }
+  return { ok: false, status: res.status, message: await resumoDoErro(res) }
 }
 
 export interface SendTemplateInput {
@@ -74,8 +85,7 @@ export async function sendTransactionalEmail(input: SendTemplateInput): Promise<
     const json = await res.json().catch(() => ({})) as { messageId?: string }
     return { ok: true, status: res.status, messageId: json.messageId }
   }
-  const text = await res.text().catch(() => '')
-  return { ok: false, status: res.status, message: text.slice(0, 500) }
+  return { ok: false, status: res.status, message: await resumoDoErro(res) }
 }
 
 export interface SendHtmlInput {
@@ -118,6 +128,5 @@ export async function sendHtmlEmail(input: SendHtmlInput): Promise<{ ok: boolean
     const json = await res.json().catch(() => ({})) as { messageId?: string }
     return { ok: true, status: res.status, messageId: json.messageId }
   }
-  const text = await res.text().catch(() => '')
-  return { ok: false, status: res.status, message: text.slice(0, 500) }
+  return { ok: false, status: res.status, message: await resumoDoErro(res) }
 }

@@ -62,7 +62,8 @@ export async function enqueueBrevoEvent(params: EnqueueParams): Promise<{ ok: bo
   )
 
   if (error) {
-    console.error('[brevo/events] enqueue failed', error)
+    // `details` do Postgres pode citar a linha inteira, com o e-mail.
+    console.error('[brevo/events] enqueue failed', { event_name: params.eventName, code: error.code, message: error.message })
     return { ok: false }
   }
   return { ok: true }
