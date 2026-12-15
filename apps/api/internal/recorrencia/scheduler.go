@@ -202,6 +202,12 @@ func (s *Scheduler) process(ctx context.Context, rec Recorrencia) {
 		s.pendenteCertificado(ctx, rec, err)
 		return
 	}
+	if errors.Is(err, ErrAssinaturaInativa) {
+		// Como no certificado, é Warn e o agendamento não avança: tenta de novo a cada
+		// hora e, quando a assinatura voltar, sai uma nota só.
+		logger.Warn().Err(err).Msg("recorrência aguardando a assinatura — emissão adiada")
+		return
+	}
 	if err != nil {
 		logger.Error().
 			Err(err).
