@@ -238,7 +238,8 @@ function CertificadoTab({ mei }: { mei: MEIData }) {
       fd.append('empresa_id', mei.id)
       const res = await fetch('/api/certificate', { method: 'POST', body: fd })
       if (res.ok) {
-        setToast({ msg: 'Certificado atualizado com sucesso.', type: 'success' })
+        // 201 é o primeiro certificado da empresa; 200, a troca do atual.
+        setToast({ msg: `Certificado ${res.status === 201 ? 'enviado' : 'atualizado'} com sucesso.`, type: 'success' })
         setFile(null)
         setPassword('')
       } else {

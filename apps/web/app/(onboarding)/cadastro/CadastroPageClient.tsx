@@ -47,6 +47,8 @@ interface FormState {
 interface SuccessState {
   meiId: string
   apiKey: string
+  /** A chave só passa a valer na API depois do clique no e-mail. */
+  faltaAtivar: boolean
 }
 
 // ── Stepper UI ────────────────────────────────────────────────────────────────
@@ -224,9 +226,10 @@ function CadastroPageInner() {
         return
       }
 
-      const { mei_id: meiId, api_key: apiKey } = regData as {
+      const { mei_id: meiId, api_key: apiKey, api_key_pendente: faltaAtivar } = regData as {
         mei_id: string
         api_key: string
+        api_key_pendente?: boolean
       }
 
       // Upload certificate (optional)
@@ -243,14 +246,12 @@ function CadastroPageInner() {
 
         if (!certRes.ok) {
           const certData = await certRes.json().catch(() => ({})) as { message?: string }
-          setError(
-            `MEI cadastrado, mas o upload do certificado falhou: ${certData.message ?? certRes.status}. ` +
-              'Faça o upload novamente em Configurações.',
-          )
+          const motivo = certData.message?.replace(/\.$/, '') ?? `Erro ${certRes.status}`
+          setError(`Conta criada, mas o certificado não foi salvo. ${motivo}. Você pode enviar o certificado em Configurações.`)
         }
       }
 
-      setSuccess({ meiId, apiKey })
+      setSuccess({ meiId, apiKey, faltaAtivar: faltaAtivar === true })
       setAppStep('success')
     } catch (err) {
       setError(
@@ -281,6 +282,15 @@ function CadastroPageInner() {
     // Links sempre relativos — sem redirect para domínios externos que podem estar offline
     const loginHref  = `/login?produto=${isMei ? 'mei' : 'gateway'}`
     const painelHref = '/notas'
+    // A conta foi criada, mas o certificado não foi aceito.
+    const avisoCertificado = error && (
+      <div
+        role="alert"
+        className="bg-nota-rejeitada/10 border border-nota-rejeitada/30 text-nota-rejeitada rounded-lg px-3 py-2 text-sm text-left mb-6"
+      >
+        {error}
+      </div>
+    )
 
     // ── Versão MEI: simples, sem API Key ──────────────────────────────────────
     if (isMei) {
@@ -294,6 +304,7 @@ function CadastroPageInner() {
             <p className="text-text-2 text-sm mb-8">
               Agora é só fazer login para começar a emitir sua primeira nota fiscal.
             </p>
+            {avisoCertificado}
             <a
               href={loginHref}
               className="block text-center text-sm bg-brand-cyan text-navy-900 font-bold px-4 py-3 rounded-lg hover:bg-brand-cyan/90 transition"
@@ -317,6 +328,7 @@ function CadastroPageInner() {
             Guarde sua API Key com segurança — ela{' '}
             <strong className="text-text-1">não será exibida novamente</strong>.
           </p>
+          {avisoCertificado}
 
           <div className="bg-navy-900 border border-navy-600 rounded-lg p-3 sm:p-4 mb-2">
             <p className="text-xs text-text-2 uppercase tracking-wider font-semibold mb-1">
@@ -329,6 +341,13 @@ function CadastroPageInner() {
           <Button variant="outline" fullWidth onClick={copyKey} className="mb-6">
             {copied ? '✅ Copiado!' : '📋 Copiar API Key'}
           </Button>
+          {success.faltaAtivar && (
+            <p className="text-text-2 text-sm mb-6">
+              <strong className="text-text-1">Falta ativar a chave.</strong> Abra o e-mail que
+              enviamos para {form.email.trim().toLowerCase()} e clique em &quot;Ativar chave de
+              API&quot;. O link vale por 7 dias.
+            </p>
+          )}
 
           <div className="border-t border-navy-600 pt-4 flex flex-col gap-2">
             <a

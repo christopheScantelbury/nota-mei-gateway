@@ -11,6 +11,8 @@ import { createClient } from '@supabase/supabase-js'
  * empresa ficava órfã e o dashboard mandava a pessoa de volta pro /cadastro.
  * Visto em prod 2026-09-30 com 2 clientes reais.
  *
+ * O e-mail precisa ser o mesmo, sem diferenciar maiúsculas de minúsculas.
+ *
  * Usa service role (a linha com user_id NULL não é alcançável pela RLS do
  * próprio usuário). Nunca lança: falha só é logada.
  *
@@ -34,20 +36,22 @@ export async function linkUnlinkedEmpresa(
     })
     // Case-insensitive: Supabase Auth normaliza pra minúsculas, mas a empresa
     // pode ter sido gravada com o e-mail como veio do formulário.
-    const emailNormalized = email.toLowerCase()
+    const emailNormalized = email.trim().toLowerCase()
+    // No ilike, "_" e "%" valem por outros caracteres, e o PostgREST ainda troca "*" por
+    // "%". A busca só pré-seleciona; quem decide é a comparação exata, mais abaixo.
+    const padrao = emailNormalized.replace(/[\\%_]/g, '\\$&')
 
-    const { data: unlinked, error: selectErr } = await admin
+    const { data: candidatas, error: selectErr } = await admin
       .from('empresas')
-      .select('id')
-      .ilike('email', emailNormalized)
+      .select('id, email')
+      .ilike('email', padrao)
       .is('user_id', null)
-      .limit(1)
-      .maybeSingle()
 
     if (selectErr) {
       console.error(`[${source}] select unlinked empresa failed`, selectErr)
       return false
     }
+    const unlinked = candidatas?.find(e => e.email?.trim().toLowerCase() === emailNormalized)
     if (!unlinked) return false
 
     // .is('user_id', null) de novo: em corrida com outro request, só um vence.

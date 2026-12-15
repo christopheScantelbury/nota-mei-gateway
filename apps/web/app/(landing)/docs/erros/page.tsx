@@ -28,6 +28,12 @@ export default function ErrosPage() {
       fix: 'Cada MEI só acessa suas próprias notas. Verifique se está usando a chave correta.',
     },
     {
+      code: 'API_KEY_PENDENTE',
+      http: 403,
+      desc: 'A API Key foi criada no cadastro e ainda não foi ativada. Até lá, ela só envia o primeiro certificado.',
+      fix: 'Abra o e-mail de boas-vindas, clique em "Ativar chave de API" e confirme na página. Se o link venceu, a própria página envia outro. Chaves criadas no painel já nascem ativas.',
+    },
+    {
       code: 'NOT_FOUND',
       http: 404,
       desc: 'Recurso não encontrado.',
@@ -68,6 +74,30 @@ export default function ErrosPage() {
       http: 422,
       desc: 'A empresa emissora ainda não enviou o certificado A1.',
       fix: 'Faça o upload do certificado (.pfx) no painel em Configurações → Certificado A1.',
+    },
+    {
+      code: 'CERTIFICADO_SEM_CNPJ',
+      http: 422,
+      desc: 'O certificado enviado não traz um CNPJ, como o e-CPF. Ele não foi guardado.',
+      fix: 'Envie o e-CNPJ A1 (.pfx) da empresa.',
+    },
+    {
+      code: 'CERTIFICADO_DE_OUTRO_CNPJ',
+      http: 422,
+      desc: 'O certificado enviado é de outra empresa. Ele não foi guardado, e o atual continua valendo.',
+      fix: 'Envie o e-CNPJ A1 (.pfx) da empresa, da matriz ou de uma filial: os 8 primeiros caracteres do CNPJ têm de ser os mesmos.',
+    },
+    {
+      code: 'CERTIFICADO_VENCIDO',
+      http: 422,
+      desc: 'O certificado enviado já venceu; a mensagem traz a data. Ele não foi guardado, e o atual continua como está.',
+      fix: 'Envie um e-CNPJ A1 (.pfx) dentro da validade. No último dia, ele ainda é aceito.',
+    },
+    {
+      code: 'INVALID_CERTIFICATE',
+      http: 422,
+      desc: 'O arquivo não abriu com a senha enviada, ou a chave privada dele não corresponde ao certificado. Ele não foi guardado.',
+      fix: 'Confira a senha. Se ela está certa, exporte de novo o e-CNPJ A1 (.pfx) com a chave privada.',
     },
     {
       code: 'INSCRICAO_MUNICIPAL_OBRIGATORIA',

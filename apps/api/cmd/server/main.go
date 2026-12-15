@@ -248,7 +248,7 @@ func main() {
 
 	registerH := handler.NewRegisterHandler(authRepo).WithCNPJValidator(cnpjValidator).WithEmailService(emailSvc)
 	registerMEH := handler.NewRegisterMEHandler(authRepo).WithCNPJValidator(cnpjValidator).WithEmailService(emailSvc)
-	certH := handler.NewCertificateHandler(certProv, authRepo, db)
+	certH := handler.NewCertificateHandler(certProv, authRepo)
 	seedH := handler.NewSeedHandler(auth.NewSeeder(db))
 
 	nfseH := handler.NewNFSeHandler(
@@ -390,6 +390,11 @@ func main() {
 
 	// MEI registration — public, no Bearer token required.
 	app.Post("/v1/auth/register", registerH.Register)
+
+	// Ativação da chave criada no cadastro, pelo código do e-mail — público.
+	ativacaoH := handler.NewAtivacaoHandler(authRepo, emailSvc)
+	app.Post("/v1/auth/ativar-chave", ativacaoH.Ativar)
+	app.Post("/v1/auth/ativar-chave/reenviar", ativacaoH.Reenviar)
 
 	// ME/EPP registration — public, no Bearer token required.
 	// Inserts into empresas table with tipo='ME'|'EPP' and regime_tributario.

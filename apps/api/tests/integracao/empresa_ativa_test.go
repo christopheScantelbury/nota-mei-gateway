@@ -14,6 +14,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/christopheScantelbury/nota-mei-gateway/api/internal/auth"
 	"github.com/christopheScantelbury/nota-mei-gateway/api/internal/billing"
@@ -47,9 +48,10 @@ func limparEmpresaAtiva(t *testing.T, db *supabase.Client) {
 
 // cofreFalso devolve sempre um certificado vazio e anota de qual empresa era.
 type cofreFalso struct {
-	mu     sync.Mutex
-	arns   []string
-	envios []string // destino de cada certificado enviado, na ordem
+	mu       sync.Mutex
+	arns     []string
+	envios   []string // destino de cada certificado enviado, na ordem
+	apagados []string
 }
 
 func (f *cofreFalso) GetCert(_ context.Context, arn string) (*tls.Certificate, error) {
@@ -77,6 +79,13 @@ func (f *cofreFalso) StoreCert(_ context.Context, nome string, _ []byte, _ strin
 
 func (f *cofreFalso) UpdateCert(_ context.Context, arn string, _ []byte, _ string) error {
 	f.anotarEnvio(arn)
+	return nil
+}
+
+func (f *cofreFalso) DeleteCert(_ context.Context, arn string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.apagados = append(f.apagados, arn)
 	return nil
 }
 
@@ -177,7 +186,7 @@ func novoCenario(t *testing.T) *cenario {
 		ServiceKey:  "chave-de-teste",
 		RateLimit:   func(ctx *fiber.Ctx) error { return ctx.Next() },
 		NFSe:        notas,
-		Certificado: handler.NewCertificateHandler(c.cofre, authRepo, db),
+		Certificado: handler.NewCertificateHandler(c.cofre, authRepo),
 	})
 	return c
 }
@@ -376,23 +385,27 @@ func TestEmpresaAtiva_PedidoSemEmpresaERecusado(t *testing.T) {
 			usuario := c.novoUsuario("sem-empresa")
 			caso.preparar(c, usuario)
 
-			status, corpo := c.enviarCertificado("/v1/auth/certificate", sessaoDe(usuario))
+			status, corpo := c.enviarCertificado("/v1/auth/certificate", sessaoDe(usuario), "99999999999901")
 			c.exigirRecusaSemEmpresa(status, corpo, 0, 0)
 		})
 	}
 }
 
-// exigirCertificadoEm envia um certificado pela rota sem empresa e confere o
-// destino no cofre.
-func (c *cenario) exigirCertificadoEm(token, destino string) {
+// exigirCertificadoEm envia um certificado pela rota sem empresa e confere que ele foi
+// guardado uma vez e que a empresa passou a usá-lo.
+func (c *cenario) exigirCertificadoEm(token string, e empresaTeste) {
 	c.t.Helper()
 	antes := len(c.cofre.enviados())
-	status, corpo := c.enviarCertificado("/v1/auth/certificate", token)
+	status, corpo := c.enviarCertificado("/v1/auth/certificate", token, e.cnpj)
 	if status != http.StatusCreated && status != http.StatusOK {
 		c.t.Fatalf("certificado: status = %d, quero 200 ou 201; corpo=%s", status, corpo)
 	}
-	if envios := c.cofre.enviados(); len(envios) != antes+1 || envios[antes] != destino {
-		c.t.Errorf("o certificado foi para %v, quero só %q", envios[antes:], destino)
+	envios := c.cofre.enviados()
+	if len(envios) != antes+1 {
+		c.t.Fatalf("o envio guardou %d certificados, quero 1", len(envios)-antes)
+	}
+	if n := contar(c.t, c.db, `SELECT COUNT(*) FROM empresas WHERE id = $1 AND cert_secret_arn = $2`, e.id, envios[antes]); n != 1 {
+		c.t.Errorf("%q não usa o certificado enviado", e.nome)
 	}
 }
 
@@ -406,14 +419,14 @@ func TestEmpresaAtiva_SegundaEmpresaEntreOPainelEAAPI(t *testing.T) {
 
 	status, corpo := c.chamar(http.MethodPost, "/v1/nfse", sessaoDe(usuario), pedidoDeNota())
 	c.exigirNotaDe(status, corpo, a)
-	c.exigirCertificadoEm(sessaoDe(usuario), a.arn)
+	c.exigirCertificadoEm(sessaoDe(usuario), a)
 	notas, envios := c.totalDeNotas(), len(c.cofre.enviados())
 
 	c.ativar(usuario, c.novaME(usuario, "Empresa B", "99999999999902"))
 
 	status, corpo = c.chamar(http.MethodPost, "/v1/nfse", sessaoDe(usuario), pedidoDeNota())
 	c.exigirRecusaSemEmpresa(status, corpo, notas, envios)
-	status, corpo = c.enviarCertificado("/v1/auth/certificate", sessaoDe(usuario))
+	status, corpo = c.enviarCertificado("/v1/auth/certificate", sessaoDe(usuario), "99999999999901")
 	c.exigirRecusaSemEmpresa(status, corpo, notas, envios)
 
 	// A recusa não tranca a conta: com a empresa no caminho, a nota sai.
@@ -445,7 +458,7 @@ func TestEmpresaAtiva_ContaComUmaEmpresa(t *testing.T) {
 		me := c.novaME(usuario, "Empresa Única", "99999999999901")
 		status, corpo := c.chamar(http.MethodPost, "/v1/nfse", sessaoDe(usuario), pedidoDeNota())
 		c.exigirNotaDe(status, corpo, me)
-		c.exigirCertificadoEm(sessaoDe(usuario), me.arn)
+		c.exigirCertificadoEm(sessaoDe(usuario), me)
 	})
 	t.Run("MEI", func(t *testing.T) {
 		c := novoCenario(t)
@@ -453,7 +466,7 @@ func TestEmpresaAtiva_ContaComUmaEmpresa(t *testing.T) {
 		mei := c.novoMEI(usuario, "Empresa MEI", "99999999999903")
 		status, corpo := c.chamar(http.MethodPost, "/v1/nfse", sessaoDe(usuario), pedidoDeNota())
 		c.exigirNotaDe(status, corpo, mei)
-		c.exigirCertificadoEm(sessaoDe(usuario), "arn:novo:nota-mei-gateway/certs/"+mei.id.String())
+		c.exigirCertificadoEm(sessaoDe(usuario), mei)
 	})
 	t.Run("MEI antigo, sem user_id na empresa", func(t *testing.T) {
 		c := novoCenario(t)
@@ -462,7 +475,7 @@ func TestEmpresaAtiva_ContaComUmaEmpresa(t *testing.T) {
 		executar(t, c.db, `UPDATE empresas SET user_id = NULL WHERE id = $1`, mei.id)
 		status, corpo := c.chamar(http.MethodPost, "/v1/nfse", sessaoDe(usuario), pedidoDeNota())
 		c.exigirNotaDe(status, corpo, mei)
-		c.exigirCertificadoEm(sessaoDe(usuario), "arn:novo:nota-mei-gateway/certs/"+mei.id.String())
+		c.exigirCertificadoEm(sessaoDe(usuario), mei)
 	})
 }
 
@@ -594,7 +607,7 @@ func TestEmpresaAtiva_IsolamentoEntreContas(t *testing.T) {
 		}
 	})
 	t.Run("certificado em empresa alheia", func(t *testing.T) {
-		if status, corpo := c.enviarCertificado("/v1/empresas/"+alheia.id.String()+"/certificate", sessao); status != http.StatusForbidden {
+		if status, corpo := c.enviarCertificado("/v1/empresas/"+alheia.id.String()+"/certificate", sessao, alheia.cnpj); status != http.StatusForbidden {
 			t.Errorf("status = %d, quero 403; corpo=%s", status, corpo)
 		}
 	})
@@ -629,38 +642,111 @@ func TestEmpresaAtiva_IsolamentoEntreContas(t *testing.T) {
 	}
 }
 
-func (c *cenario) enviarCertificado(caminho, token string) (int, string) {
+// enviarCertificado manda um certificado do CNPJ informado.
+func (c *cenario) enviarCertificado(caminho, token, cnpj string) (int, string) {
+	c.t.Helper()
+	return c.enviarPFX(caminho, token, pfxDeTeste(c.t, cnpj, 24*time.Hour))
+}
+
+func (c *cenario) enviarPFX(caminho, token string, pfx []byte) (int, string) {
 	c.t.Helper()
 	var corpo bytes.Buffer
 	form := multipart.NewWriter(&corpo)
-	_ = form.WriteField("senha_certificado", "senha-ficticia")
+	_ = form.WriteField("senha_certificado", senhaPFX)
 	arquivo, err := form.CreateFormFile("certificado", "teste.pfx")
 	if err != nil {
 		c.t.Fatalf("montar formulário: %v", err)
 	}
-	_, _ = arquivo.Write([]byte("conteúdo fictício"))
+	_, _ = arquivo.Write(pfx)
 	_ = form.Close()
 	return c.enviar(http.MethodPost, caminho, token, form.FormDataContentType(), &corpo)
 }
 
-// O certificado vai para a empresa escolhida. Trocado de empresa, ele assinaria
-// nota de um CNPJ com o certificado de outro.
+// O certificado vai para a empresa escolhida, e cada uma assina com o dela. Trocado de
+// empresa, ele assinaria nota de um CNPJ com o certificado de outro.
 func TestEmpresaAtiva_CertificadoNaEmpresaEscolhida(t *testing.T) {
 	c := novoCenario(t)
 	usuario := c.novoUsuario("certificado")
 	mei := c.novoMEI(usuario, "Empresa MEI", "99999999999903")
-	me := c.novaME(usuario, "Empresa ME", "99999999999904")
+	me := c.novaME(usuario, "Empresa ME", "88888888888804")
 	executar(t, c.db, `UPDATE empresas SET cert_secret_arn = NULL WHERE id IN ($1, $2)`, mei.id, me.id)
 	c.ativar(usuario, mei)
+	rota := func(e empresaTeste, fim string) string { return "/v1/empresas/" + e.id.String() + fim }
+	// referencias: a da MEI em meis, a da MEI em empresas e a da ME.
+	referencias := func() (meis, empresas, daME string) {
+		if err := c.db.Pool().QueryRow(context.Background(), `
+			SELECT COALESCE(m.cert_secret_arn, ''), COALESCE(e.cert_secret_arn, ''), COALESCE(me.cert_secret_arn, '')
+			FROM meis m JOIN empresas e ON e.id = m.id, empresas me WHERE m.id = $1 AND me.id = $2
+		`, mei.id, me.id).Scan(&meis, &empresas, &daME); err != nil {
+			t.Fatal(err)
+		}
+		return meis, empresas, daME
+	}
 
-	if status, corpo := c.enviarCertificado("/v1/empresas/"+me.id.String()+"/certificate", sessaoDe(usuario)); status != http.StatusCreated {
-		t.Fatalf("status = %d, quero 201; corpo=%s", status, corpo)
+	status, corpo := c.enviarCertificado(rota(me, "/certificate"), sessaoDe(usuario), mei.cnpj)
+	if status != http.StatusUnprocessableEntity || !strings.Contains(corpo, "CERTIFICADO_DE_OUTRO_CNPJ") {
+		t.Errorf("certificado da MEI na ME: status = %d, quero 422 CERTIFICADO_DE_OUTRO_CNPJ; corpo=%s", status, corpo)
 	}
-	if n := contar(t, c.db, `SELECT COUNT(*) FROM empresas WHERE id = $1 AND cert_secret_arn LIKE '%' || id::text`, me.id); n != 1 {
-		t.Error("o certificado não foi gravado na ME escolhida")
+	if status, corpo := c.enviarCertificado(rota(me, "/certificate"), sessaoDe(usuario), me.cnpj); status != http.StatusCreated {
+		t.Fatalf("certificado da ME: status = %d, quero 201; corpo=%s", status, corpo)
 	}
-	if n := contar(t, c.db, `SELECT COUNT(*) FROM meis WHERE id = $1 AND cert_secret_arn IS NOT NULL`, mei.id); n != 0 {
-		t.Error("o certificado foi parar na MEI")
+	meis, empresas, daME := referencias()
+	if daME == "" || meis != "" || empresas != "" {
+		t.Errorf("depois do envio na ME: meis=%q empresas=%q ME=%q, quero só a ME", meis, empresas, daME)
+	}
+	if status, corpo := c.enviarCertificado(rota(mei, "/certificate"), sessaoDe(usuario), mei.cnpj); status != http.StatusCreated {
+		t.Fatalf("certificado da MEI: status = %d, quero 201; corpo=%s", status, corpo)
+	}
+	meis, empresas, daMEDepois := referencias()
+	if meis == "" || meis != empresas || daMEDepois != daME {
+		t.Errorf("depois do envio na MEI: meis=%q empresas=%q ME=%q, quero a MEI igual nas duas tabelas e a ME como estava", meis, empresas, daMEDepois)
+	}
+
+	mei.arn, me.arn = meis, daME
+	for _, e := range []empresaTeste{mei, me} {
+		status, corpo := c.chamar(http.MethodPost, rota(e, "/nfse"), sessaoDe(usuario), pedidoDeNota())
+		c.exigirNotaDe(status, corpo, e)
+	}
+}
+
+// Par de chave incompatível e certificado vencido são recusados para MEI, ME e EPP, nas
+// duas rotas de envio, sem mexer no que a empresa já tem.
+func TestEmpresaAtiva_CertificadoRecusado(t *testing.T) {
+	c := novoCenario(t)
+	contaMEI, contaME, contaEPP := c.novoUsuario("recusado-mei"), c.novoUsuario("recusado-me"), c.novoUsuario("recusado-epp")
+	const atual = "arn:teste:atual"
+	for tipo, conta := range map[string]struct {
+		usuario uuid.UUID
+		empresa empresaTeste
+	}{
+		"MEI": {contaMEI, c.novoMEI(contaMEI, "Empresa MEI", "99999999999903")},
+		"ME":  {contaME, c.novaME(contaME, "Empresa ME", "88888888888804")},
+		"EPP": {contaEPP, c.inserirEmpresa(uuid.New(), contaEPP, "EPP", "LUCRO_PRESUMIDO", "Empresa EPP", "99999999999905")},
+	} {
+		e := conta.empresa
+		for _, ref := range []any{nil, atual} {
+			executar(t, c.db, `UPDATE empresas SET cert_secret_arn = $2 WHERE id = $1`, e.id, ref)
+			executar(t, c.db, `UPDATE meis SET cert_secret_arn = $2 WHERE id = $1`, e.id, ref)
+			for _, rota := range []string{"/v1/auth/certificate", "/v1/empresas/" + e.id.String() + "/certificate"} {
+				for codigo, pfx := range map[string][]byte{
+					"INVALID_CERTIFICATE": pfxParTrocado(t, e.cnpj),
+					"CERTIFICADO_VENCIDO": pfxDeTeste(t, e.cnpj, -time.Minute),
+				} {
+					status, corpo := c.enviarPFX(rota, sessaoDe(conta.usuario), pfx)
+					if status != http.StatusUnprocessableEntity || !strings.Contains(corpo, codigo) {
+						t.Errorf("%s, atual=%v, %s: status = %d, quero 422 %s; corpo=%s", tipo, ref, rota, status, codigo, corpo)
+					}
+				}
+			}
+			if n := contar(t, c.db, `SELECT COUNT(*) FROM (
+					SELECT cert_secret_arn FROM empresas WHERE id = $1 UNION ALL SELECT cert_secret_arn FROM meis WHERE id = $1
+				) l WHERE l.cert_secret_arn IS DISTINCT FROM $2`, e.id, ref); n != 0 {
+				t.Errorf("%s, atual=%v: a recusa mudou o certificado da conta", tipo, ref)
+			}
+		}
+	}
+	if enviados, apagados := c.cofre.enviados(), c.cofre.apagados; len(enviados)+len(apagados) != 0 {
+		t.Errorf("guardados = %v e apagados = %v, quero nenhum", enviados, apagados)
 	}
 }
 
@@ -681,7 +767,7 @@ func TestEmpresaAtiva_ChaveDeAPINaoMuda(t *testing.T) {
 
 	status, corpo := c.chamar(http.MethodPost, "/v1/nfse", chave, pedidoDeNota())
 	c.exigirNotaDe(status, corpo, a)
-	c.exigirCertificadoEm(chave, a.arn)
+	c.exigirCertificadoEm(chave, a)
 
 	notaA, _ := c.autorizada(a)
 	if status, corpo := c.chamar(http.MethodGet, "/v1/nfse/"+notaA.String(), chave, nil); status != http.StatusOK {

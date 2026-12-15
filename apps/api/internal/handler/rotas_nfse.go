@@ -44,7 +44,9 @@ func RegistrarRotasNFSe(app fiber.Router, r RotasNFSe) fiber.Router {
 
 	// Sem a empresa no caminho, só para chave de API e conta com uma empresa.
 	app.Post("/v1/nfse", semEscolha, r.RateLimit, r.NFSe.EmitirNota)
-	app.Post("/v1/auth/certificate", semEscolha, r.RateLimit, r.Certificado.Renew)
+	// A do certificado é a única que aceita a chave do cadastro antes de ativada, e só
+	// para o primeiro certificado.
+	app.Post("/v1/auth/certificate", auth.PermitirChavePendente, semEscolha, r.RateLimit, r.Certificado.Renew)
 
 	v1 := app.Group("/v1", doPainel, r.RateLimit)
 	v1.Get("/nfse", r.NFSe.ListarNotas)

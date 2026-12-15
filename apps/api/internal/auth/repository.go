@@ -23,7 +23,9 @@ type RegisterMEIParams struct {
 // RegisterMEIResult is returned after a successful registration.
 type RegisterMEIResult struct {
 	MeiID  uuid.UUID
-	APIKey string // raw key, shown once
+	APIKey string // raw key, shown once; nasce pendente (ver ativacao.go)
+	// CodigoAtivacao só vai no e-mail de boas-vindas: nunca na resposta nem no log.
+	CodigoAtivacao string
 }
 
 // APIKey holds the data loaded from the api_keys table.
@@ -33,6 +35,8 @@ type APIKey struct {
 	EmpresaID uuid.UUID // always set after ARCH-03
 	KeyHash   string
 	KeyPrefix string
+	// Pendente: chave do cadastro ainda não ativada pelo e-mail (ver ativacao.go).
+	Pendente bool
 }
 
 // IsME returns true when this key belongs to an ME/EPP empresa (not a MEI).
@@ -97,14 +101,15 @@ func (r *Repository) FindByHash(ctx context.Context, hash string) (*APIKey, erro
 		       COALESCE(mei_id, '00000000-0000-0000-0000-000000000000'::uuid),
 		       empresa_id,
 		       key_hash,
-		       key_prefix
+		       key_prefix,
+		       pendente
 		FROM api_keys
 		WHERE key_hash = $1
 		  AND revoked_at IS NULL
 	`, hash)
 
 	var k APIKey
-	if err := row.Scan(&k.ID, &k.MeiID, &k.EmpresaID, &k.KeyHash, &k.KeyPrefix); err != nil {
+	if err := row.Scan(&k.ID, &k.MeiID, &k.EmpresaID, &k.KeyHash, &k.KeyPrefix, &k.Pendente); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil, ErrInvalidKey{Reason: "not found or revoked"}
 		}
@@ -190,7 +195,8 @@ func (r *Repository) FindMEI(ctx context.Context, meiID uuid.UUID) (*MEI, error)
 //  1. Creates an auth.users row via the Supabase Auth Admin API (gives us a UUID
 //     that satisfies the empresas.user_id FK).
 //  2. Inserts mirror rows into meis and empresas using the same UUID.
-//  3. Inserts emissoes_mensais (Trial plan) and api_keys with empresa_id set.
+//  3. Inserts emissoes_mensais (Trial plan) and api_keys with empresa_id set. A
+//     chave nasce pendente, com o código de ativação que vai no e-mail.
 //
 // All DB writes happen in a single transaction. If the transaction fails after
 // the auth.users row is created, the auth row is rolled back via a best-effort
@@ -270,10 +276,15 @@ func (r *Repository) RegisterMEI(ctx context.Context, p RegisterMEIParams) (*Reg
 	if err != nil {
 		return nil, err
 	}
+	codigo, codigoHash, err := gerarCodigoAtivacao()
+	if err != nil {
+		return nil, err
+	}
 	_, err = tx.Exec(ctx, `
-		INSERT INTO api_keys (mei_id, empresa_id, key_hash, key_prefix, label)
-		VALUES ($1, $1, $2, $3, 'default')
-	`, userID, hash, PrefixOf(rawKey))
+		INSERT INTO api_keys (mei_id, empresa_id, key_hash, key_prefix, label,
+		                      pendente, ativacao_hash, ativacao_expira_em)
+		VALUES ($1, $1, $2, $3, 'default', true, $4, now() + $5 * interval '1 second')
+	`, userID, hash, PrefixOf(rawKey), codigoHash, int64(ValidadeAtivacao.Seconds()))
 	if err != nil {
 		return nil, err
 	}
@@ -282,7 +293,7 @@ func (r *Repository) RegisterMEI(ctx context.Context, p RegisterMEIParams) (*Reg
 		return nil, err
 	}
 	committed = true
-	return &RegisterMEIResult{MeiID: userID, APIKey: rawKey}, nil
+	return &RegisterMEIResult{MeiID: userID, APIKey: rawKey, CodigoAtivacao: codigo}, nil
 }
 
 const (
@@ -332,29 +343,5 @@ func (r *Repository) SaveStripeCustomerID(ctx context.Context, meiID uuid.UUID, 
 		SET stripe_customer_id = $1, updated_at = NOW()
 		WHERE id = $2
 	`, customerID, meiID)
-	return err
-}
-
-// SaveCertSecretARN persists the AWS Secrets Manager ARN for the MEI's A1 certificate.
-// Called after the first successful StoreCert invocation.
-func (r *Repository) SaveCertSecretARN(ctx context.Context, meiID uuid.UUID, arn string) error {
-	_, err := r.db.Pool().Exec(ctx, `
-		UPDATE meis
-		SET cert_secret_arn = $1, updated_at = NOW()
-		WHERE id = $2
-	`, arn, meiID)
-	return err
-}
-
-// SaveMEICertValidUntil persists the certificate expiry date on the meis row.
-// The dashboard (configuracoes / home) reads meis.cert_valid_until to show the
-// "Certificado ativo até DD/MM/YYYY" badge and the expiry-soon warning. Without
-// this, MEI uploads would leave the column NULL.
-func (r *Repository) SaveMEICertValidUntil(ctx context.Context, meiID uuid.UUID, validUntil time.Time) error {
-	_, err := r.db.Pool().Exec(ctx, `
-		UPDATE meis
-		SET cert_valid_until = $1, updated_at = NOW()
-		WHERE id = $2
-	`, validUntil, meiID)
 	return err
 }

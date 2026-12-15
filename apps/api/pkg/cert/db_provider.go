@@ -129,6 +129,20 @@ func (p *DBProvider) UpdateCert(ctx context.Context, ref string, pfxData []byte,
 	return p.put(ctx, ref, pfxData, password)
 }
 
+// DeleteCert apaga o certificado da referência, se nenhuma conta aponta para ela.
+// Referência inexistente não é erro.
+func (p *DBProvider) DeleteCert(ctx context.Context, ref string) error {
+	if _, err := p.db.Exec(ctx, `
+		DELETE FROM cert_secrets
+		WHERE ref = $1
+		  AND NOT EXISTS (SELECT 1 FROM meis WHERE cert_secret_arn = $1)
+		  AND NOT EXISTS (SELECT 1 FROM empresas WHERE cert_secret_arn = $1)
+	`, ref); err != nil {
+		return fmt.Errorf("apagar certificado: %w", err)
+	}
+	return nil
+}
+
 func (p *DBProvider) put(ctx context.Context, ref string, pfxData []byte, password string) error {
 	secretVal, err := pfxToSecretJSON(pfxData, password)
 	if err != nil {
