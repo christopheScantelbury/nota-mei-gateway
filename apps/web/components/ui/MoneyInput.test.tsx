@@ -44,7 +44,7 @@ describe('MoneyInput — colar (#313)', () => {
     // variações do mesmo texto vindas de planilha, e-mail e site
     ['R$\u00a01.234,56', '1.234,56'],
     ['  R$1.234,56\r\n', '1.234,56'],
-    ['‎1.234,56', '1.234,56'],
+    ['\u200e1.234,56', '1.234,56'],
     ['1,234.56', '1.234,56'],
     // ponto com 3 dígitos é milhar; com 1 ou 2 é decimal
     ['1.234', '1.234,00'],
@@ -73,7 +73,7 @@ describe('MoneyInput — colar (#313)', () => {
     ['negativo', '-1.234,56'],
     ['negativo com R$', 'R$ -1.234,56'],
     ['sinal antes do R$', '-R$ 1.234,56'],
-    ['negativo com sinal Unicode', '−1.234,56'],
+    ['negativo com sinal Unicode', '\u22121.234,56'],
     ['negativo contábil', '(1.234,56)'],
     ['acima do limite', '10.000.000.000,00'],
     ['acima do limite sem separador', '123456789012'],
@@ -118,6 +118,41 @@ describe('MoneyInput — colar (#313)', () => {
     await sair(user)
     expect(campo.value).toBe('1.234,56')
     expect(valorDoPai).toBe('1234.56')
+  })
+
+  // "R$" diz que o texto é um valor inteiro, mesmo sem milhar nem centavos
+  describe.each([
+    ['com espaço', 'R$ 1234'],
+    ['sem espaço', 'R$1234'],
+    ['minúsculo', 'r$ 1234'],
+    ['espaço não separável', 'R$\u00a01234'],
+  ])('"R$" e só dígitos (%s) substitui o campo todo', (_forma, texto) => {
+    it.each([
+      ['parte selecionada', '500.00', 0, 1],
+      ['tudo selecionado', '500.00', 0, 6],
+      ['cursor no meio', '500.00', 1, 1],
+      ['campo vazio', '', 0, 0],
+    ])('%s', async (_caso, inicial, de, ate) => {
+      const { user, campo } = montar(inicial)
+      await user.click(campo)
+      campo.setSelectionRange(de, ate)
+      await user.paste(texto)
+      expect(campo.value).toBe('1234,00')
+      expect(valorDoPai).toBe('1234.00')
+      await sair(user)
+      expect(campo.value).toBe('1.234,00')
+      expect(valorDoPai).toBe('1234.00')
+    })
+  })
+
+  it('"R$" com valor acima do limite mantém o anterior, também com parte selecionada', async () => {
+    const { user, campo } = montar('500.00')
+    await user.click(campo)
+    campo.setSelectionRange(0, 1)
+    await user.paste('R$ 12345678901')
+    await sair(user)
+    expect(campo.value).toBe('500,00')
+    expect(valorDoPai).toBe('500.00')
   })
 
   it('só dígitos entram no lugar da parte selecionada, e o cursor fica depois deles', async () => {
