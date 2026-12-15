@@ -17,7 +17,7 @@ const json = (status: number, corpo: unknown) => new Response(JSON.stringify(cor
 const enviar = (init: RequestInit) =>
   POST(
     new Request(`http://localhost/api/notas/${ID}/cancelar`, { method: 'POST', ...init }),
-    { params: { id: ID } },
+    { params: Promise.resolve({ id: ID }) },
   )
 const cancelar = (corpo: unknown = { motivo: 1 }) =>
   enviar({ headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(corpo) })

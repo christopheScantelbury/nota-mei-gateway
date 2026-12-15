@@ -5,8 +5,9 @@ import type { Cliente, ClienteInput } from '@/lib/types-cliente'
 
 // ── GET /api/clientes/:id — inclui últimas 20 notas ──
 
-export async function GET(_request: NextRequest, { params }: { params: { id: string } }) {
-  const supabase = createClient()
+export async function GET(_request: NextRequest, props: { params: Promise<{ id: string }> }) {
+  const params = await props.params
+  const supabase = await createClient()
   const { data: { session } } = await supabase.auth.getSession()
   if (!session) return NextResponse.json({ error: 'UNAUTHORIZED' }, { status: 401 })
 
@@ -36,8 +37,9 @@ export async function GET(_request: NextRequest, { params }: { params: { id: str
 
 // ── PATCH /api/clientes/:id ──
 
-export async function PATCH(request: NextRequest, { params }: { params: { id: string } }) {
-  const supabase = createClient()
+export async function PATCH(request: NextRequest, props: { params: Promise<{ id: string }> }) {
+  const params = await props.params
+  const supabase = await createClient()
   const { data: { session } } = await supabase.auth.getSession()
   if (!session) return NextResponse.json({ error: 'UNAUTHORIZED' }, { status: 401 })
 
@@ -78,8 +80,9 @@ export async function PATCH(request: NextRequest, { params }: { params: { id: st
 
 // ── DELETE /api/clientes/:id — soft delete (arquivar) ──
 
-export async function DELETE(_request: NextRequest, { params }: { params: { id: string } }) {
-  const supabase = createClient()
+export async function DELETE(_request: NextRequest, props: { params: Promise<{ id: string }> }) {
+  const params = await props.params
+  const supabase = await createClient()
   const { data: { session } } = await supabase.auth.getSession()
   if (!session) return NextResponse.json({ error: 'UNAUTHORIZED' }, { status: 401 })
 

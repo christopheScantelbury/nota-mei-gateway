@@ -13,7 +13,7 @@ import { empresaDaAcao, responderRecusa } from '@/lib/empresa-da-acao'
 // mais `empresa_id`, a empresa mostrada na tela: obrigatório em conta com várias
 // empresas, senão os dados de uma iriam para todas (#341).
 export async function PATCH(request: NextRequest): Promise<NextResponse> {
-  const supabase = createClient()
+  const supabase = await createClient()
   const { data: { user } } = await supabase.auth.getUser()
   if (!user) {
     return NextResponse.json({ error: 'UNAUTHORIZED' }, { status: 401 })

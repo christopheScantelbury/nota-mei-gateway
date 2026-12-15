@@ -7,7 +7,7 @@ import type { Cliente, ClienteInput } from '@/lib/types-cliente'
 // ── GET /api/clientes ?q=&tag=&ativo=&page=&limit= ──
 
 export async function GET(request: NextRequest) {
-  const supabase = createClient()
+  const supabase = await createClient()
   const { data: { session } } = await supabase.auth.getSession()
   if (!session) return NextResponse.json({ error: 'UNAUTHORIZED' }, { status: 401 })
 
@@ -58,7 +58,7 @@ export async function GET(request: NextRequest) {
 // ── POST /api/clientes ──
 
 export async function POST(request: NextRequest) {
-  const supabase = createClient()
+  const supabase = await createClient()
   const { data: { session } } = await supabase.auth.getSession()
   if (!session) return NextResponse.json({ error: 'UNAUTHORIZED' }, { status: 401 })
 

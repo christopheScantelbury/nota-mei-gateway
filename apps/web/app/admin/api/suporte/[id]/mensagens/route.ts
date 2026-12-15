@@ -9,10 +9,11 @@ import { canWrite, getAdminContext } from '@/lib/admin/permissions'
 import { logAdminAction } from '@/lib/admin/audit'
 import { avisarClienteResposta } from '@/lib/suporte/notificacoes'
 
-interface Ctx { params: { id: string } }
+interface Ctx { params: Promise<{ id: string }> }
 
-export async function POST(request: NextRequest, { params }: Ctx) {
-  const sb = createClient()
+export async function POST(request: NextRequest, props: Ctx) {
+  const params = await props.params
+  const sb = await createClient()
   const { data: { user } } = await sb.auth.getUser()
   if (!user) return NextResponse.json({ error: 'UNAUTHORIZED' }, { status: 401 })
   const ctx = await getAdminContext(user.id, sb)

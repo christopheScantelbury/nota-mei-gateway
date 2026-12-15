@@ -36,7 +36,7 @@ function validate(body: Partial<RecorrenciaInput>): string | null {
 
 // GET /api/recorrencias — lista automações da empresa ativa
 export async function GET() {
-  const supabase = createClient()
+  const supabase = await createClient()
   const { data: { session } } = await supabase.auth.getSession()
   if (!session) return NextResponse.json({ error: 'UNAUTHORIZED' }, { status: 401 })
 
@@ -56,7 +56,7 @@ export async function GET() {
 
 // POST /api/recorrencias — cria nova automação
 export async function POST(request: NextRequest) {
-  const supabase = createClient()
+  const supabase = await createClient()
   const { data: { session } } = await supabase.auth.getSession()
   if (!session) return NextResponse.json({ error: 'UNAUTHORIZED' }, { status: 401 })
 

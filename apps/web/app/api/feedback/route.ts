@@ -15,7 +15,7 @@ const MAX_MSG = 2000
 const MAX_SCREENSHOT_BYTES = 3 * 1024 * 1024
 
 export async function POST(request: NextRequest) {
-  const sb = createClient()
+  const sb = await createClient()
   const { data: { user } } = await sb.auth.getUser()
   if (!user) return NextResponse.json({ error: 'UNAUTHORIZED' }, { status: 401 })
 

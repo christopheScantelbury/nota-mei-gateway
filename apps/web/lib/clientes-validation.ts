@@ -1,7 +1,7 @@
 /**
  * Helpers compartilhados entre /api/clientes/route.ts e /api/clientes/[id]/route.ts.
  *
- * Vive em /lib porque Next.js 14 não permite exports custom em arquivos route.ts.
+ * Vive em /lib porque o Next.js não permite exports custom em arquivos route.ts.
  */
 import type { ClienteInput } from '@/lib/types-cliente'
 

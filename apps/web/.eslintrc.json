@@ -1,3 +1,8 @@
 {
-  "extends": "next/core-web-vitals"
+  "extends": "next/core-web-vitals",
+  "rules": {
+    // No Next 14 esta regra não enxergava o App Router. No 15 ela acusa links
+    // internos com <a> que já existiam; fica como aviso até a troca por <Link>.
+    "@next/next/no-html-link-for-pages": "warn"
+  }
 }

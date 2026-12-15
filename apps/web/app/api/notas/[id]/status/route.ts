@@ -6,11 +6,9 @@ import { NextResponse } from 'next/server'
  * Lightweight endpoint for the polling hook — returns only the current status.
  * Enforces RLS: user can only query their own notes.
  */
-export async function GET(
-  _req: Request,
-  { params }: { params: { id: string } }
-) {
-  const supabase = createClient()
+export async function GET(_req: Request, props: { params: Promise<{ id: string }> }) {
+  const params = await props.params
+  const supabase = await createClient()
   const {
     data: { session },
   } = await supabase.auth.getSession()

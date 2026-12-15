@@ -13,7 +13,7 @@ import { postarPelaEmpresa } from '@/lib/empresa-da-acao'
 // decide a rota e não segue para a API (ver lib/empresa-da-acao.ts, #341).
 
 export async function POST(request: NextRequest): Promise<NextResponse> {
-  const supabase = createClient()
+  const supabase = await createClient()
   const { data: { session } } = await supabase.auth.getSession()
 
   if (!session) {

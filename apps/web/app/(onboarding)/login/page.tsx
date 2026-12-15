@@ -2,11 +2,12 @@ import type { Metadata } from 'next'
 import { Suspense } from 'react'
 import LoginClient from './LoginClient'
 
-export async function generateMetadata({
-  searchParams,
-}: {
-  searchParams: { produto?: string }
-}): Promise<Metadata> {
+export async function generateMetadata(
+  props: {
+    searchParams: Promise<{ produto?: string }>
+  }
+): Promise<Metadata> {
+  const searchParams = await props.searchParams
   const produto = searchParams.produto
   const titleByProduct: Record<string, string> = {
     mei:     'Entrar — Nota Fácil MEI',

@@ -7,7 +7,7 @@ import RecorrenciasList from './RecorrenciasList'
 import type { RecorrenciaRow } from '@/lib/types-recorrencia'
 
 export default async function RecorrenciasPage() {
-  const supabase = createClient()
+  const supabase = await createClient()
   const { data: { user } } = await supabase.auth.getUser()
   if (!user) redirect('/login')
 

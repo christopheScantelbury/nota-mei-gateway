@@ -12,11 +12,12 @@ interface SearchParams {
   plan?: string
 }
 
-export default async function ObrigadoAssinaturaPage({
-  searchParams,
-}: {
-  searchParams: SearchParams
-}) {
+export default async function ObrigadoAssinaturaPage(
+  props: {
+    searchParams: Promise<SearchParams>
+  }
+) {
+  const searchParams = await props.searchParams
   const sessionId = searchParams.session_id
   const planSlug = searchParams.plan
 

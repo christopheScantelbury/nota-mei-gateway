@@ -11,7 +11,7 @@ import { GET } from './route'
 
 const ID = '00000000-0000-4000-8000-000000000001'
 const api = vi.fn()
-const baixar = () => GET(new Request(`http://localhost/api/notas/${ID}/pdf`), { params: { id: ID } })
+const baixar = () => GET(new Request(`http://localhost/api/notas/${ID}/pdf`), { params: Promise.resolve({ id: ID }) })
 
 beforeEach(() => {
   sessao = { access_token: 'token-de-teste' }

@@ -18,7 +18,7 @@ export default async function AdminLayout({
   children: React.ReactNode
 }) {
   // Segunda camada de defesa — middleware já filtrou via admin_page_grants.
-  const supabase = createClient()
+  const supabase = await createClient()
   const { data: { user } } = await supabase.auth.getUser()
   if (!user) redirect('/home')
 

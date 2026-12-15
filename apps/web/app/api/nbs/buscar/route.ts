@@ -15,7 +15,7 @@ import { fetchCNPJ, extractCNAEs } from '@/lib/brasilapi'
 interface NBSResult { codigo: string; descricao: string; ctrib_nac: string }
 
 export async function GET(request: NextRequest): Promise<NextResponse> {
-  const supabase = createClient()
+  const supabase = await createClient()
   const { data: { user } } = await supabase.auth.getUser()
   if (!user) return NextResponse.json({ error: 'UNAUTHORIZED' }, { status: 401 })
 
@@ -148,7 +148,7 @@ interface OwnerCtx {
 }
 
 async function loadOwnerContext(
-  supabase: ReturnType<typeof createClient>,
+  supabase: Awaited<ReturnType<typeof createClient>>,
   userId: string,
 ): Promise<OwnerCtx> {
   // empresas primeiro (modelo novo). Inclui também o `cnae` legado pra fallback
@@ -193,7 +193,7 @@ async function loadOwnerContext(
 }
 
 async function fetchAndPersistCNAEs(
-  supabase: ReturnType<typeof createClient>,
+  supabase: Awaited<ReturnType<typeof createClient>>,
   ctx: OwnerCtx,
 ): Promise<string[] | null> {
   if (!ctx.cnpj) return null

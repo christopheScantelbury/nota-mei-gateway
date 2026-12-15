@@ -16,11 +16,12 @@ function formatDate(iso: string | null) {
   return new Intl.DateTimeFormat('pt-BR', { dateStyle: 'short', timeStyle: 'short', timeZone: 'America/Sao_Paulo' }).format(new Date(iso))
 }
 
-export default async function AdminNotasPage({
-  searchParams,
-}: {
-  searchParams: { page?: string; status?: string; q?: string }
-}) {
+export default async function AdminNotasPage(
+  props: {
+    searchParams: Promise<{ page?: string; status?: string; q?: string }>
+  }
+) {
+  const searchParams = await props.searchParams
   const supabase = createAdminClient()
 
   const page = Math.max(1, Number(searchParams.page ?? '1'))

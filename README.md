@@ -3,7 +3,7 @@
 [![CI](https://github.com/christopheScantelbury/nota-mei-gateway/actions/workflows/ci.yml/badge.svg)](https://github.com/christopheScantelbury/nota-mei-gateway/actions/workflows/ci.yml)
 [![Deploy](https://github.com/christopheScantelbury/nota-mei-gateway/actions/workflows/deploy.yml/badge.svg)](https://github.com/christopheScantelbury/nota-mei-gateway/actions/workflows/deploy.yml)
 [![Go 1.23+](https://img.shields.io/badge/Go-1.23+-00ADD8?logo=go)](https://go.dev/dl/)
-[![Next.js 14](https://img.shields.io/badge/Next.js-14-black?logo=next.js)](https://nextjs.org/)
+[![Next.js 15](https://img.shields.io/badge/Next.js-15-black?logo=next.js)](https://nextjs.org/)
 [![License: Proprietary](https://img.shields.io/badge/license-proprietary-red)](./LICENSE)
 
 > API REST em Go para emissão automatizada de NFS-e para MEI via Receita Federal Nacional — [ScantelburyDevs](https://scantelburydevs.com.br)
@@ -48,7 +48,7 @@
 ### Frontend — `apps/web`
 | Componente | Tecnologia |
 |---|---|
-| Framework | Next.js 14 (App Router) |
+| Framework | Next.js 15 (App Router) |
 | Auth | Supabase Auth (OTP por e-mail) |
 | Estilização | Tailwind CSS |
 | Deploy | Vercel |
@@ -79,7 +79,7 @@ nota-mei-gateway/
 │   │   └── pkg/
 │   │       ├── cert/           # CertProvider (AWS Secrets Manager)
 │   │       └── storage/        # S3Store para arquivos fiscais
-│   └── web/                    # Next.js 14 → Vercel
+│   └── web/                    # Next.js 15 → Vercel
 │       ├── app/(dashboard)/    # Painel autenticado (SSR)
 │       ├── app/(landing)/      # Landing page (SSG)
 │       └── app/(onboarding)/   # Cadastro + Login

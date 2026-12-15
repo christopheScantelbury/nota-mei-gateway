@@ -8,7 +8,7 @@ import { canWrite, getAdminContext } from '@/lib/admin/permissions'
 import { logAdminAction } from '@/lib/admin/audit'
 import { syncPlanoChange } from '@/lib/stripe/sync'
 
-interface Ctx { params: { id: string } }
+interface Ctx { params: Promise<{ id: string }> }
 
 /**
  * Extrai o número de notas prometido numa descrição no formato "até N notas" /
@@ -22,8 +22,9 @@ function limiteNaDescricao(desc: string | null | undefined): number | null {
   return m ? Number(m[1]) : null
 }
 
-export async function PATCH(request: NextRequest, { params }: Ctx) {
-  const sb = createClient()
+export async function PATCH(request: NextRequest, props: Ctx) {
+  const params = await props.params
+  const sb = await createClient()
   const { data: { user } } = await sb.auth.getUser()
   if (!user) return NextResponse.json({ error: 'UNAUTHORIZED' }, { status: 401 })
 
