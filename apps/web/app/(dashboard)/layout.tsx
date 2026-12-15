@@ -141,7 +141,10 @@ export default async function DashboardLayout({
           }))}
           notificationBell={<NotificationBell />}
         />
+        {/* key: ao trocar de empresa, a tela aberta recomeça com os dados da
+            nova. Sem isso o router.refresh() mantém o formulário com a anterior (#341). */}
         <main
+          key={empresaAtiva.id}
           id="main-content"
           className="flex-1 overflow-auto pt-14 lg:pt-0 pb-8"
           tabIndex={-1}

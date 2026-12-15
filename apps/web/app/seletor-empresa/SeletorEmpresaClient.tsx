@@ -2,6 +2,7 @@
 
 import { useRouter } from 'next/navigation'
 import { createClient } from '@/lib/supabase/browser'
+import { notify } from '@/lib/notify'
 import { formatCNPJ } from '@/lib/format'
 
 type Empresa = {
@@ -36,13 +37,18 @@ export function SeletorEmpresaClient({ empresas }: { empresas: Empresa[] }) {
   const selecionarEmpresa = async (empresa: Empresa) => {
     const { data: { user } } = await supabase.auth.getUser()
     if (user) {
-      await supabase.from('user_preferences').upsert({
+      const { error } = await supabase.from('user_preferences').upsert({
         user_id:    user.id,
         empresa_id: empresa.id,
         updated_at: new Date().toISOString(),
       })
+      if (error) {
+        notify.error('Não foi possível escolher a empresa', 'Nada mudou. Tente de novo em instantes.')
+        return
+      }
     }
     router.push('/home')
+    router.refresh()
   }
 
   return (

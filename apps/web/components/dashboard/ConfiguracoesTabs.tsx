@@ -10,6 +10,8 @@ import { features, type PlanTier } from '@/lib/plan-tier'
 type Aba = 'perfil' | 'certificado' | 'api-keys' | 'webhook'
 
 interface MEIData {
+  /** empresa mostrada na tela; vai junto em tudo que é salvo aqui (#341). */
+  id: string
   cnpj: string
   razao_social: string
   email: string
@@ -96,6 +98,7 @@ function PerfilTab({ mei }: { mei: MEIData }) {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
+          empresa_id: mei.id,
           razao_social: razaoSocial,
           inscricao_municipal: inscricaoMunicipal.trim(),
           ...(isSimplesME ? { regime_apuracao_sn: regApSN } : {}),
@@ -214,7 +217,8 @@ function PerfilTab({ mei }: { mei: MEIData }) {
 }
 
 // ── Tab: Certificado ──────────────────────────────────────────────────────────
-function CertificadoTab({ cert_valid_until }: { cert_valid_until: string | null }) {
+function CertificadoTab({ mei }: { mei: MEIData }) {
+  const { cert_valid_until } = mei
   const days = daysUntil(cert_valid_until)
   const [file, setFile] = useState<File | null>(null)
   const [password, setPassword] = useState('')
@@ -231,6 +235,7 @@ function CertificadoTab({ cert_valid_until }: { cert_valid_until: string | null 
       //   form.File["certificado"]  + form.Value["senha_certificado"]
       fd.append('certificado', file)
       fd.append('senha_certificado', password)
+      fd.append('empresa_id', mei.id)
       const res = await fetch('/api/certificate', { method: 'POST', body: fd })
       if (res.ok) {
         setToast({ msg: 'Certificado atualizado com sucesso.', type: 'success' })
@@ -249,6 +254,10 @@ function CertificadoTab({ cert_valid_until }: { cert_valid_until: string | null 
 
   return (
     <div className="flex flex-col gap-5 max-w-md">
+      <p className="text-sm text-text-2">
+        Certificado de <strong className="text-text-1">{mei.razao_social}</strong>, CNPJ {formatCNPJ(mei.cnpj)}
+      </p>
+
       {/* Current status */}
       <div className={`rounded-xl border p-4 ${
         days === null ? 'border-navy-600 bg-navy-700'
@@ -633,7 +642,7 @@ export default function ConfiguracoesTabs({ mei, apiKeys, empresaTipo, planTier 
 
       {/* Tab content — paywall in-place pra abas bloqueadas. */}
       {aba === 'perfil'      && <PerfilTab mei={mei} />}
-      {aba === 'certificado' && <CertificadoTab cert_valid_until={mei.cert_valid_until} />}
+      {aba === 'certificado' && <CertificadoTab mei={mei} />}
       {aba === 'api-keys'    && !isMei && (apiUnlocked
         ? <APIKeysTab initialKeys={apiKeys} />
         : <PaywallPanel feature="Chaves de API" tierRequired="Pro" />)}

@@ -6,7 +6,7 @@ import { useSearchParams } from 'next/navigation'
 import { CepMunicipioInput } from '@/components/ui/CepMunicipioInput'
 import { validarCNPJ } from '@/lib/cnpj'
 import { notify } from '@/lib/notify'
-import { maskCNPJ, maskCPF } from '@/lib/format'
+import { formatCNPJ, maskCNPJ, maskCPF } from '@/lib/format'
 import ISSRecolhimentoCard from '@/components/nota/ISSRecolhimentoCard'
 import NBSServicoPicker from '@/components/nota/NBSServicoPicker'
 import ClienteCombobox from '@/components/nota/ClienteCombobox'
@@ -149,8 +149,12 @@ export default function NovaNota() {
   // retrato de descrição, horas, valor da hora e competência no momento em
   // que a caixa foi marcada. Qualquer diferença desmarca a caixa.
   const [confirmacaoManter, setConfirmacaoManter] = useState<RetratoConfirmacao | null>(null)
-  // Escopo da memória do valor da hora (vem de /api/empresa/me)
+  // Empresa da nota (vem de /api/empresa/me). Vai junto na emissão: a nota sai
+  // pela empresa que a tela mostrou (#341). É também o escopo da memória do
+  // valor da hora.
   const [empresaId, setEmpresaId] = useState<string | null>(null)
+  const [prestador, setPrestador] = useState<{ nome: string; cnpj: string } | null>(null)
+  const [faltaEscolherEmpresa, setFaltaEscolherEmpresa] = useState(false)
   // Valores atuais para os carregamentos assíncronos (?de=, ?template=,
   // valor lembrado), cujos callbacks enxergariam o estado da montagem.
   const horasRef = useRef({ modoHoras, horasTexto, valorHora, competencia, discriminacao, ultimoTrecho, valorHoraLembradoDe })
@@ -250,9 +254,13 @@ export default function NovaNota() {
     setIdempotencyKey(crypto.randomUUID())
     // Carrega o regime da empresa pra ajustar a UI
     fetch('/api/empresa/me')
-      .then(r => r.ok ? r.json() : null)
-      .then((d: { id?: string; tipo?: 'MEI' | 'ME' | 'EPP'; regime_tributario?: RegimeTributario; plano?: string; regime_apuracao_sn?: 1 | 2 | 3 } | null) => {
+      .then(r => {
+        if (r.status === 409) setFaltaEscolherEmpresa(true)
+        return r.ok ? r.json() : null
+      })
+      .then((d: { id?: string; cnpj?: string | null; razao_social?: string | null; tipo?: 'MEI' | 'ME' | 'EPP'; regime_tributario?: RegimeTributario; plano?: string; regime_apuracao_sn?: 1 | 2 | 3 } | null) => {
         if (d?.id) setEmpresaId(d.id)
+        if (d?.razao_social && d.cnpj) setPrestador({ nome: d.razao_social, cnpj: d.cnpj })
         if (d?.tipo) setEmpresaTipo(d.tipo)
         if (d?.regime_tributario) setEmpresaRegime(d.regime_tributario)
         if (d?.plano) setPlanoNome(d.plano)
@@ -610,6 +618,7 @@ export default function NovaNota() {
         ...(webhookUrl.trim() ? { webhook_url: webhookUrl.trim() } : {}),
         ...(issRetido !== null ? { iss_retido: issRetido } : {}),
         idempotency_key: idempotencyKey,
+        ...(empresaId ? { empresa_id: empresaId } : {}),
       }
 
       const res = await fetch('/api/nfse', {
@@ -672,6 +681,15 @@ export default function NovaNota() {
             break
           case 'MUNICIPIO_NAO_HABILITADO':
             title = 'Município não habilitado'
+            break
+          case 'EMPRESA_NAO_SELECIONADA':
+            title = 'Escolha a empresa da nota'
+            action = { label: 'Escolher empresa', onClick: () => (window.location.href = '/seletor-empresa') }
+            break
+          case 'EMPRESA_NAO_INFORMADA':
+          case 'EMPRESA_NAO_AUTORIZADA':
+            title = 'Confira a empresa da nota'
+            action = { label: 'Recarregar', onClick: () => window.location.reload() }
             break
           case 'NO_ACCOUNT':
             title = 'Sessão sem empresa vinculada'
@@ -762,6 +780,17 @@ export default function NovaNota() {
             ? 'Como Simples Nacional, basta informar o serviço, o valor e o tomador. O ISS é recolhido via DAS.'
             : 'Preencha os dados abaixo para emitir uma nova nota fiscal.'}
         </p>
+        {prestador && (
+          <p className="mt-3 text-sm text-text-2">
+            A nota vai sair por <strong className="text-text-1">{prestador.nome}</strong>, CNPJ {formatCNPJ(prestador.cnpj)}
+          </p>
+        )}
+        {faltaEscolherEmpresa && (
+          <p role="alert" className="mt-3 text-sm text-nota-rejeitada">
+            Sua conta tem mais de uma empresa.{' '}
+            <Link href="/seletor-empresa" className="font-semibold underline">Escolha por qual delas a nota vai sair</Link>.
+          </p>
+        )}
       </div>
 
       <p role="status" className="sr-only">{anuncio}</p>

@@ -35,6 +35,7 @@ info:
     | `FORBIDDEN` | 403 |
     | `NOT_FOUND` | 404 |
     | `ALREADY_CANCELLED` | 409 |
+    | `EMPRESA_NAO_INFORMADA` | 409 |
     | `VALIDATION_ERROR` | 422 |
     | `RECEITA_REJECTION` | 422 |
     | `IBS_CBS_CONFIGURACAO_INVALIDA` | 422 |
@@ -171,15 +172,29 @@ paths:
         "402":
           $ref: '#/components/responses/PlanLimitReached'
         "409":
-          description: A `Idempotency-Key` está em uso por outra requisição/conta — gere uma chave única (ex. UUID)
+          description: |
+            `IDEMPOTENCY_KEY_CONFLICT` — a `Idempotency-Key` está em uso por outra requisição/conta;
+            gere uma chave única (ex. UUID).
+            `EMPRESA_NAO_INFORMADA` — só com a sessão do painel, em conta com mais de uma empresa: o
+            pedido não diz por qual delas emitir. Nada foi enviado. Com chave de API não acontece,
+            porque a chave já define a empresa.
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
-              example:
-                error: IDEMPOTENCY_KEY_CONFLICT
-                message: "esta Idempotency-Key já está em uso — gere uma chave única (ex.: UUID)"
-                request_id: "req-uuid"
+              examples:
+                idempotency_key:
+                  summary: Idempotency-Key já em uso
+                  value:
+                    error: IDEMPOTENCY_KEY_CONFLICT
+                    message: "esta Idempotency-Key já está em uso — gere uma chave única (ex.: UUID)"
+                    request_id: "req-uuid"
+                empresa_nao_informada:
+                  summary: Sessão do painel sem a empresa
+                  value:
+                    error: EMPRESA_NAO_INFORMADA
+                    message: "Sua conta tem mais de uma empresa. Recarregue a página e confira por qual delas quer continuar. Nada foi enviado."
+                    request_id: "req-uuid"
         "422":
           description: |
             `VALIDATION_ERROR` — dados inválidos (lista em `fields`), nada foi enviado à Receita.
@@ -674,6 +689,19 @@ paths:
                     description: Data de expiração do novo certificado
         "401":
           $ref: '#/components/responses/Unauthorized'
+        "409":
+          description: |
+            `EMPRESA_NAO_INFORMADA` — só com a sessão do painel, em conta com mais de uma empresa: o
+            pedido não diz de qual delas é o certificado. Nada foi gravado. Com chave de API não
+            acontece, porque a chave já define a empresa.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              example:
+                error: EMPRESA_NAO_INFORMADA
+                message: "Sua conta tem mais de uma empresa. Recarregue a página e confira por qual delas quer continuar. Nada foi enviado."
+                request_id: "req-uuid"
         "422":
           $ref: '#/components/responses/ValidationError'
 
@@ -1297,6 +1325,7 @@ components:
             - RECEITA_REJECTION
             - IBS_CBS_CONFIGURACAO_INVALIDA
             - IDEMPOTENCY_KEY_CONFLICT
+            - EMPRESA_NAO_INFORMADA
             - INTERNAL_ERROR
         message:
           type: string
