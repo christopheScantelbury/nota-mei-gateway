@@ -28,12 +28,13 @@ export default function InvoiceList() {
 
   useEffect(() => {
     fetch('/api/billing/invoices')
-      .then((r) => r.json())
+      .then((r) => {
+        if (!r.ok) throw new Error(`faturas: ${r.status}`)
+        return r.json()
+      })
       .then((d) => setInvoices(d.invoices ?? []))
       .catch(() => setError(true))
   }, [])
-
-  if (error) return null // fail silently — invoices are non-critical
 
   return (
     <div className="rounded-xl border border-navy-600 overflow-hidden mb-8">
@@ -41,7 +42,11 @@ export default function InvoiceList() {
         <h2 className="font-display text-base font-bold">Faturas</h2>
       </div>
 
-      {invoices === null ? (
+      {error ? (
+        <div role="status" className="px-5 py-8 text-center text-sm text-text-2">
+          Não deu para carregar as faturas agora. Recarregue a página daqui a pouco.
+        </div>
+      ) : invoices === null ? (
         // Loading skeleton
         <div className="divide-y divide-navy-600/50">
           {[1, 2, 3].map((i) => (
