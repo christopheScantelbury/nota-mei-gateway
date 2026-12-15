@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/base64"
+	"encoding/binary"
 	"errors"
 	"net"
 	"net/http"
@@ -15,6 +16,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/rs/zerolog"
 )
 
@@ -31,6 +33,8 @@ type fakeOutboxDB struct {
 	linhas      map[uuid.UUID]*linhaOutbox
 	falhaInsert bool
 	erroDe      func(sql string) error // nil: o banco responde
+	erroNoFim   error                  // o que rows.Err() devolve, como o pgx faz quando a execução é recusada
+	semTipo     uuid.UUID              // esta linha volta com tipo nulo, que não cabe em string
 }
 
 func (f *fakeOutboxDB) QueryRow(context.Context, string, ...any) pgx.Row { return nil }
@@ -63,6 +67,8 @@ func (f *fakeOutboxDB) Exec(_ context.Context, sql string, a ...any) (pgconn.Com
 	return pgconn.CommandTag{}, nil
 }
 
+// fakeOutboxRows entrega as linhas como o Postgres: valores em binário e colunas
+// descritas.
 type fakeOutboxRows struct {
 	pgx.Rows
 	ids []uuid.UUID
@@ -72,11 +78,25 @@ type fakeOutboxRows struct {
 
 func (r *fakeOutboxRows) Next() bool { r.i++; return r.i <= len(r.ids) }
 func (r *fakeOutboxRows) Close()     {}
-func (r *fakeOutboxRows) Scan(d ...any) error {
+func (r *fakeOutboxRows) Err() error { return r.db.erroNoFim }
+
+func (r *fakeOutboxRows) FieldDescriptions() []pgconn.FieldDescription {
+	return []pgconn.FieldDescription{
+		{Name: "id", DataTypeOID: pgtype.UUIDOID, Format: pgtype.BinaryFormatCode},
+		{Name: "tipo", DataTypeOID: pgtype.VarcharOID, Format: pgtype.BinaryFormatCode},
+		{Name: "tentativas", DataTypeOID: pgtype.Int4OID, Format: pgtype.BinaryFormatCode},
+		{Name: "conteudo", DataTypeOID: pgtype.ByteaOID, Format: pgtype.BinaryFormatCode},
+	}
+}
+
+func (r *fakeOutboxRows) RawValues() [][]byte {
 	id := r.ids[r.i-1]
 	l := r.db.linhas[id]
-	*(d[0].(*uuid.UUID)), *(d[1].(*string)), *(d[2].(*int)), *(d[3].(*[]byte)) = id, l.tipo, l.tentativas, l.conteudo
-	return nil
+	v := [][]byte{id[:], []byte(l.tipo), binary.BigEndian.AppendUint32(nil, uint32(l.tentativas)), l.conteudo}
+	if id == r.db.semTipo {
+		v[1] = nil
+	}
+	return v
 }
 
 func (f *fakeOutboxDB) Query(_ context.Context, sql string, _ ...any) (pgx.Rows, error) {

@@ -17,6 +17,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/rs/zerolog"
 )
 
@@ -185,9 +186,9 @@ func (o *Outbox) entregar(ctx context.Context, id uuid.UUID, tentativa int, tipo
 		erro = erro[:500]
 	}
 	if tentativa >= o.MaxTentativas {
-		_, _ = o.db.Exec(ctx, `
+		o.marcarFalha(ctx, id, `
 			UPDATE email_outbox SET status = 'falhou', ultimo_erro = $2, proxima_tentativa_em = NULL WHERE id = $1
-		`, id, erro)
+		`, erro)
 		o.log.Error().Err(err).Str("outbox_id", id.String()).Str("tipo", tipo).Int("tentativas", tentativa).
 			Msg("email: desistiu após todas as tentativas — reenviar pelo admin (/admin/emails)")
 		return false
@@ -196,12 +197,20 @@ func (o *Outbox) entregar(ctx context.Context, id uuid.UUID, tentativa int, tipo
 	if espera > time.Hour {
 		espera = time.Hour
 	}
-	_, _ = o.db.Exec(ctx, `
+	o.marcarFalha(ctx, id, `
 		UPDATE email_outbox SET ultimo_erro = $2, proxima_tentativa_em = now() + $3::interval WHERE id = $1
-	`, id, erro, fmt.Sprintf("%d seconds", int(espera.Seconds())))
+	`, erro, fmt.Sprintf("%d seconds", int(espera.Seconds())))
 	o.log.Warn().Err(err).Str("outbox_id", id.String()).Str("tipo", tipo).Int("tentativa", tentativa).
 		Dur("proxima_em", espera).Msg("email: envio falhou, vai ser reenviado")
 	return false
+}
+
+// marcarFalha grava na linha que o envio falhou. Se o banco recusar, a linha segue
+// pendente e volta quando a reserva de 10 min vencer.
+func (o *Outbox) marcarFalha(ctx context.Context, id uuid.UUID, sql string, args ...any) {
+	if _, err := o.db.Exec(ctx, sql, append([]any{id}, args...)...); err != nil {
+		o.log.Warn().Err(erroBanco(err)).Str("outbox_id", id.String()).Msg("email: falha ao marcar na fila que o envio falhou")
+	}
 }
 
 // Run reenvia os pendentes periodicamente. Bloqueia até ctx ser cancelado.
@@ -217,6 +226,29 @@ func (o *Outbox) Run(ctx context.Context) {
 		case <-t.C:
 		}
 	}
+}
+
+// itemFila é uma linha reservada por Tick.
+type itemFila struct {
+	id         uuid.UUID
+	tipo       string
+	tentativas int
+	sealed     []byte
+}
+
+// lerItem lê a linha atual e devolve o nome da coluna que não pôde ser lida, ou "".
+// Não usa rows.Scan porque, quando ele falha, o pgx fecha o resultado e as linhas
+// seguintes do lote se perdem.
+func lerItem(tipos *pgtype.Map, rows pgx.Rows) (itemFila, string) {
+	var it itemFila
+	valores := rows.RawValues()
+	for i, destino := range []any{&it.id, &it.tipo, &it.tentativas, &it.sealed} {
+		c := rows.FieldDescriptions()[i]
+		if err := tipos.Scan(c.DataTypeOID, c.Format, valores[i], destino); err != nil {
+			return it, c.Name
+		}
+	}
+	return it, ""
 }
 
 // Tick reserva um lote vencido (SKIP LOCKED: seguro com várias réplicas) e reenvia.
@@ -240,26 +272,31 @@ func (o *Outbox) Tick(ctx context.Context) int {
 		o.log.Error().Err(erroBanco(err)).Msg("email: falha ao ler a fila")
 		return 0
 	}
-	type item struct {
-		id         uuid.UUID
-		tipo       string
-		tentativas int
-		sealed     []byte
-	}
-	var itens []item
+	var itens []itemFila
+	tipos := pgtype.NewMap()
 	for rows.Next() {
-		var it item
-		if err := rows.Scan(&it.id, &it.tipo, &it.tentativas, &it.sealed); err == nil {
-			itens = append(itens, it)
+		it, coluna := lerItem(tipos, rows)
+		if coluna != "" {
+			o.log.Error().Str("outbox_id", it.id.String()).Str("coluna", coluna).
+				Msg("email: linha da fila não pôde ser lida")
+			continue
 		}
+		itens = append(itens, it)
 	}
 	rows.Close()
+	// O pgx entrega aqui, e não no Query, o erro de execução. A reserva pode ter sido
+	// desfeita, e outra réplica pegaria as mesmas linhas: nada sai neste lote. As linhas
+	// voltam no próximo ciclo ou, se a reserva valeu, em 10 min.
+	if err := rows.Err(); err != nil {
+		o.log.Error().Err(erroBanco(err)).Msg("email: falha ao ler a fila")
+		return 0
+	}
 
 	enviados := 0
 	for _, it := range itens {
 		c, err := o.abrir(it.id, it.sealed)
 		if err != nil {
-			_, _ = o.db.Exec(ctx, `UPDATE email_outbox SET status = 'falhou', ultimo_erro = 'conteúdo não decifra (chave-mestra trocada?)', proxima_tentativa_em = NULL WHERE id = $1`, it.id)
+			o.marcarFalha(ctx, it.id, `UPDATE email_outbox SET status = 'falhou', ultimo_erro = 'conteúdo não decifra (chave-mestra trocada?)', proxima_tentativa_em = NULL WHERE id = $1`)
 			o.log.Error().Err(err).Str("outbox_id", it.id.String()).Msg("email: conteúdo da fila não decifra")
 			continue
 		}
