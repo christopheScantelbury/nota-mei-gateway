@@ -1,6 +1,6 @@
 import { NextResponse, type NextRequest } from 'next/server'
 import { createClient } from '@/lib/supabase/server'
-import { getActiveEmpresaId } from '@/lib/empresa'
+import { empresaDoCadastro, responderRecusa } from '@/lib/empresa-da-acao'
 import { validateClienteInput, normalizeClienteInput } from '@/lib/clientes-validation'
 import type { Cliente, ClienteInput } from '@/lib/types-cliente'
 
@@ -62,13 +62,13 @@ export async function POST(request: NextRequest) {
   const { data: { session } } = await supabase.auth.getSession()
   if (!session) return NextResponse.json({ error: 'UNAUTHORIZED' }, { status: 401 })
 
-  const empresaId = await getActiveEmpresaId(supabase, session.user.id)
-  if (!empresaId) {
-    return NextResponse.json({ error: 'NO_EMPRESA', message: 'Empresa ativa não resolvida' }, { status: 400 })
-  }
+  let body: Partial<ClienteInput> & { empresa_id?: unknown }
+  try { body = (await request.json()) ?? {} } catch { body = {} }
 
-  let body: Partial<ClienteInput>
-  try { body = await request.json() } catch { body = {} }
+  // A empresa que a tela mostrou: a ativa pode ter mudado em outra aba.
+  const escolha = await empresaDoCadastro(supabase, session.user.id, body.empresa_id)
+  if ('recusa' in escolha) return responderRecusa(escolha.recusa)
+  const { empresaId } = escolha
 
   // Campos obrigatórios
   if (!body.tipo)         return NextResponse.json({ error: 'VALIDATION_ERROR', message: 'tipo é obrigatório' }, { status: 422 })
@@ -79,8 +79,8 @@ export async function POST(request: NextRequest) {
   if (err) return NextResponse.json({ error: 'VALIDATION_ERROR', message: err }, { status: 422 })
 
   const insert = {
-    empresa_id: empresaId,
     ...normalizeClienteInput(body),
+    empresa_id: empresaId,
   }
 
   const { data, error } = await supabase

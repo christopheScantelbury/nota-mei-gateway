@@ -2,6 +2,7 @@ export const metadata = { title: 'Links de Emissão' }
 
 import { redirect } from 'next/navigation'
 import { createClient } from '@/lib/supabase/server'
+import { empresaDaTela } from '@/lib/empresa-da-tela'
 import PlanGate from '@/components/dashboard/PlanGate'
 import LinksList from './LinksList'
 
@@ -9,6 +10,8 @@ export default async function LinksPage() {
   const supabase = await createClient()
   const { data: { user } } = await supabase.auth.getUser()
   if (!user) redirect('/login')
+
+  const empresa = await empresaDaTela(supabase, user.id)
 
   const competencia = new Date().toISOString().slice(0, 7)
   const { data: emissao } = await supabase
@@ -66,7 +69,7 @@ export default async function LinksPage() {
       requiredPlan="Starter"
     >
       <div className="p-4 sm:p-8 max-w-4xl">
-        <LinksList initial={links ?? []} />
+        <LinksList initial={links ?? []} empresa={empresa} />
       </div>
     </PlanGate>
   )

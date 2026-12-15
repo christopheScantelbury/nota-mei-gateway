@@ -1,6 +1,6 @@
 import { NextResponse, type NextRequest } from 'next/server'
 import { createClient } from '@/lib/supabase/server'
-import { getActiveEmpresaId } from '@/lib/empresa'
+import { empresaDoCadastro, responderRecusa } from '@/lib/empresa-da-acao'
 import { generateAPIKey, generateLinkToken } from '@/lib/api-key-utils'
 
 interface CreateLinkInput {
@@ -47,13 +47,13 @@ export async function POST(request: NextRequest) {
   const { data: { session } } = await supabase.auth.getSession()
   if (!session) return NextResponse.json({ error: 'UNAUTHORIZED' }, { status: 401 })
 
-  const empresaId = await getActiveEmpresaId(supabase, session.user.id)
-  if (!empresaId) {
-    return NextResponse.json({ error: 'NO_EMPRESA', message: 'Empresa ativa não resolvida' }, { status: 400 })
-  }
+  let body: Partial<CreateLinkInput> & { empresa_id?: unknown }
+  try { body = (await request.json()) ?? {} } catch { body = {} }
 
-  let body: Partial<CreateLinkInput>
-  try { body = await request.json() } catch { body = {} }
+  // A empresa que a tela mostrou: a ativa pode ter mudado em outra aba.
+  const escolha = await empresaDoCadastro(supabase, session.user.id, body.empresa_id)
+  if ('recusa' in escolha) return responderRecusa(escolha.recusa)
+  const { empresaId } = escolha
 
   if (!body.nome?.trim()) {
     return NextResponse.json({ error: 'VALIDATION_ERROR', message: 'Nome do link é obrigatório' }, { status: 422 })
@@ -85,10 +85,17 @@ export async function POST(request: NextRequest) {
   } else {
     const { data: rec } = await supabase
       .from('nota_recorrencias')
-      .select('id, nome, servico, tomador')
+      .select('id, nome, servico, tomador, empresa_id')
       .eq('id', body.recorrencia_id!)
-      .maybeSingle<{ id: string; nome: string; servico: Record<string, unknown> | null; tomador: Record<string, unknown> | null }>()
+      .maybeSingle<{ id: string; nome: string; empresa_id: string | null; servico: Record<string, unknown> | null; tomador: Record<string, unknown> | null }>()
     if (!rec) return NextResponse.json({ error: 'NOT_FOUND', message: 'Automação não encontrada' }, { status: 404 })
+    // Sem empresa é automação antiga, da conta toda.
+    if (rec.empresa_id && rec.empresa_id !== empresaId) {
+      return NextResponse.json({
+        error:   'AUTOMACAO_DE_OUTRA_EMPRESA',
+        message: `A automação "${rec.nome}" é de outra empresa da sua conta. Recarregue a página e escolha uma automação da empresa mostrada na tela.`,
+      }, { status: 422 })
+    }
 
     const faltando = camposFaltando(rec.servico, rec.tomador)
     if (faltando.length > 0) {

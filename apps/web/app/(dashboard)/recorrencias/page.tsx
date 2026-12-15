@@ -2,6 +2,7 @@ export const metadata = { title: 'Automações' }
 
 import { redirect } from 'next/navigation'
 import { createClient } from '@/lib/supabase/server'
+import { empresaDaTela } from '@/lib/empresa-da-tela'
 import PlanGate from '@/components/dashboard/PlanGate'
 import RecorrenciasList from './RecorrenciasList'
 import type { RecorrenciaRow } from '@/lib/types-recorrencia'
@@ -10,6 +11,8 @@ export default async function RecorrenciasPage() {
   const supabase = await createClient()
   const { data: { user } } = await supabase.auth.getUser()
   if (!user) redirect('/login')
+
+  const empresa = await empresaDaTela(supabase, user.id)
 
   // Plan gate: Starter+ tem acesso (antes era só Business).
   // Tipos: MEI + ME + EPP (antes era só ME/EPP).
@@ -39,7 +42,10 @@ export default async function RecorrenciasPage() {
       requiredPlan="Starter"
     >
       <div className="p-4 sm:p-8 max-w-5xl">
-        <RecorrenciasList initialData={(rows ?? []) as unknown as Parameters<typeof RecorrenciasList>[0]['initialData']} />
+        <RecorrenciasList
+          initialData={(rows ?? []) as unknown as Parameters<typeof RecorrenciasList>[0]['initialData']}
+          empresa={empresa}
+        />
       </div>
     </PlanGate>
   )

@@ -3,7 +3,9 @@ export const metadata = { title: 'Notas Fiscais' }
 import Link from 'next/link'
 import { redirect } from 'next/navigation'
 import { createClient } from '@/lib/supabase/server'
+import { empresaDaTela } from '@/lib/empresa-da-tela'
 import StatusBadge from '@/components/ui/StatusBadge'
+import FraseDaEmpresa from '@/components/dashboard/FraseDaEmpresa'
 import NotasFilterBar from '@/components/dashboard/NotasFilterBar'
 import ExportCSVButton from '@/components/dashboard/ExportCSVButton'
 import ISSBadge from '@/components/nota/ISSBadge'
@@ -68,7 +70,9 @@ export default async function NotasPage(
   const { data: { user } } = await supabase.auth.getUser()
   if (!user) redirect('/login')
 
-  // Check if user is a ME/EPP company
+  const tela = await empresaDaTela(supabase, user.id)
+
+  // Dados do aviso de lista vazia, que só existe para conta com uma empresa.
   const { data: empresa } = await supabase
     .from('empresas')
     .select('id, razao_social, regime_tributario, trial_me, cert_secret_arn, tipo')
@@ -92,11 +96,9 @@ export default async function NotasPage(
     .from('notas_fiscais')
     .select('*', { count: 'exact' })
 
-  // ME/EPP: filter by empresa_id explicitly (RLS also enforces this)
-  if (empresa) {
-    query = query.eq('empresa_id', empresa.id)
-  }
-  // MEI: RLS policy filters by mei_id automatically — no explicit filter needed
+  // A lista é da empresa ativa (#347). O MEI antigo, sem linha em empresas, fica
+  // só com a regra de acesso do banco.
+  if (tela.id) query = query.eq('empresa_id', tela.id)
 
   if (statusFilter)  query = query.eq('status', statusFilter)
   if (competencia)   query = query.eq('competencia', competencia)
@@ -111,7 +113,21 @@ export default async function NotasPage(
 
   query = query.order(sortCol, { ascending }).range(from, to)
 
-  const { data: notas, count } = await query.returns<Nota[]>()
+  const { data: notas, count, error } = await query.returns<Nota[]>()
+
+  // Base params for pagination links (preserve all filters)
+  const filterBase: Record<string, string | undefined> = {
+    status: statusFilter,
+    q: q || undefined,
+    sort: sortKey !== 'data' ? sortKey : undefined,
+    order: searchParams.order,
+    competencia,
+  }
+
+  // Página que a empresa ativa não tem, como depois de trocar de empresa. O banco
+  // responde com erro, ou com a lista vazia quando o total acaba na página anterior.
+  const foraDaLista = error ? error.code === 'PGRST103' : !notas?.length
+  if (page > 1 && foraDaLista) redirect(`/notas${buildParams(filterBase, {})}`)
 
   // Tipo da empresa que emitiu cada nota, para as ações do menu. A consulta acima
   // (id = usuário) não acha a ME cadastrada como ME, que tem id próprio (#339).
@@ -124,15 +140,6 @@ export default async function NotasPage(
   const totalPages = Math.ceil((count ?? 0) / PAGE_SIZE)
   const rows = notas ?? []
 
-  // Base params for pagination links (preserve all filters)
-  const filterBase: Record<string, string | undefined> = {
-    status: statusFilter,
-    q: q || undefined,
-    sort: sortKey !== 'data' ? sortKey : undefined,
-    order: searchParams.order,
-    competencia,
-  }
-
   return (
     <div className="p-4 sm:p-8">
       <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 mb-6">
@@ -141,6 +148,7 @@ export default async function NotasPage(
           <p className="text-text-2 mt-1 text-sm">
             {count ?? 0} nota{count !== 1 ? 's' : ''} encontrada{count !== 1 ? 's' : ''}
           </p>
+          <FraseDaEmpresa empresa={tela} className="mt-1">Notas de</FraseDaEmpresa>
         </div>
         <div className="flex items-center gap-3 shrink-0">
           <ExportCSVButton notas={rows} />
@@ -160,7 +168,7 @@ export default async function NotasPage(
       />
 
       {rows.length === 0 ? (
-        empresa && !statusFilter && !q && !competencia ? (
+        empresa && !tela.nome && !statusFilter && !q && !competencia ? (
           <EmptyStateME empresa={{
             razaoSocial: empresa.razao_social,
             regimeTributario: empresa.regime_tributario ?? 'SIMPLES_NACIONAL',
