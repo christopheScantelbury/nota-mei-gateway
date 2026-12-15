@@ -167,7 +167,7 @@ jobs:
 
       - name: Check generated types compile
         working-directory: apps/web
-        run: npx tsc --noEmit --strict apps/web/lib/api-types.ts 2>/dev/null || npx tsc --noEmit lib/api-types.ts
+        run: npx tsc --noEmit --strict --skipLibCheck lib/api-types.ts
 
   test-web:
     name: Next.js lint + build
