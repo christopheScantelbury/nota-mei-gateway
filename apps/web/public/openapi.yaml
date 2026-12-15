@@ -16,6 +16,11 @@ info:
 
     Use chaves `sk_live_` em produção e `sk_test_` no sandbox.
 
+    A chave criada em `POST /v1/auth/register` precisa ser ativada: a pessoa abre o e-mail de
+    boas-vindas, clica em "Ativar chave de API" e confirma na página. Até lá, a chave só envia o
+    primeiro certificado da conta; as outras rotas respondem 403 `API_KEY_PENDENTE`. As chaves
+    criadas no painel já nascem ativas.
+
     ## Erros
 
     Todos os erros seguem o formato:
@@ -33,6 +38,7 @@ info:
     | `INVALID_API_KEY` | 401 |
     | `PLAN_LIMIT_REACHED` | 402 |
     | `FORBIDDEN` | 403 |
+    | `API_KEY_PENDENTE` | 403 |
     | `NOT_FOUND` | 404 |
     | `ALREADY_CANCELLED` | 409 |
     | `EMPRESA_NAO_INFORMADA` | 409 |
@@ -568,22 +574,26 @@ paths:
       operationId: registerMei
       summary: Cadastrar MEI
       description: |
-        Registra um novo MEI na plataforma. O certificado A1 deve ser enviado como
-        `multipart/form-data`. O certificado é guardado cifrado com AES-256-GCM
-        (chave fora do banco de dados) e só é aberto em memória para assinar as notas.
+        Registra um novo MEI. O certificado A1 é enviado depois, em `POST /v1/auth/certificate`.
+
+        A `api_key` da resposta nasce pendente (`api_key_pendente: true`) e já pode enviar o
+        primeiro certificado. Para usá-la no resto da API, a pessoa dona do e-mail do cadastro
+        abre a mensagem de boas-vindas, clica em "Ativar chave de API" e confirma na página.
+        Entrar na conta não ativa a chave.
+
+        Quem cadastra vários MEIs pela API precisa de uma ativação por MEI.
       tags: [Auth]
       requestBody:
         required: true
         content:
-          multipart/form-data:
+          application/json:
             schema:
               type: object
-              required: [cnpj, razao_social, email, municipio_ibge, certificado, senha_certificado]
+              required: [cnpj, razao_social, email, municipio_ibge]
               properties:
                 cnpj:
                   type: string
-                  pattern: '^\d{14}$'
-                  description: CNPJ sem pontuação (14 dígitos)
+                  description: CNPJ com ou sem pontuação (14 dígitos)
                   example: "12345678000190"
                 razao_social:
                   type: string
@@ -592,22 +602,20 @@ paths:
                 email:
                   type: string
                   format: email
+                  description: Recebe o link que ativa a chave
                   example: "joao@email.com"
                 municipio_ibge:
                   type: string
                   pattern: '^\d{7}$'
                   description: Código IBGE do município (7 dígitos)
                   example: "3550308"
-                certificado:
+                produto:
                   type: string
-                  format: binary
-                  description: Arquivo do certificado A1 (.pfx ou .p12)
-                senha_certificado:
-                  type: string
-                  description: Senha do certificado A1
+                  enum: [mei, gateway]
+                  description: De onde veio o cadastro. Sem ele, vale `gateway`.
       responses:
         "201":
-          description: MEI cadastrado com sucesso
+          description: MEI cadastrado; falta ativar a chave pelo e-mail
           content:
             application/json:
               schema:
@@ -620,20 +628,132 @@ paths:
                     type: string
                     description: API Key gerada (mostrada apenas uma vez)
                     example: "sk_live_a1b2c3d4e5f6..."
-                  checkout_url:
+                  api_key_pendente:
+                    type: boolean
+                    description: "`true` enquanto a chave não é ativada pelo e-mail"
+                    example: true
+                  plano:
                     type: string
-                    format: uri
-                    description: URL Stripe Checkout para ativar assinatura
+                    example: "Trial"
+                  message:
+                    type: string
+                    description: Texto para a pessoa, com o próximo passo
+        "400":
+          description: "`INVALID_CNPJ` (dígito verificador) ou `NOT_MEI` (o CNPJ não é de um MEI)"
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              example:
+                error: NOT_MEI
+                message: "CNPJ não pertence a um MEI"
+                request_id: "req-uuid"
+        "409":
+          description: "`CONFLICT` — CNPJ ou e-mail já cadastrado"
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              example:
+                error: CONFLICT
+                message: "CNPJ ou e-mail já cadastrado. Tente fazer login."
+                request_id: "req-uuid"
         "422":
           $ref: '#/components/responses/ValidationError'
         "500":
           $ref: '#/components/responses/InternalError'
 
+  /v1/auth/ativar-chave:
+    post:
+      operationId: ativarChave
+      summary: Ativar a chave do cadastro
+      description: |
+        Ativa a chave criada em `POST /v1/auth/register`. É chamada pela página que o botão do
+        e-mail abre, depois que a pessoa confirma. O código vale 7 dias e serve uma vez.
+      tags: [Auth]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CodigoAtivacao'
+      responses:
+        "200":
+          description: Chave ativada
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MensagemAtivacao'
+        "404":
+          description: "`CODIGO_INVALIDO` — o código não existe ou já foi usado"
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        "410":
+          description: "`CODIGO_EXPIRADO` — peça outro em `/v1/auth/ativar-chave/reenviar`"
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        "422":
+          $ref: '#/components/responses/ValidationError'
+        "500":
+          $ref: '#/components/responses/InternalError'
+
+  /v1/auth/ativar-chave/reenviar:
+    post:
+      operationId: reenviarCodigoAtivacao
+      summary: Trocar um código vencido
+      description: |
+        Troca um código vencido por outro, enviado ao e-mail do cadastro. A chave continua
+        pendente até ser ativada com o código novo.
+      tags: [Auth]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CodigoAtivacao'
+      responses:
+        "200":
+          description: Novo link enviado
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MensagemAtivacao'
+        "404":
+          description: "`CODIGO_INVALIDO` — o código não existe ou já foi trocado ou usado"
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        "409":
+          description: "`CODIGO_AINDA_VALIDO` — o código atual ainda serve"
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        "422":
+          $ref: '#/components/responses/ValidationError'
+        "500":
+          $ref: '#/components/responses/InternalError'
+        "503":
+          description: "`EMAIL_INDISPONIVEL` — o e-mail não saiu; o código anterior continua valendo para pedir de novo"
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
   /v1/auth/certificate:
     post:
       operationId: renewCertificate
-      summary: Renovar certificado A1
-      description: Substitui o certificado A1 guardado (cifrado) da empresa.
+      summary: Enviar ou renovar o certificado A1
+      description: |
+        Guarda (cifrado com AES-256-GCM, com a chave fora do banco de dados) o primeiro
+        certificado A1 da empresa, ou substitui o atual.
+
+        Chave ainda não ativada só envia o primeiro certificado.
       tags: [Auth]
       security:
         - bearerAuth: []
@@ -651,6 +771,16 @@ paths:
                 senha_certificado:
                   type: string
       responses:
+        "201":
+          description: Primeiro certificado guardado
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  mensagem:
+                    type: string
+                    example: "Certificado cadastrado com sucesso"
         "200":
           description: Certificado atualizado com sucesso
           content:
@@ -667,6 +797,16 @@ paths:
                     description: Data de expiração do novo certificado
         "401":
           $ref: '#/components/responses/Unauthorized'
+        "403":
+          description: "`API_KEY_PENDENTE` — a chave não foi ativada e a conta já tem certificado"
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              example:
+                error: API_KEY_PENDENTE
+                message: "Esta chave de API ainda não foi ativada. Abra o e-mail de boas-vindas enviado para o endereço do cadastro e clique em \"Ativar chave de API\". Até lá, ela só envia o primeiro certificado da conta."
+                request_id: "req-uuid"
         "409":
           description: |
             `EMPRESA_NAO_INFORMADA` — só com a sessão do painel, em conta com mais de uma empresa: o
@@ -1248,6 +1388,21 @@ components:
               type: string
               enum: [ok, error]
 
+    CodigoAtivacao:
+      type: object
+      required: [codigo]
+      properties:
+        codigo:
+          type: string
+          description: Código do link enviado ao e-mail do cadastro
+
+    MensagemAtivacao:
+      type: object
+      properties:
+        message:
+          type: string
+          example: "Chave de API ativada. Ela já pode ser usada."
+
     ErrorResponse:
       type: object
       required: [error, message]
@@ -1258,6 +1413,15 @@ components:
             - INVALID_API_KEY
             - PLAN_LIMIT_REACHED
             - FORBIDDEN
+            - API_KEY_PENDENTE
+            - CODIGO_INVALIDO
+            - CODIGO_EXPIRADO
+            - CODIGO_AINDA_VALIDO
+            - EMAIL_INDISPONIVEL
+            - INVALID_CNPJ
+            - NOT_MEI
+            - CONFLICT
+            - INVALID_CERTIFICATE
             - NOT_FOUND
             - ALREADY_CANCELLED
             - VALIDATION_ERROR

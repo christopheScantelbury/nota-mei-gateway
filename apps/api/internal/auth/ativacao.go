@@ -19,11 +19,11 @@ import (
 const ValidadeAtivacao = 7 * 24 * time.Hour
 
 var (
-	// ErrCodigoInvalido: o código não existe, já foi usado ou é de uma chave revogada.
+	// ErrCodigoInvalido indica que o código não existe, já foi usado ou é de uma chave revogada.
 	ErrCodigoInvalido = errors.New("código de ativação inválido ou já usado")
-	// ErrCodigoExpirado: o código é de uma chave ainda pendente, mas passou do prazo.
+	// ErrCodigoExpirado indica que o código é de uma chave ainda pendente, mas passou do prazo.
 	ErrCodigoExpirado = errors.New("código de ativação vencido")
-	// ErrCodigoAindaVale: pediram outro código com o atual dentro do prazo.
+	// ErrCodigoAindaVale indica que pediram outro código com o atual dentro do prazo.
 	ErrCodigoAindaVale = errors.New("código de ativação ainda dentro da validade")
 )
 

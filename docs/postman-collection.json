@@ -65,55 +65,21 @@
           "name": "Cadastrar MEI",
           "request": {
             "method": "POST",
-            "header": [],
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
             "auth": {
               "type": "noauth"
             },
             "body": {
-              "mode": "formdata",
-              "formdata": [
-                {
-                  "key": "cnpj",
-                  "value": "11222333000181",
-                  "description": "CNPJ sem pontuação (14 dígitos)",
-                  "type": "text"
-                },
-                {
-                  "key": "razao_social",
-                  "value": "João Silva MEI",
-                  "type": "text"
-                },
-                {
-                  "key": "email",
-                  "value": "joao@email.com",
-                  "type": "text"
-                },
-                {
-                  "key": "municipio_ibge",
-                  "value": "3550308",
-                  "description": "Código IBGE do município (7 dígitos) — 3550308 = São Paulo",
-                  "type": "text"
-                },
-                {
-                  "key": "certificado",
-                  "description": "Arquivo do certificado A1 (.pfx ou .p12)",
-                  "type": "file",
-                  "src": []
-                },
-                {
-                  "key": "senha_certificado",
-                  "value": "senha123",
-                  "description": "Senha do certificado A1",
-                  "type": "text"
-                }
-              ]
+              "mode": "raw",
+              "raw": "{\n  \"cnpj\": \"11222333000181\",\n  \"razao_social\": \"João Silva MEI\",\n  \"email\": \"joao@email.com\",\n  \"municipio_ibge\": \"3550308\"\n}",
+              "options": { "raw": { "language": "json" } }
             },
             "url": {
               "raw": "{{base_url}}/v1/auth/register",
               "host": ["{{base_url}}"],
               "path": ["v1", "auth", "register"]
             },
-            "description": "Registra um novo MEI na plataforma. O certificado A1 é armazenado no AWS Secrets Manager — nunca em disco ou banco de dados. Retorna a API Key (mostrada apenas uma vez) e URL de Checkout Stripe para ativar assinatura."
+            "description": "Registra um novo MEI e retorna a API Key (mostrada apenas uma vez). A chave nasce pendente: já envia o primeiro certificado em POST /v1/auth/certificate, e o resto da API é liberado quando a pessoa clica em Ativar chave de API no e-mail de boas-vindas."
           },
           "event": [
             {
@@ -138,7 +104,7 @@
               "header": [
                 { "key": "Content-Type", "value": "application/json" }
               ],
-              "body": "{\n  \"mei_id\": \"550e8400-e29b-41d4-a716-446655440000\",\n  \"api_key\": \"sk_live_a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2\",\n  \"checkout_url\": \"https://checkout.stripe.com/pay/cs_live_xxx\"\n}"
+              "body": "{\n  \"mei_id\": \"550e8400-e29b-41d4-a716-446655440000\",\n  \"api_key\": \"sk_live_a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2\",\n  \"api_key_pendente\": true,\n  \"plano\": \"Trial\"\n}"
             },
             {
               "name": "422 Validação",

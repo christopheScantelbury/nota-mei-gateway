@@ -82,6 +82,10 @@ export default function QuickstartPage() {
           Acesse o <a href="https://emitirnotafacil.com.br/cadastro" className="text-[#00E8FF] hover:underline">cadastro</a>,
           envie seu certificado A1 e copie a API Key gerada — ela é exibida <strong className="text-[#EEF4FF]">apenas uma vez</strong>.
         </p>
+        <p className="text-sm text-[#8AA0B8]">
+          Depois abra o e-mail de boas-vindas e clique em <strong className="text-[#EEF4FF]">Ativar chave de API</strong>.
+          Até lá, a chave só envia o primeiro certificado. Chaves criadas no painel já nascem ativas.
+        </p>
         <div className="bg-[#142035] border border-[#F0B414]/20 rounded-lg p-3 text-sm text-[#F0B414]">
           ⚠️ Guarde sua chave em um gerenciador de segredos (ex.: variável de ambiente). Nunca comite no código.
         </div>
