@@ -99,17 +99,24 @@ func limpar(t *testing.T, db *supabase.Client) {
 // bancoDoZero: só as migrations. Existe 'Trial' ativo, com tipo_empresa nulo.
 func bancoDoZero(*testing.T, *supabase.Client) {}
 
-// comoProducao: 'Trial' inativo e 'Trial MEI' ativo.
+// comoProducao: 'Trial' inativo e 'Trial MEI' ativo, grátis e com price e product
+// do Stripe preenchidos (valores fictícios).
 func comoProducao(t *testing.T, db *supabase.Client) {
 	t.Helper()
-	criarTrialMEI(t, db)
+	criarTrialMEI(t, db, "0.00", "0.0000")
 	executar(t, db, `UPDATE planos SET ativo = false WHERE nome = 'Trial'`)
 }
 
 // doisAtivos: 'Trial' (limite 20) e 'Trial MEI' (limite 5), os dois ativos.
 func doisAtivos(t *testing.T, db *supabase.Client) {
 	t.Helper()
-	criarTrialMEI(t, db)
+	criarTrialMEI(t, db, "0.00", "0.0000")
+}
+
+// trialMEIPagoETrialGratis: o 'Trial MEI' ganharia no desempate, mas é pago.
+func trialMEIPagoETrialGratis(t *testing.T, db *supabase.Client) {
+	t.Helper()
+	criarTrialMEI(t, db, "19.90", "0.0000")
 }
 
 // semTrialMEI: sobram ativos só os trials de ME e EPP, que não servem para MEI.
@@ -118,12 +125,14 @@ func semTrialMEI(t *testing.T, db *supabase.Client) {
 	executar(t, db, `UPDATE planos SET ativo = false WHERE nome = 'Trial'`)
 }
 
-func criarTrialMEI(t *testing.T, db *supabase.Client) {
+// criarTrialMEI insere um 'Trial MEI' ativo. Preço nil grava NULL.
+func criarTrialMEI(t *testing.T, db *supabase.Client, mensal, excedente any) {
 	t.Helper()
 	executar(t, db, `
-		INSERT INTO planos (nome, tipo_empresa, emissoes_limite, preco_mensal_brl, ativo)
-		VALUES ('Trial MEI', 'MEI', 5, 0, true)
-	`)
+		INSERT INTO planos (nome, tipo_empresa, emissoes_limite, preco_mensal_brl, preco_excedente_brl,
+		                    stripe_price_id, stripe_product_id, ativo)
+		VALUES ('Trial MEI', 'MEI', 5, $1, $2, 'price_ficticio', 'prod_ficticio', true)
+	`, mensal, excedente)
 }
 
 // authFalso faz o papel do Supabase Auth: grava e apaga em auth.users de
@@ -234,6 +243,7 @@ func TestCadastroMEI_UsaOTrialAtivo(t *testing.T) {
 		{"como producao: Trial inativo e Trial MEI ativo", comoProducao, "Trial MEI"},
 		{"banco do zero: so Trial, com tipo nulo", bancoDoZero, "Trial"},
 		{"os dois ativos: prefere Trial MEI", doisAtivos, "Trial MEI"},
+		{"Trial MEI pago e Trial gratis: vale o gratis", trialMEIPagoETrialGratis, "Trial"},
 	}
 	for _, caso := range casos {
 		for _, produto := range []string{"mei", "gateway"} {
@@ -287,13 +297,44 @@ func TestCadastroMEI_SemTrialAtivo(t *testing.T) {
 	limpar(t, db)
 	t.Cleanup(func() { limpar(t, db) })
 	semTrialMEI(t, db)
+	exigirRecusaPorFaltaDeTrial(t, db)
+}
+
+// O nome 'Trial MEI' não basta: plano com preço, ou sem preço definido, não pode
+// ser dado de graça no cadastro.
+func TestCadastroMEI_RecusaTrialNaoGratuito(t *testing.T) {
+	casos := []struct {
+		nome              string
+		mensal, excedente any
+	}{
+		{"mensalidade maior que zero", "19.90", "0.0000"},
+		{"excedente maior que zero", "0.00", "0.5000"},
+		{"mensalidade nula", nil, "0.0000"},
+		{"mensalidade e excedente nulos", nil, nil},
+	}
+	for _, caso := range casos {
+		t.Run(caso.nome, func(t *testing.T) {
+			db := abrirBanco(t)
+			limpar(t, db)
+			t.Cleanup(func() { limpar(t, db) })
+			semTrialMEI(t, db)
+			criarTrialMEI(t, db, caso.mensal, caso.excedente)
+			exigirRecusaPorFaltaDeTrial(t, db)
+		})
+	}
+}
+
+// exigirRecusaPorFaltaDeTrial tenta o cadastro e confere o 500 com
+// ErrSemPlanoTrialMEI no log, sem linha gravada nem conta órfã.
+func exigirRecusaPorFaltaDeTrial(t *testing.T, db *supabase.Client) {
+	t.Helper()
 	a := novoAuthFalso(t, db)
 
 	status, _, registro := cadastrar(t, novoRepositorio(db, a), "mei")
 	if status != http.StatusInternalServerError {
 		t.Errorf("status = %d, quero 500", status)
 	}
-	if !strings.Contains(registro, "nenhum plano trial ativo para MEI") {
+	if !strings.Contains(registro, auth.ErrSemPlanoTrialMEI.Error()) {
 		t.Errorf("o log não diz o motivo: %s", registro)
 	}
 	if strings.Contains(registro, "no rows in result set") {

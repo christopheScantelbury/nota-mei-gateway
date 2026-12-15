@@ -9,23 +9,29 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// ErrSemPlanoTrialMEI indica que a tabela planos não tem nenhum trial ativo que
-// sirva para MEI. É erro de configuração do catálogo, não do cliente.
-var ErrSemPlanoTrialMEI = errors.New("nenhum plano trial ativo para MEI na tabela planos")
+// ErrSemPlanoTrialMEI indica que a tabela planos não tem nenhum trial ativo e
+// gratuito que sirva para MEI. É erro de configuração do catálogo, não do cliente.
+var ErrSemPlanoTrialMEI = errors.New("nenhum plano trial gratuito ativo para MEI na tabela planos")
 
 // consultaLinha é o pedaço de pgx.Tx que buscarPlanoTrialMEI usa.
 type consultaLinha interface {
 	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
 }
 
-// buscarPlanoTrialMEI devolve o id do plano trial ativo para MEI.
+// buscarPlanoTrialMEI devolve o id do plano trial ativo e gratuito para MEI.
 //
 // Não depende de um nome fixo (#326): em produção o trial ativo é 'Trial MEI' e
 // o antigo 'Trial' está inativo; num banco criado só pelas migrations existe
-// apenas o 'Trial', com tipo_empresa nulo (NULL = MEI legado). O critério é o do
-// fallback de billing.GetPlano, mais o tipo nulo. Com mais de um candidato, vale
-// o 'Trial MEI', depois o tipo mais específico. O id fecha o desempate porque o
-// UNIQUE(nome) das migrations não existe em produção.
+// apenas o 'Trial', com tipo_empresa nulo (NULL = MEI legado).
+//
+// O nome não garante que o plano é grátis, e o cadastro grava o plano sem criar
+// cobrança. Por isso só vale trial com mensalidade zero e sem preço por nota
+// excedente (zero ou nulo). Mensalidade nula não prova que é grátis e fica de
+// fora. stripe_price_id e stripe_product_id não entram no critério: em produção o
+// trial gratuito tem os dois preenchidos.
+//
+// Com mais de um candidato, vale o 'Trial MEI', depois o tipo mais específico. O
+// id fecha o desempate porque o UNIQUE(nome) das migrations não existe em produção.
 func buscarPlanoTrialMEI(ctx context.Context, q consultaLinha) (uuid.UUID, error) {
 	var id uuid.UUID
 	err := q.QueryRow(ctx, `
@@ -34,6 +40,8 @@ func buscarPlanoTrialMEI(ctx context.Context, q consultaLinha) (uuid.UUID, error
 		WHERE ativo = true
 		  AND nome ILIKE 'Trial%'
 		  AND (tipo_empresa IN ('MEI', 'ALL') OR tipo_empresa IS NULL)
+		  AND preco_mensal_brl = 0
+		  AND COALESCE(preco_excedente_brl, 0) = 0
 		ORDER BY (nome = 'Trial MEI') DESC,
 		         CASE tipo_empresa WHEN 'MEI' THEN 0 WHEN 'ALL' THEN 1 ELSE 2 END,
 		         emissoes_limite DESC,

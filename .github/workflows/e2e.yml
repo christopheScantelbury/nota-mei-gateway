@@ -78,8 +78,8 @@ jobs:
       RECEITA_API_URL: https://homologacao.nfse.gov.br/m/app/api/recepcionar-lote-rps/v1
       API_BASE_URL: http://localhost:8080
       AWS_REGION: sa-east-1
-      STRIPE_SECRET_KEY: ${{ secrets.STRIPE_SECRET_KEY_TEST }}
-      STRIPE_WEBHOOK_SECRET: ${{ secrets.STRIPE_WEBHOOK_SECRET_TEST }}
+      # As chaves do Stripe ficam só no step "Start API server": nenhum outro step
+      # precisa delas, e o que está aqui é visível para todo código de teste.
       STRIPE_PRICE_STARTER: price_1TT2gTHImHeWw3exWO3O5V4m
       STRIPE_PRICE_BASIC: price_1TT2gUHImHeWw3exmsVBCE8F
       STRIPE_PRICE_PRO: price_1TT2gVHImHeWw3exmF1hu0Qt
