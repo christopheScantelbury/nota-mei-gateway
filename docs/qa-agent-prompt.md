@@ -335,6 +335,7 @@ Cenários NOVOS adicionados nesse pacote. Antes de rodar CT-19 a CT-22 execute:
 ```bash
 STRIPE_SECRET_KEY=$(grep ^STRIPE_SECRET_KEY=sk_live ACESSOS.local.md | cut -d= -f2 | awk '{print $1}') \
 SUPABASE_SERVICE_ROLE_KEY=<service-role-key-do-acessos> \
+QA_EMPRESA_ID=<do-acessos> QA_EMPRESA_ID_ME=<do-acessos> \
 node scripts/qa-upgrade-flow.mjs
 ```
 
