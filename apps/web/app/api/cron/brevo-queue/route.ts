@@ -1,6 +1,7 @@
 import { NextResponse, type NextRequest } from 'next/server'
 import { createClient } from '@supabase/supabase-js'
 import { trackEvent } from '@/lib/brevo/client'
+import { codigoErro } from '@/lib/supabase/codigoErro'
 
 // Worker periódico (Vercel Cron) que consome `brevo_event_queue`.
 //
@@ -63,8 +64,8 @@ export async function GET(req: NextRequest) {
     .returns<QueueRow[]>()
 
   if (error) {
-    console.error('[cron/brevo-queue] select failed', error)
-    return NextResponse.json({ error: 'DB_ERROR', message: error.message }, { status: 500 })
+    console.error('[cron/brevo-queue] select failed', { code: codigoErro(error) })
+    return NextResponse.json({ error: 'DB_ERROR' }, { status: 500 })
   }
 
   const batch = rows ?? []

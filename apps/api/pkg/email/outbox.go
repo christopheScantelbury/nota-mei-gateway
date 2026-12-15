@@ -150,6 +150,7 @@ func (o *Outbox) Enviar(ctx context.Context, m Mensagem) error {
 	}
 	if err != nil {
 		// Sem fila: ainda tenta entregar direto para não perder o e-mail.
+		err = erroBanco(err)
 		o.log.Error().Err(err).Str("tipo", m.Tipo).Msg("email: falha ao gravar na fila — tentando envio direto")
 		if _, envErr := o.envio.Entregar(ctx, SendRequest{Tipo: m.Tipo, To: []string{m.Para}, Subject: m.Assunto, HTML: m.HTML}); envErr != nil {
 			return fmt.Errorf("fila indisponível (%v) e envio falhou: %w", err, envErr)
@@ -172,7 +173,7 @@ func (o *Outbox) entregar(ctx context.Context, id uuid.UUID, tentativa int, tipo
 			       ultimo_erro = NULL, proxima_tentativa_em = NULL
 			 WHERE id = $1
 		`, id, res.Provedor, res.MessageID); uerr != nil {
-			o.log.Warn().Err(uerr).Str("outbox_id", id.String()).Msg("email: enviado, mas falha ao marcar na fila")
+			o.log.Warn().Err(erroBanco(uerr)).Str("outbox_id", id.String()).Msg("email: enviado, mas falha ao marcar na fila")
 		}
 		o.log.Info().Str("outbox_id", id.String()).Str("tipo", tipo).Str("provedor", res.Provedor).
 			Int("tentativa", tentativa).Msg("email: entregue")
@@ -236,7 +237,7 @@ func (o *Outbox) Tick(ctx context.Context) int {
 		RETURNING e.id, e.tipo, e.tentativas, e.conteudo
 	`, o.lote)
 	if err != nil {
-		o.log.Error().Err(err).Msg("email: falha ao ler a fila")
+		o.log.Error().Err(erroBanco(err)).Msg("email: falha ao ler a fila")
 		return 0
 	}
 	type item struct {

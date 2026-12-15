@@ -11,6 +11,8 @@ import (
 	"net/textproto"
 	"regexp"
 	"strings"
+
+	"github.com/jackc/pgx/v5/pgconn"
 )
 
 // O erro de envio vai para o log e para email_outbox.ultimo_erro. Ele traz só
@@ -89,6 +91,16 @@ func erroTransporte(err error) error {
 	default:
 		return errors.New("falha de comunicação")
 	}
+}
+
+// erroBanco resume uma falha da fila no banco: do Postgres fica só o SQLSTATE,
+// porque a mensagem pode citar o conteúdo da linha.
+func erroBanco(err error) error {
+	var pgErr *pgconn.PgError
+	if errors.As(err, &pgErr) {
+		return errors.New("SQLSTATE " + pgErr.Code)
+	}
+	return erroTransporte(err)
 }
 
 // falha troca o texto de um erro e mantém a causa para errors.Is.

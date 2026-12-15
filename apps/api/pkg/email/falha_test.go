@@ -18,6 +18,7 @@ import (
 	"testing"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/rs/zerolog"
 )
 
@@ -263,5 +264,57 @@ func TestErroTransporte(t *testing.T) {
 	}
 	if !errors.Is(erroTransporte(context.Canceled), context.Canceled) {
 		t.Error("cancelamento deve continuar reconhecível por errors.Is")
+	}
+}
+
+// O banco recusa com um erro que cita a linha: o e-mail segue o mesmo caminho de
+// antes, e log e erro trazem só o SQLSTATE.
+func TestFalha_BancoDaFilaSoComSQLSTATE(t *testing.T) {
+	recusa := &pgconn.PgError{Code: "23514", Message: "corpo-do-provedor " + destinoTeste, Detail: "Failing row contains (" + destinoTeste + ")"}
+	m := Mensagem{Tipo: "boas_vindas", Para: destinoTeste, Assunto: "s", HTML: "h"}
+
+	for nome, caso := range map[string]struct {
+		sql     string // trecho do SQL que o banco recusa
+		falhas  int    // quantas entregas falham
+		rodar   func(*Outbox) error
+		querido []string
+	}{
+		"grava na fila, entrega direta": {
+			sql: "INSERT INTO", rodar: func(o *Outbox) error { return o.Enviar(context.Background(), m) },
+		},
+		"grava na fila, entrega direta falha": {
+			sql: "INSERT INTO", falhas: 1, rodar: func(o *Outbox) error { return o.Enviar(context.Background(), m) },
+			querido: []string{"fila indisponível (SQLSTATE 23514)", "brevo_api: HTTP 401"},
+		},
+		"marca como enviado": {
+			sql: "status = 'enviado'", rodar: func(o *Outbox) error { return o.Enviar(context.Background(), m) },
+		},
+		"lê a fila": {
+			sql: "WITH alvo", rodar: func(o *Outbox) error { o.Tick(context.Background()); return nil },
+		},
+	} {
+		t.Run(nome, func(t *testing.T) {
+			var saida bytes.Buffer
+			db := &fakeOutboxDB{linhas: map[uuid.UUID]*linhaOutbox{}, erroDe: func(sql string) error {
+				if strings.Contains(sql, caso.sql) {
+					return fmt.Errorf("exec: %w", recusa)
+				}
+				return nil
+			}}
+			o, err := NewOutbox(db, &fakeEntregador{falhas: caso.falhas}, chave(), zerolog.New(&saida))
+			if err != nil {
+				t.Fatal(err)
+			}
+			err = caso.rodar(o)
+			if (err != nil) != (caso.falhas > 0) {
+				t.Fatalf("erro = %v, com %d entregas falhando", err, caso.falhas)
+			}
+			if err != nil {
+				contem(t, "erro", err.Error(), caso.querido...)
+				semDestino(t, "erro", err.Error())
+			}
+			contem(t, "log", saida.String(), `"error":"SQLSTATE 23514"`)
+			semDestino(t, "log", saida.String())
+		})
 	}
 }

@@ -3,6 +3,7 @@
 // Spec: HIST-6.1 + D-16 + D-17.
 
 import { createClient } from '@supabase/supabase-js'
+import { codigoErro } from '@/lib/supabase/codigoErro'
 
 export type BrevoEventName =
   | 'user_signup'
@@ -62,8 +63,7 @@ export async function enqueueBrevoEvent(params: EnqueueParams): Promise<{ ok: bo
   )
 
   if (error) {
-    // `details` do Postgres pode citar a linha inteira, com o e-mail.
-    console.error('[brevo/events] enqueue failed', { event_name: params.eventName, code: error.code, message: error.message })
+    console.error('[brevo/events] enqueue failed', { event_name: params.eventName, code: codigoErro(error) })
     return { ok: false }
   }
   return { ok: true }
