@@ -205,6 +205,21 @@ func (h *BillingHandler) CreateCheckout(c *fiber.Ctx) error {
 		})
 	}
 
+	// Trocar de plano por aqui criaria uma segunda cobrança, então quem já assina não
+	// abre outro checkout. Sem conseguir conferir, também não abre.
+	assinatura, err := h.billingRepo.FindAssinaturaQueCobra(c.Context(), empresaID)
+	if err != nil {
+		log.Ctx(c.Context()).Error().Err(err).Str("empresa_id", empresaID.String()).Msg("checkout: subscription lookup error")
+		return internalError(c, "não foi possível conferir a assinatura agora; tente de novo em instantes")
+	}
+	if assinatura != nil {
+		return c.Status(fiber.StatusConflict).JSON(fiber.Map{
+			"error":      "ASSINATURA_ATIVA",
+			"message":    h.explicarAssinatura(assinatura),
+			"request_id": c.Locals("request_id"),
+		})
+	}
+
 	params := &stripelib.CheckoutSessionParams{
 		Mode: stripelib.String(string(stripelib.CheckoutSessionModeSubscription)),
 		LineItems: []*stripelib.CheckoutSessionLineItemParams{
@@ -214,17 +229,19 @@ func (h *BillingHandler) CreateCheckout(c *fiber.Ctx) error {
 		CancelURL:  stripelib.String(h.siteURL + "/billing/cancelado"),
 	}
 
-	var clienteID *string
-	var emailCobranca string
-	if empresa != nil {
-		clienteID, emailCobranca = empresa.StripeCustomerID, empresa.Email
-	} else {
-		clienteID, emailCobranca = mei.StripeCustomerID, mei.Email
+	// O mesmo cliente que o portal abre, para a assinatura nova aparecer lá.
+	clienteID, err := h.billingRepo.FindStripeCustomer(c.Context(), empresaID)
+	if err != nil {
+		log.Ctx(c.Context()).Error().Err(err).Str("empresa_id", empresaID.String()).Msg("checkout: stripe customer lookup error")
+		return internalError(c, "não foi possível conferir a empresa agora; tente de novo em instantes")
 	}
-	if clienteID != nil {
-		params.Customer = stripelib.String(*clienteID)
-	} else {
-		params.CustomerEmail = stripelib.String(emailCobranca)
+	switch {
+	case clienteID != "":
+		params.Customer = stripelib.String(clienteID)
+	case empresa != nil:
+		params.CustomerEmail = stripelib.String(empresa.Email)
+	default:
+		params.CustomerEmail = stripelib.String(mei.Email)
 	}
 
 	// O webhook lê estes dados em dois lugares: na sessão, para guardar o cliente do
@@ -254,6 +271,24 @@ func (h *BillingHandler) CreateCheckout(c *fiber.Ctx) error {
 	}
 
 	return c.JSON(fiber.Map{"url": s.URL})
+}
+
+// horaDeBrasilia serve para escrever a data como o cliente vê.
+var horaDeBrasilia = time.FixedZone("BRT", -3*60*60)
+
+// explicarAssinatura diz por que o checkout não abriu e o que a empresa pode fazer.
+func (h *BillingHandler) explicarAssinatura(sub *stripelib.Subscription) string {
+	switch {
+	case sub.Status == stripelib.SubscriptionStatusPastDue || sub.Status == stripelib.SubscriptionStatusUnpaid:
+		return "A empresa já tem uma assinatura, com pagamento em atraso. Regularize em " + h.siteURL +
+			"/billing. Para trocar de plano, fale com o suporte. Nada foi cobrado agora."
+	case sub.CancelAt != 0:
+		return fmt.Sprintf("A assinatura atual foi cancelada e vale até %s. Depois dessa data você pode contratar "+
+			"outro plano. Se precisar trocar antes, fale com o suporte. Nada foi cobrado agora.",
+			time.Unix(sub.CancelAt, 0).In(horaDeBrasilia).Format("02/01/2006"))
+	default:
+		return "A empresa já tem uma assinatura. Para trocar de plano, fale com o suporte. Nada foi cobrado agora."
+	}
 }
 
 // precoReserva devolve o preço configurado no ambiente, usado só quando o plano está

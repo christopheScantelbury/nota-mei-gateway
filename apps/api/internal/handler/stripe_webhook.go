@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"sync"
 	"time"
 
 	"github.com/christopheScantelbury/nota-mei-gateway/api/internal/billing"
@@ -26,6 +27,11 @@ type StripeWebhookHandler struct {
 	billingGrd *billing.Guard // optional — invalidates subscription cache on events
 	emailSvc   *email.Service // optional — sends transactional emails
 	siteURL    string         // endereço do site, para os links dos e-mails
+
+	// Uma assinatura por vez: o estado é lido no Stripe e gravado em seguida, e dois
+	// eventos juntos poderiam gravar o estado velho por último. Vale para uma réplica
+	// da API; com mais de uma, trocar por trava no banco.
+	assinaturas sync.Mutex
 }
 
 // NewStripeWebhookHandler creates a handler that validates Stripe events
@@ -118,157 +124,34 @@ func (h *StripeWebhookHandler) Handle(c *fiber.Ctx) error {
 	return c.SendStatus(fiber.StatusOK)
 }
 
-// handleSubscription updates the emissoes_mensais row with Stripe subscription
-// data — INCLUDING the new plano_id when the user upgrades/downgrades.
-//
-// Reads from sub.Metadata (set by the checkout endpoint):
-//   - mei_id      → MEI legacy owner (also used as empresa_id under ARCH-03)
-//   - empresa_id  → ME/EPP empresa owner
-//   - plano_id    → uuid of the plan the user is moving to (preferred)
-//
-// Fallback: when plano_id metadata is missing, we resolve it by looking up
-// planos.stripe_price_id against the first subscription item's price.id.
-//
-// Side effects:
-//   - UPDATE emissoes_mensais SET plano_id, stripe_subscription_id/status
-//   - UPDATE empresas SET trial_me=false (if owner is ME/EPP)
-//   - Invalidate BillingGuard cache (MEI or empresa scope)
+// handleSubscription trata criação, mudança e fim de assinatura.
 func (h *StripeWebhookHandler) handleSubscription(ctx context.Context, event stripelib.Event) error {
-	var sub stripelib.Subscription
-	if err := json.Unmarshal(event.Data.Raw, &sub); err != nil {
+	var v struct {
+		ID string `json:"id"`
+	}
+	if err := json.Unmarshal(event.Data.Raw, &v); err != nil {
 		return err
 	}
-
-	// Resolve owner: empresa_id wins over mei_id (ME/EPP path).
-	meiIDStr := sub.Metadata["mei_id"]
-	empresaIDStr := sub.Metadata["empresa_id"]
-	if meiIDStr == "" && empresaIDStr == "" {
-		log.Ctx(ctx).Warn().Str("sub_id", sub.ID).
-			Msg("subscription missing mei_id/empresa_id metadata — cannot update plan")
-		return nil
-	}
-
-	// Resolve plano_id: metadata first, then via stripe_price_id of the sub item.
-	planoID, _ := uuid.Parse(sub.Metadata["plano_id"]) // zero UUID if missing/invalid
-	if planoID == uuid.Nil && len(sub.Items.Data) > 0 && sub.Items.Data[0].Price != nil {
-		priceID := sub.Items.Data[0].Price.ID
-		var pid uuid.UUID
-		row := h.db.Pool().QueryRow(ctx, `
-			SELECT id FROM planos WHERE stripe_price_id = $1 AND ativo = true LIMIT 1
-		`, priceID)
-		if err := row.Scan(&pid); err == nil {
-			planoID = pid
-		} else {
-			log.Ctx(ctx).Warn().Str("sub_id", sub.ID).Str("price_id", priceID).
-				Msg("subscription: cannot resolve plano_id from stripe_price_id")
-		}
-	}
-
-	// Downgrade pra Trial quando subscription é cancelada (user cancelou pelo
-	// Stripe Customer Portal ou Stripe expirou subscription com falha de
-	// pagamento). Resolve o Trial pelo tipo da empresa.
-	if string(sub.Status) == "canceled" {
-		tipoEmpresa := "MEI"
-		if empresaIDStr != "" {
-			var t string
-			if err := h.db.Pool().QueryRow(ctx, `
-				SELECT tipo FROM empresas WHERE id = $1
-			`, empresaIDStr).Scan(&t); err == nil && t != "" {
-				tipoEmpresa = t
-			}
-		}
-		var trialID uuid.UUID
-		err := h.db.Pool().QueryRow(ctx, `
-			SELECT id FROM planos
-			WHERE nome ILIKE 'Trial%'
-			  AND ativo = true
-			  AND (tipo_empresa = $1 OR tipo_empresa = 'ALL')
-			ORDER BY emissoes_limite DESC
-			LIMIT 1
-		`, tipoEmpresa).Scan(&trialID)
-		if err == nil {
-			planoID = trialID
-			log.Ctx(ctx).Info().
-				Str("sub_id", sub.ID).
-				Str("tipo_empresa", tipoEmpresa).
-				Str("trial_plano_id", trialID.String()).
-				Msg("subscription canceled — downgrading owner to Trial")
-		} else {
-			log.Ctx(ctx).Warn().Err(err).
-				Str("sub_id", sub.ID).
-				Str("tipo_empresa", tipoEmpresa).
-				Msg("subscription canceled but Trial plano not found — keeping current plano_id")
-		}
-	}
-
-	// Build UPDATE — only set plano_id when we resolved it (avoid wiping a
-	// good plan because metadata was missing).
-	if empresaIDStr != "" {
-		empresaID, err := uuid.Parse(empresaIDStr)
-		if err != nil {
-			return fmt.Errorf("invalid empresa_id: %w", err)
-		}
-		vinhaDoTrial := h.estaEmTrial(ctx, ownerKindEmpresa, empresaID)
-		if err := h.updateSubscriptionByOwner(ctx, ownerKindEmpresa, empresaID, sub.ID, string(sub.Status), planoID); err != nil {
-			return err
-		}
-		if vinhaDoTrial {
-			h.recalcularCotaAposUpgrade(ctx, ownerKindEmpresa, empresaID, string(sub.Status), planoID)
-		}
-		// ME/EPP that paid → no more trial_me bypass.
-		if _, err := h.db.Pool().Exec(ctx, `
-			UPDATE empresas SET trial_me = false, updated_at = NOW() WHERE id = $1
-		`, empresaID); err != nil {
-			log.Ctx(ctx).Warn().Err(err).Str("empresa_id", empresaID.String()).
-				Msg("subscription: could not unset trial_me")
-		}
-		if h.billingGrd != nil {
-			h.billingGrd.InvalidateEmpresa(ctx, empresaID)
-		}
-		return nil
-	}
-
-	// MEI legacy path.
-	meiID, err := uuid.Parse(meiIDStr)
-	if err != nil {
-		return fmt.Errorf("invalid mei_id: %w", err)
-	}
-	vinhaDoTrial := h.estaEmTrial(ctx, ownerKindMEI, meiID)
-	if err := h.updateSubscriptionByOwner(ctx, ownerKindMEI, meiID, sub.ID, string(sub.Status), planoID); err != nil {
-		return err
-	}
-	if vinhaDoTrial {
-		h.recalcularCotaAposUpgrade(ctx, ownerKindMEI, meiID, string(sub.Status), planoID)
-	}
-	if h.billingGrd != nil {
-		if cerr := h.billingGrd.InvalidateSubscriptionCache(ctx, meiID); cerr != nil {
-			log.Ctx(ctx).Warn().Err(cerr).Str("mei_id", meiID.String()).
-				Msg("failed to invalidate billing stripe-status cache")
-		}
-	}
-	return nil
+	_, err := h.sincronizarAssinatura(ctx, v.ID)
+	return err
 }
 
 // estaEmTrial informa se o dono está hoje num plano Trial (antes de o
 // webhook trocar o plano). ME/EPP também contam pelo bypass trial_me.
-func (h *StripeWebhookHandler) estaEmTrial(ctx context.Context, kind ownerKind, ownerID uuid.UUID) bool {
-	ownerCol := "mei_id"
-	if kind == ownerKindEmpresa {
-		ownerCol = "empresa_id"
-	}
+func (h *StripeWebhookHandler) estaEmTrial(ctx context.Context, empresaID uuid.UUID) bool {
 	var trial bool
-	err := h.db.Pool().QueryRow(ctx, fmt.Sprintf(`
+	err := h.db.Pool().QueryRow(ctx, `
 		SELECT COALESCE((
-			SELECT p.nome ILIKE 'Trial%%'
+			SELECT p.nome ILIKE 'Trial%'
 			FROM emissoes_mensais em JOIN planos p ON p.id = em.plano_id
-			WHERE em.%s = $1
+			WHERE em.empresa_id = $1
 			  AND em.competencia = to_char(NOW() AT TIME ZONE 'UTC', 'YYYY-MM')
 			LIMIT 1
 		), true)
 		OR COALESCE((SELECT trial_me FROM empresas WHERE id = $1), false)
-	`, ownerCol), ownerID).Scan(&trial)
+	`, empresaID).Scan(&trial)
 	if err != nil {
-		log.Ctx(ctx).Warn().Err(err).Str("owner_id", ownerID.String()).Msg("subscription: não foi possível ler o plano atual")
+		log.Ctx(ctx).Warn().Err(err).Str("empresa_id", empresaID.String()).Msg("subscription: não foi possível ler o plano atual")
 		return false
 	}
 	return trial
@@ -280,9 +163,9 @@ func (h *StripeWebhookHandler) estaEmTrial(ctx context.Context, kind ownerKind, 
 // as notas autorizadas — as tentativas do trial não podem comer a cota paga.
 // Só diminui o contador, nunca aumenta.
 func (h *StripeWebhookHandler) recalcularCotaAposUpgrade(
-	ctx context.Context, kind ownerKind, ownerID uuid.UUID, subStatus string, planoID uuid.UUID,
+	ctx context.Context, empresaID uuid.UUID, status stripelib.SubscriptionStatus, planoID uuid.UUID,
 ) {
-	if subStatus != "active" && subStatus != "trialing" {
+	if status != stripelib.SubscriptionStatusActive && status != stripelib.SubscriptionStatusTrialing {
 		return
 	}
 	if planoID != uuid.Nil {
@@ -292,12 +175,8 @@ func (h *StripeWebhookHandler) recalcularCotaAposUpgrade(
 			return
 		}
 	}
-	ownerCol := "mei_id"
-	if kind == ownerKindEmpresa {
-		ownerCol = "empresa_id"
-	}
 	var antes, depois int
-	err := h.db.Pool().QueryRow(ctx, fmt.Sprintf(`
+	err := h.db.Pool().QueryRow(ctx, `
 		WITH autorizadas AS (
 			SELECT count(*)::int AS n FROM notas_fiscais
 			WHERE (empresa_id = $1 OR mei_id = $1)
@@ -306,7 +185,7 @@ func (h *StripeWebhookHandler) recalcularCotaAposUpgrade(
 			      = to_char(NOW() AT TIME ZONE 'UTC', 'YYYY-MM')
 		), antes AS (
 			SELECT id, total_emitidas FROM emissoes_mensais
-			WHERE %s = $1 AND competencia = to_char(NOW() AT TIME ZONE 'UTC', 'YYYY-MM')
+			WHERE empresa_id = $1 AND competencia = to_char(NOW() AT TIME ZONE 'UTC', 'YYYY-MM')
 			FOR UPDATE
 		)
 		UPDATE emissoes_mensais em
@@ -314,84 +193,17 @@ func (h *StripeWebhookHandler) recalcularCotaAposUpgrade(
 		  FROM antes
 		 WHERE em.id = antes.id
 		RETURNING antes.total_emitidas, em.total_emitidas
-	`, ownerCol), ownerID).Scan(&antes, &depois)
+	`, empresaID).Scan(&antes, &depois)
 	if err != nil {
 		if !errors.Is(err, pgx.ErrNoRows) {
-			log.Ctx(ctx).Warn().Err(err).Str("owner_id", ownerID.String()).Msg("subscription: falha ao recalcular cota após upgrade")
+			log.Ctx(ctx).Warn().Err(err).Str("empresa_id", empresaID.String()).Msg("subscription: falha ao recalcular cota após upgrade")
 		}
 		return
 	}
 	if antes != depois {
-		log.Ctx(ctx).Info().Str("owner_id", ownerID.String()).Int("antes", antes).Int("depois", depois).
+		log.Ctx(ctx).Info().Str("empresa_id", empresaID.String()).Int("antes", antes).Int("depois", depois).
 			Msg("cota do mês recalculada após sair do trial (tentativas do trial não contam no plano pago)")
 	}
-}
-
-type ownerKind int
-
-const (
-	ownerKindMEI ownerKind = iota
-	ownerKindEmpresa
-)
-
-// updateSubscriptionByOwner upserts the current-month emissoes_mensais row
-// with subscription state. When planoID != Nil it also moves the plan;
-// otherwise the existing plan stays.
-func (h *StripeWebhookHandler) updateSubscriptionByOwner(
-	ctx context.Context,
-	kind ownerKind,
-	ownerID uuid.UUID,
-	subID, subStatus string,
-	planoID uuid.UUID,
-) error {
-	ownerCol := "mei_id"
-	if kind == ownerKindEmpresa {
-		ownerCol = "empresa_id"
-	}
-
-	// 2-step: try UPDATE first (keeps total_emitidas intact). If 0 rows
-	// affected, INSERT a fresh row for this competência.
-	planoUpdate := ""
-	planoUpsertCol := ""
-	planoUpsertVal := "DEFAULT"
-	args := []interface{}{subID, subStatus, ownerID}
-	if planoID != uuid.Nil {
-		planoUpdate = ", plano_id = $4"
-		planoUpsertCol = ", plano_id"
-		planoUpsertVal = "$4"
-		args = append(args, planoID)
-	}
-
-	tag, err := h.db.Pool().Exec(ctx, fmt.Sprintf(`
-		UPDATE emissoes_mensais
-		SET stripe_subscription_id     = $1,
-		    stripe_subscription_status = $2%s
-		WHERE %s = $3
-		  AND competencia = to_char(NOW() AT TIME ZONE 'UTC', 'YYYY-MM')
-	`, planoUpdate, ownerCol), args...)
-	if err != nil {
-		return fmt.Errorf("update emissoes_mensais (%s): %w", ownerCol, err)
-	}
-
-	if tag.RowsAffected() == 0 {
-		// Row doesn't exist yet for this competência — INSERT it.
-		// For MEI legacy, the empresa_id mirrors mei_id (ARCH-03 invariant).
-		insertCols := ownerCol
-		insertVals := "$3"
-		if kind == ownerKindMEI {
-			insertCols = "mei_id, empresa_id"
-			insertVals = "$3, $3"
-		}
-		_, err = h.db.Pool().Exec(ctx, fmt.Sprintf(`
-			INSERT INTO emissoes_mensais (%s, competencia, stripe_subscription_id, stripe_subscription_status%s, total_emitidas)
-			VALUES (%s, to_char(NOW() AT TIME ZONE 'UTC', 'YYYY-MM'), $1, $2, %s, 0)
-			ON CONFLICT DO NOTHING
-		`, insertCols, planoUpsertCol, insertVals, planoUpsertVal), args...)
-		if err != nil {
-			return fmt.Errorf("insert emissoes_mensais (%s): %w", ownerCol, err)
-		}
-	}
-	return nil
 }
 
 // handleCheckoutCompleted fires when a Stripe Checkout Session completes.
@@ -440,8 +252,8 @@ func (h *StripeWebhookHandler) handleCheckoutCompleted(ctx context.Context, even
 	return nil
 }
 
-// handleInvoicePaid ensures the subscription status is active when an
-// invoice is paid (covers initial payment and renewals).
+// handleInvoicePaid atualiza a assinatura quando uma fatura é paga (primeiro
+// pagamento e renovações).
 func (h *StripeWebhookHandler) handleInvoicePaid(ctx context.Context, event stripelib.Event) error {
 	inv, err := parseInvoiceEvent(event.Data.Raw)
 	if err != nil {
@@ -450,18 +262,8 @@ func (h *StripeWebhookHandler) handleInvoicePaid(ctx context.Context, event stri
 	if inv.SubscriptionID == "" {
 		return nil
 	}
-	// emissoes_mensais não tem coluna updated_at.
-	_, err = h.db.Pool().Exec(ctx, `
-		UPDATE emissoes_mensais
-		SET stripe_subscription_status = 'active'
-		WHERE stripe_subscription_id = $1
-		  AND competencia = to_char(NOW() AT TIME ZONE 'UTC', 'YYYY-MM')
-	`, inv.SubscriptionID)
-	if err != nil {
-		return err
-	}
-	h.invalidateCacheBySubscriptionID(ctx, inv.SubscriptionID)
-	return nil
+	_, err = h.sincronizarAssinatura(ctx, inv.SubscriptionID)
+	return err
 }
 
 // invoiceEvent é o recorte da invoice que os handlers usam.
@@ -515,8 +317,8 @@ func expandableID(raw json.RawMessage) string {
 	return ""
 }
 
-// handleInvoicePaymentFailed marks the subscription as past_due so the
-// BillingGuard can block new emissions until payment is resolved.
+// handleInvoicePaymentFailed atualiza a assinatura e avisa a empresa por e-mail. O
+// aviso só sai quando a fatura é da assinatura atual.
 func (h *StripeWebhookHandler) handleInvoicePaymentFailed(ctx context.Context, event stripelib.Event) error {
 	inv, err := parseInvoiceEvent(event.Data.Raw)
 	if err != nil {
@@ -525,17 +327,13 @@ func (h *StripeWebhookHandler) handleInvoicePaymentFailed(ctx context.Context, e
 	if inv.SubscriptionID == "" {
 		return nil
 	}
-	// emissoes_mensais não tem coluna updated_at.
-	_, err = h.db.Pool().Exec(ctx, `
-		UPDATE emissoes_mensais
-		SET stripe_subscription_status = 'past_due'
-		WHERE stripe_subscription_id = $1
-		  AND competencia = to_char(NOW() AT TIME ZONE 'UTC', 'YYYY-MM')
-	`, inv.SubscriptionID)
+	sub, err := h.sincronizarAssinatura(ctx, inv.SubscriptionID)
 	if err != nil {
 		return err
 	}
-	h.invalidateCacheBySubscriptionID(ctx, inv.SubscriptionID)
+	if sub == nil || !billing.AssinaturaCobra(sub.Status) {
+		return nil
+	}
 
 	// O aviso sai em segundo plano: e-mail fora do ar não pode fazer o Stripe reenviar o evento.
 	if h.emailSvc != nil {
@@ -579,34 +377,6 @@ func (h *StripeWebhookHandler) avisarPagamentoRecusado(ctx context.Context, inv 
 	}
 	if err := h.emailSvc.SendPagamentoFalhou(ctx, para, p); err != nil {
 		log.Ctx(ctx).Warn().Err(err).Msg("email pagamento-falhou falhou")
-	}
-}
-
-// invalidateCacheBySubscriptionID looks up the owner (MEI or empresa) for a
-// given Stripe subscription ID and invalidates their billing cache.
-// Errors are logged but do not fail the webhook — the cache TTL is fallback.
-func (h *StripeWebhookHandler) invalidateCacheBySubscriptionID(ctx context.Context, subID string) {
-	if h.billingGrd == nil {
-		return
-	}
-	row := h.db.Pool().QueryRow(ctx, `
-		SELECT mei_id, empresa_id FROM emissoes_mensais
-		WHERE stripe_subscription_id = $1
-		LIMIT 1
-	`, subID)
-	var meiID, empresaID *uuid.UUID
-	if err := row.Scan(&meiID, &empresaID); err != nil {
-		return // subscription not yet in DB or already cleaned up
-	}
-	// Empresa path takes precedence (ME/EPP). For MEI legacy both are equal.
-	if empresaID != nil {
-		h.billingGrd.InvalidateEmpresa(ctx, *empresaID)
-	}
-	if meiID != nil {
-		if err := h.billingGrd.InvalidateSubscriptionCache(ctx, *meiID); err != nil {
-			log.Ctx(ctx).Warn().Err(err).Str("sub_id", subID).
-				Msg("failed to invalidate billing stripe-status cache")
-		}
 	}
 }
 
