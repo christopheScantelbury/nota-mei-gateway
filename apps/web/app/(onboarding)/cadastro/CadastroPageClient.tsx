@@ -284,6 +284,15 @@ function CadastroPageInner() {
     // Links sempre relativos — sem redirect para domínios externos que podem estar offline
     const loginHref  = `/login?produto=${isMei ? 'mei' : 'gateway'}`
     const painelHref = '/notas'
+    // A conta foi criada, mas o certificado não foi aceito.
+    const avisoCertificado = error && (
+      <div
+        role="alert"
+        className="bg-nota-rejeitada/10 border border-nota-rejeitada/30 text-nota-rejeitada rounded-lg px-3 py-2 text-sm text-left mb-6"
+      >
+        {error}
+      </div>
+    )
 
     // ── Versão MEI: simples, sem API Key ──────────────────────────────────────
     if (isMei) {
@@ -297,6 +306,7 @@ function CadastroPageInner() {
             <p className="text-text-2 text-sm mb-8">
               Agora é só fazer login para começar a emitir sua primeira nota fiscal.
             </p>
+            {avisoCertificado}
             <a
               href={loginHref}
               className="block text-center text-sm bg-brand-cyan text-navy-900 font-bold px-4 py-3 rounded-lg hover:bg-brand-cyan/90 transition"
@@ -320,6 +330,7 @@ function CadastroPageInner() {
             Guarde sua API Key com segurança — ela{' '}
             <strong className="text-text-1">não será exibida novamente</strong>.
           </p>
+          {avisoCertificado}
 
           <div className="bg-navy-900 border border-navy-600 rounded-lg p-3 sm:p-4 mb-2">
             <p className="text-xs text-text-2 uppercase tracking-wider font-semibold mb-1">

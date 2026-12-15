@@ -14,14 +14,18 @@ import { CadastroPageInner } from './CadastroPageClient'
 
 const pedidos: { url: string; init: RequestInit }[] = []
 let cadastro: Record<string, unknown>
+let certificado: { status: number; corpo: unknown }
 
 beforeEach(() => {
   produto = 'mei'
   pedidos.length = 0
   cadastro = { mei_id: 'm1', api_key: 'sk_live_ficticia', api_key_pendente: true }
+  certificado = { status: 201, corpo: {} }
   global.fetch = vi.fn(async (url: RequestInfo | URL, init?: RequestInit) => {
     pedidos.push({ url: String(url), init: init ?? {} })
-    return Response.json(String(url).endsWith('/register') ? cadastro : {}, { status: 201 })
+    return String(url).endsWith('/register')
+      ? Response.json(cadastro, { status: 201 })
+      : Response.json(certificado.corpo, { status: certificado.status })
   }) as unknown as typeof fetch
 })
 
@@ -46,6 +50,19 @@ describe('cadastro pelo site', () => {
     expect(pedidos[1].init.headers).toEqual({ Authorization: 'Bearer sk_live_ficticia' })
     expect(screen.queryByText(/sk_live_/)).toBeNull()
     expect(screen.queryByText(/Falta ativar/)).toBeNull()
+    expect(screen.queryByRole('alert')).toBeNull()
+  })
+
+  it.each(['mei', 'outro'])('%s: conta criada com certificado recusado mostra o motivo', async (p) => {
+    produto = p
+    certificado = {
+      status: 422,
+      corpo: { error: 'CERTIFICADO_DE_OUTRO_CNPJ', message: 'este certificado é de outro CNPJ. Envie o e-CNPJ A1 da empresa' },
+    }
+    await preencherEEnviar()
+    const aviso = screen.getByRole('alert').textContent
+    expect(aviso).toContain('este certificado é de outro CNPJ')
+    expect(aviso).toContain('Configurações')
   })
 
   it('API: mostra a chave e diz que falta ativar', async () => {

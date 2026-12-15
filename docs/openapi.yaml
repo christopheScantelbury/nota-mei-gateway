@@ -775,6 +775,10 @@ paths:
         Guarda (cifrado com AES-256-GCM, com a chave fora do banco de dados) o primeiro
         certificado A1 da empresa, ou substitui o atual.
 
+        O certificado precisa ser um e-CNPJ A1 da própria empresa. Vale o da matriz ou de uma
+        filial: os 8 primeiros caracteres do CNPJ têm de ser os mesmos. Se algo falha, o
+        certificado atual continua valendo.
+
         Chave ainda não ativada só envia o primeiro certificado.
       tags: [Auth]
       security:
@@ -843,7 +847,20 @@ paths:
                 message: "Sua conta tem mais de uma empresa. Recarregue a página e confira por qual delas quer continuar. Nada foi enviado."
                 request_id: "req-uuid"
         "422":
-          $ref: '#/components/responses/ValidationError'
+          description: |
+            O certificado não foi guardado:
+            - `VALIDATION_ERROR` — faltou o arquivo ou a senha
+            - `INVALID_CERTIFICATE` — o arquivo não abriu com a senha enviada
+            - `CERTIFICADO_SEM_CNPJ` — o certificado não traz um CNPJ, como o e-CPF
+            - `CERTIFICADO_DE_OUTRO_CNPJ` — o certificado é de outra empresa
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              example:
+                error: CERTIFICADO_DE_OUTRO_CNPJ
+                message: "este certificado é de outro CNPJ. Envie o e-CNPJ A1 da empresa Exemplo Serviços (matriz ou filial)"
+                request_id: "req-uuid"
 
   # ─── Webhooks ─────────────────────────────────────────────────────────────
 
@@ -1483,6 +1500,8 @@ components:
             - NOT_MEI
             - CONFLICT
             - INVALID_CERTIFICATE
+            - CERTIFICADO_SEM_CNPJ
+            - CERTIFICADO_DE_OUTRO_CNPJ
             - NOT_FOUND
             - ALREADY_CANCELLED
             - VALIDATION_ERROR

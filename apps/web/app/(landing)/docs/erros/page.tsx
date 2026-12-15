@@ -76,6 +76,18 @@ export default function ErrosPage() {
       fix: 'Faça o upload do certificado (.pfx) no painel em Configurações → Certificado A1.',
     },
     {
+      code: 'CERTIFICADO_SEM_CNPJ',
+      http: 422,
+      desc: 'O certificado enviado não traz um CNPJ, como o e-CPF. Ele não foi guardado.',
+      fix: 'Envie o e-CNPJ A1 (.pfx) da empresa.',
+    },
+    {
+      code: 'CERTIFICADO_DE_OUTRO_CNPJ',
+      http: 422,
+      desc: 'O certificado enviado é de outra empresa. Ele não foi guardado, e o atual continua valendo.',
+      fix: 'Envie o e-CNPJ A1 (.pfx) da empresa, da matriz ou de uma filial: os 8 primeiros caracteres do CNPJ têm de ser os mesmos.',
+    },
+    {
       code: 'INSCRICAO_MUNICIPAL_OBRIGATORIA',
       http: 422,
       desc: 'ME/EPP sem Inscrição Municipal cadastrada — a Receita rejeitaria a nota.',
