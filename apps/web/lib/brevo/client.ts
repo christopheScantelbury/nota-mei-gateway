@@ -28,6 +28,26 @@ async function resumoDoErro(res: Response): Promise<string> {
     : `HTTP ${res.status}`
 }
 
+/** Falha de rede: código fixo, porque o texto do erro pode citar o que ia no pedido. */
+const SEM_RESPOSTA = { ok: false, status: 0, message: 'FALHA_DE_REDE' }
+
+/** POST na API do Brevo. Devolve null se a chamada falhar antes da resposta. */
+async function postar(rota: string, key: string, corpo: unknown): Promise<Response | null> {
+  try {
+    return await fetch(`${BASE}/${rota}`, {
+      method: 'POST',
+      headers: {
+        'api-key': key,
+        'content-type': 'application/json',
+        accept: 'application/json',
+      },
+      body: JSON.stringify(corpo),
+    })
+  } catch {
+    return null
+  }
+}
+
 export interface TrackEventInput {
   event_name: string
   identifiers: { email_id: string }
@@ -40,15 +60,8 @@ export async function trackEvent(input: TrackEventInput): Promise<{ ok: boolean;
   const key = process.env.BREVO_EVENTS_API_KEY ?? getKey()
   if (!key) return { ok: false, status: 0, message: 'BREVO_API_KEY ausente' }
 
-  const res = await fetch(`${BASE}/events`, {
-    method: 'POST',
-    headers: {
-      'api-key': key,
-      'content-type': 'application/json',
-      accept: 'application/json',
-    },
-    body: JSON.stringify(input),
-  })
+  const res = await postar('events', key, input)
+  if (!res) return SEM_RESPOSTA
 
   if (res.ok) return { ok: true, status: res.status }
   return { ok: false, status: res.status, message: await resumoDoErro(res) }
@@ -66,20 +79,13 @@ export async function sendTransactionalEmail(input: SendTemplateInput): Promise<
   const key = getKey()
   if (!key) return { ok: false, status: 0, message: 'BREVO_API_KEY ausente' }
 
-  const res = await fetch(`${BASE}/smtp/email`, {
-    method: 'POST',
-    headers: {
-      'api-key': key,
-      'content-type': 'application/json',
-      accept: 'application/json',
-    },
-    body: JSON.stringify({
-      templateId: input.templateId,
-      to: input.to,
-      params: input.params,
-      tags: input.tags,
-    }),
+  const res = await postar('smtp/email', key, {
+    templateId: input.templateId,
+    to: input.to,
+    params: input.params,
+    tags: input.tags,
   })
+  if (!res) return SEM_RESPOSTA
 
   if (res.ok) {
     const json = await res.json().catch(() => ({})) as { messageId?: string }
@@ -104,25 +110,18 @@ export async function sendHtmlEmail(input: SendHtmlInput): Promise<{ ok: boolean
   const key = getKey()
   if (!key) return { ok: false, status: 0, message: 'BREVO_API_KEY ausente' }
 
-  const res = await fetch(`${BASE}/smtp/email`, {
-    method: 'POST',
-    headers: {
-      'api-key': key,
-      'content-type': 'application/json',
-      accept: 'application/json',
+  const res = await postar('smtp/email', key, {
+    sender: {
+      email: process.env.BREVO_SENDER_EMAIL ?? 'noreply@emitirnotafacil.com.br',
+      name: process.env.BREVO_SENDER_NAME ?? 'NotaFácil',
     },
-    body: JSON.stringify({
-      sender: {
-        email: process.env.BREVO_SENDER_EMAIL ?? 'noreply@emitirnotafacil.com.br',
-        name: process.env.BREVO_SENDER_NAME ?? 'NotaFácil',
-      },
-      to: input.to,
-      subject: input.subject,
-      htmlContent: input.htmlContent,
-      replyTo: input.replyTo,
-      tags: input.tags,
-    }),
+    to: input.to,
+    subject: input.subject,
+    htmlContent: input.htmlContent,
+    replyTo: input.replyTo,
+    tags: input.tags,
   })
+  if (!res) return SEM_RESPOSTA
 
   if (res.ok) {
     const json = await res.json().catch(() => ({})) as { messageId?: string }
