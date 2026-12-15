@@ -234,7 +234,6 @@ describe('MoneyInput — digitar continua como antes', () => {
     ['a1b2-3', '123', '123,00'],
     ['1,2,3', '1,23', '1,23'],
     [',5', ',5', '0,50'],
-    ['1.234,56', '1,23', '1,23'], // tecla a tecla o ponto já virou vírgula
   ])('%s', async (teclas, durante, depois) => {
     const { user, campo } = montar()
     await user.type(campo, teclas)
@@ -288,5 +287,232 @@ describe('MoneyInput — valor que vem de fora (template, nota copiada, automaç
     await sair(user)
     expect(campo.value).toBe('150,00')
     expect(valorDoPai).toBe('150.00')
+  })
+})
+
+/** Linha "Valor: R$ ..." abaixo do campo, com espaço comum no lugar do não separável. */
+const resumo = () => screen.queryByText(/^Valor: /)?.textContent?.replace(/\u00a0/g, ' ') ?? null
+const aviso = () => screen.queryByRole('alert')?.textContent ?? null
+
+describe('MoneyInput — ponto de milhar digitado (#333)', () => {
+  it.each([
+    // teclas, durante a digitação, depois de sair do campo
+    ['1.234,56', '1234,56', '1.234,56'],
+    ['1.234', '1234', '1.234,00'],
+    ['12.345,6', '12345,6', '12.345,60'],
+    ['1.234.567,89', '1234567,89', '1.234.567,89'],
+    ['1.234.56', '1234,56', '1.234,56'], // depois do milhar, o ponto ainda vale como vírgula
+    // com 1 ou 2 dígitos depois, o ponto é a vírgula dos centavos, como antes
+    ['1234.56', '1234,56', '1.234,56'],
+    ['12.5', '12,5', '12,50'],
+    ['1.23', '1,23', '1,23'],
+    ['0.50', '0,50', '0,50'],
+  ])('%s: tela e envio iguais, sem aviso', async (teclas, durante, depois) => {
+    const { user, campo } = montar()
+    await user.type(campo, teclas)
+    expect(campo.value).toBe(durante)
+    expect(valorDoPai).toBe(durante.replace(',', '.')) // Enter envia sem sair do campo
+    expect(resumo()).toBe(`Valor: R$ ${depois}`)
+    expect(aviso()).toBeNull()
+    await sair(user)
+    expect(campo.value).toBe(depois)
+    expect(parseFloat(valorDoPai)).toBe(numeroNaTela(campo))
+  })
+
+  it.each([
+    // teclas, valor que fica
+    ['12,345', '12,34'],
+    ['1,234', '1,23'], // vírgula digitada é sempre centavos
+    ['1234.567', '1.234,56'], // não é milhar bem formado: sem adivinhar
+    ['0.500', '0,50'],
+    ['12.34.567', '12,34'],
+    ['1,234.56', '1,23'],
+  ])('%s: dígito que não entra gera aviso, que continua depois de sair do campo', async (teclas, fica) => {
+    const { user, campo } = montar()
+    await user.type(campo, teclas)
+    expect(aviso()).toMatch(/2 casas depois da vírgula/)
+    expect(resumo()).toBe(`Valor: R$ ${fica}`)
+    await sair(user)
+    expect(aviso()).toMatch(/2 casas depois da vírgula/)
+    expect(campo.value).toBe(fica)
+    expect(parseFloat(valorDoPai)).toBe(numeroNaTela(campo))
+  })
+
+  it('o aviso some quando o valor é corrigido', async () => {
+    const { user, campo } = montar()
+    await user.type(campo, '12,345')
+    expect(aviso()).not.toBeNull()
+    await user.keyboard('{Backspace}')
+    expect(aviso()).toBeNull()
+    expect(resumo()).toBe('Valor: R$ 12,30')
+  })
+
+  it('apagar depois do milhar tira um dígito, sem voltar para centavos', async () => {
+    const { user, campo } = montar()
+    await user.type(campo, '1.234{Backspace}')
+    expect(campo.value).toBe('123')
+    expect(valorDoPai).toBe('123')
+  })
+
+  it.each([
+    ['valor com centavos', '1234.56', 1, '1234,56'],
+    ['ponto da direita antes do da esquerda', '1234567.00', 4, '1234567,00'],
+  ])('pôr o ponto do milhar num valor pronto não muda o valor (%s)', async (_caso, inicial, cursor, tela) => {
+    const { user, campo } = montar(inicial)
+    await user.click(campo)
+    campo.setSelectionRange(cursor, cursor)
+    await user.keyboard('.')
+    expect(campo.value).toBe(tela)
+    expect(parseFloat(valorDoPai)).toBe(parseFloat(inicial))
+    expect(campo.selectionStart).toBe(cursor) // o cursor não pula para o fim
+  })
+
+  it('pôr o ponto do milhar num valor sem centavos não muda o valor', async () => {
+    const { user, campo } = montar()
+    await user.type(campo, '1234')
+    campo.setSelectionRange(1, 1)
+    await user.keyboard('.')
+    expect(campo.value).toBe('1234')
+    expect(valorDoPai).toBe('1234')
+  })
+})
+
+describe('MoneyInput — o valor final fica claro antes do envio (#333)', () => {
+  it('o resumo só aparece depois de mexer no campo, e o campo aponta para ele', async () => {
+    const { user, campo } = montar('500.00')
+    await user.click(campo)
+    expect(resumo()).toBeNull()
+    await user.clear(campo)
+    expect(resumo()).toBeNull() // campo vazio não tem valor
+    await user.type(campo, '1.234')
+    expect(resumo()).toBe('Valor: R$ 1.234,00')
+    const ids = campo.getAttribute('aria-describedby')!.split(' ')
+    expect(ids.map(id => document.getElementById(id)?.textContent).join(' ')).toMatch(/1\.234,00/)
+    act(() => mudarPeloPai('7'))
+    expect(resumo()).toBeNull() // valor que veio de fora já aparece formatado
+  })
+})
+
+describe('MoneyInput — texto colado e recusado avisa (#333)', () => {
+  it.each(['abc', '-1.234,56', '1,234', '10.000.000.000,00', '   '])('%j', async texto => {
+    const { user, campo } = montar('500.00')
+    await user.tripleClick(campo)
+    await user.paste(texto)
+    expect(aviso()).toMatch(/^Texto não colado/)
+    expect(campo.getAttribute('aria-describedby')).toContain(screen.getByRole('alert').id)
+    expect(campo.value).toBe('500,00')
+    expect(valorDoPai).toBe('500.00')
+    await sair(user)
+    expect(aviso()).toMatch(/^Texto não colado/) // quem sai rápido ainda vê
+  })
+
+  it('cada recusa é anunciada de novo, e um valor aceito limpa o aviso', async () => {
+    const { user, campo } = montar()
+    await user.click(campo)
+    await user.paste('abc')
+    const primeiro = screen.getByRole('alert')
+    await user.paste('abc')
+    expect(screen.getByRole('alert')).not.toBe(primeiro) // elemento novo: o leitor de tela lê outra vez
+    await user.paste('1.234,56')
+    expect(aviso()).toBeNull()
+  })
+
+  it('arrastar e soltar texto recusado também avisa', () => {
+    const { campo } = montar('500.00')
+    fireEvent.drop(campo, { dataTransfer: { getData: () => '-9,99' } })
+    expect(aviso()).toMatch(/^Texto não colado/)
+  })
+})
+
+describe('MoneyInput — desfazer (#333)', () => {
+  const desfazer = '{Control>}z{/Control}'
+
+  it('Ctrl+Z depois de colar devolve o valor anterior, na tela e no envio', async () => {
+    const { user, campo } = montar()
+    await user.type(campo, '50')
+    campo.select()
+    await user.paste('1234,56')
+    expect(campo.value).toBe('1234,56')
+    await user.keyboard(desfazer)
+    expect(campo.value).toBe('50')
+    expect(valorDoPai).toBe('50')
+    expect(resumo()).toBe('Valor: R$ 50,00')
+    await sair(user)
+    expect(campo.value).toBe('50,00')
+    expect(valorDoPai).toBe('50.00')
+  })
+
+  it.each([
+    ['Ctrl+Shift+Z', '{Control>}{Shift>}Z{/Shift}{/Control}'],
+    ['Ctrl+Y', '{Control>}y{/Control}'],
+    ['Cmd+Shift+Z', '{Meta>}{Shift>}Z{/Shift}{/Meta}'],
+  ])('%s refaz', async (_tecla, refazer) => {
+    const { user, campo } = montar('999.9')
+    await user.tripleClick(campo)
+    await user.paste('1.234,56')
+    await user.keyboard('{Meta>}z{/Meta}')
+    expect(campo.value).toBe('999,90')
+    await user.keyboard(refazer)
+    expect(campo.value).toBe('1234,56')
+    expect(valorDoPai).toBe('1234.56')
+  })
+
+  it('vale também depois de sair do campo e voltar', async () => {
+    const { user, campo } = montar('500.00')
+    await user.tripleClick(campo)
+    await user.paste('1.234,56')
+    await sair(user)
+    await user.click(campo)
+    await user.keyboard(desfazer)
+    expect(campo.value).toBe('500,00')
+    expect(valorDoPai).toBe('500.00')
+  })
+
+  it('desfaz o que foi digitado, tecla a tecla, inclusive o milhar', async () => {
+    const { user, campo } = montar()
+    await user.type(campo, '1.234')
+    await user.keyboard(desfazer)
+    expect(campo.value).toBe('1,23')
+    await user.keyboard('4')
+    expect(campo.value).toBe('1234')
+    await user.keyboard(desfazer.repeat(9)) // passa do começo sem quebrar
+    expect(campo.value).toBe('')
+    expect(valorDoPai).toBe('')
+  })
+
+  it('"Desfazer" do menu do navegador (input historyUndo) segue o mesmo caminho', async () => {
+    const { user, campo } = montar()
+    await user.type(campo, '50')
+    campo.select()
+    await user.paste('1234,56')
+    // o navegador não viu a colagem: a pilha dele devolveria um texto antigo
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(campo, '5')
+    fireEvent(campo, createEvent.input(campo, { inputType: 'historyUndo' }))
+    expect(campo.value).toBe('50')
+    expect(valorDoPai).toBe('50')
+  })
+
+  it('valor que veio de fora não é desfeito: Ctrl+Z não traz de volta o da nota anterior', async () => {
+    const { user, campo } = montar()
+    await user.type(campo, '50')
+    act(() => mudarPeloPai('150.00'))
+    await user.keyboard(desfazer)
+    expect(campo.value).toBe('150,00')
+    expect(valorDoPai).toBe('150.00')
+  })
+})
+
+describe('MoneyInput — zeros à esquerda colados (#333)', () => {
+  it.each([
+    ['R$ 00012', '12,00'],
+    ['00012,50', '12,50'],
+    ['R$ 0,50', '0,50'],
+    ['R$ 000', '0,00'],
+  ])('%j aparece como %s já ao colar', async (texto, esperado) => {
+    const { user, campo } = montar()
+    await user.click(campo)
+    await user.paste(texto)
+    expect(campo.value).toBe(esperado)
+    expect(valorDoPai).toBe(esperado.replace(',', '.'))
   })
 })

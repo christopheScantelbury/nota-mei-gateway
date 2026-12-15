@@ -35,3 +35,37 @@ describe('RecorrenciaModal — valor (#313)', () => {
     expect((gravacoes[0].servico as { valor: number }).valor).toBe(1234.56)
   })
 })
+
+describe('RecorrenciaModal — digitar o valor (#333)', () => {
+  it.each([
+    ['1.234,56', 'Valor: R$ 1.234,56', 1234.56],
+    ['1.234', 'Valor: R$ 1.234,00', 1234],
+  ])('"%s" tecla a tecla é o que aparece e o que é salvo', async (teclas, resumo, salvo) => {
+    const onSaved = vi.fn()
+    render(<RecorrenciaModal existing={AUTOMACAO} onClose={() => {}} onSaved={onSaved} />)
+    const campo = screen.getByDisplayValue('999,90') as HTMLInputElement
+    const user = userEvent.setup()
+    await user.clear(campo)
+    await user.type(campo, teclas)
+    expect(screen.getByText(/^Valor: /).textContent!.replace(/\u00a0/g, ' ')).toBe(resumo)
+    await user.click(screen.getByRole('button', { name: 'Salvar' }))
+    await waitFor(() => expect(onSaved).toHaveBeenCalled())
+    expect((gravacoes[0].servico as { valor: number }).valor).toBe(salvo)
+  })
+
+  it('colar texto recusado avisa; Ctrl+Z depois de colar salva o valor anterior', async () => {
+    const onSaved = vi.fn()
+    render(<RecorrenciaModal existing={AUTOMACAO} onClose={() => {}} onSaved={onSaved} />)
+    const campo = screen.getByDisplayValue('999,90') as HTMLInputElement
+    const user = userEvent.setup()
+    await user.tripleClick(campo)
+    await user.paste('-1.234,56')
+    expect(screen.getByRole('alert').textContent).toMatch(/^Texto não colado/)
+    await user.paste('1.234,56')
+    await user.keyboard('{Control>}z{/Control}')
+    expect(campo.value).toBe('999,90')
+    await user.click(screen.getByRole('button', { name: 'Salvar' }))
+    await waitFor(() => expect(onSaved).toHaveBeenCalled())
+    expect((gravacoes[0].servico as { valor: number }).valor).toBe(999.9)
+  })
+})
