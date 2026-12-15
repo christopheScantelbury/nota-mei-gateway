@@ -103,6 +103,9 @@ func erroBanco(err error) error {
 	return erroTransporte(err)
 }
 
+// ErroBanco resume uma falha do banco para o log, do mesmo jeito que a fila.
+func ErroBanco(err error) error { return erroBanco(err) }
+
 // falha troca o texto de um erro e mantém a causa para errors.Is.
 type falha struct {
 	texto string
