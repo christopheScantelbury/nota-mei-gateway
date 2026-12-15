@@ -31,13 +31,24 @@ function slugToPlanoNome(slug: string): string {
   return ''
 }
 
-// Fallback env-var lookup pra rollback emergencial — usado só se a busca no
-// banco falhar inesperadamente (ex: outage Supabase momentâneo).
-const LEGACY_PRICE_IDS: Record<string, string | undefined> = {
-  starter:  process.env.STRIPE_PRICE_STARTER,
-  basic:    process.env.STRIPE_PRICE_BASIC,
-  pro:      process.env.STRIPE_PRICE_PRO,
-  business: process.env.STRIPE_PRICE_BUSINESS,
+// Preço reserva, pra rollback emergencial: usado só quando o plano está no banco
+// sem preço. O tipo do plano vem sempre do banco; sem ele, não há checkout.
+function precoReserva(slug: string): string | undefined {
+  switch (slug) {
+    case 'starter':  return process.env.STRIPE_PRICE_STARTER
+    case 'basic':    return process.env.STRIPE_PRICE_BASIC
+    case 'pro':      return process.env.STRIPE_PRICE_PRO
+    case 'business': return process.env.STRIPE_PRICE_BUSINESS
+  }
+}
+
+/**
+ * O plano (`planos.tipo_empresa`) serve a este tipo de empresa? ALL serve a todos,
+ * NULL é plano de MEI antigo e a EPP contrata os planos de ME.
+ */
+function planoServe(tipoDoPlano: string | null, tipoDaEmpresa: string): boolean {
+  const tipo = tipoDoPlano ?? 'MEI'
+  return tipo === 'ALL' || tipo === tipoDaEmpresa || (tipo === 'ME' && tipoDaEmpresa === 'EPP')
 }
 
 async function createStripeCheckoutSession(opts: {
@@ -94,6 +105,12 @@ async function createStripeCheckoutSession(opts: {
 
   const data = (await res.json()) as { url: string }
   return data.url
+}
+
+interface PlanoDoBanco {
+  id:              string
+  tipo_empresa:    string | null
+  stripe_price_id: string | null
 }
 
 interface Contratante {
@@ -160,12 +177,12 @@ async function contratanteDaTela(
   }
 }
 
-function naoDeuParaConferir(consulta: string, codigo?: string): NextResponse {
+function naoDeuParaConferir(consulta: 'a empresa' | 'o MEI' | 'o plano', codigo?: string): NextResponse {
   console.error(`[checkout] falha ao consultar ${consulta}`, { code: codigo || 'sem código' })
   return NextResponse.json(
     {
       error:   'INTERNAL_ERROR',
-      message: 'Não foi possível conferir a empresa agora. Nada foi enviado. Tente de novo em instantes.',
+      message: `Não foi possível conferir ${consulta === 'o plano' ? consulta : 'a empresa'} agora. Nada foi enviado. Tente de novo em instantes.`,
     },
     { status: 503 },
   )
@@ -183,25 +200,22 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
   const plano = (body.plano ?? '').toLowerCase()
   const planoNome = slugToPlanoNome(plano)
 
-  // 1) Resolver stripe_price_id + plano_id via tabela planos (single source of truth).
-  let priceId:  string | undefined
-  let planoId:  string | undefined
+  // Preço, id e tipo do plano vêm da tabela planos (single source of truth).
+  let planoRow: PlanoDoBanco | null = null
   if (planoNome) {
-    const { data: planoRow } = await supabase
+    const { data, error } = await supabase
       .from('planos')
-      .select('id, stripe_price_id')
+      .select('id, tipo_empresa, stripe_price_id')
       .eq('nome', planoNome)
       .eq('ativo', true)
       .limit(1)
-      .maybeSingle<{ id: string; stripe_price_id: string | null }>()
-    priceId = planoRow?.stripe_price_id ?? undefined
-    planoId = planoRow?.id              ?? undefined
+      .maybeSingle<PlanoDoBanco>()
+    if (error) return naoDeuParaConferir('o plano', error.code)
+    planoRow = data
   }
 
-  // 2) Fallback: env-vars legacy (só pra rollback de emergência).
-  if (!priceId) priceId = LEGACY_PRICE_IDS[plano]
-
-  if (!priceId) {
+  const priceId = planoRow ? planoRow.stripe_price_id || precoReserva(plano) : undefined
+  if (!planoRow || !priceId) {
     return NextResponse.json(
       {
         error:   'VALIDATION_ERROR',
@@ -216,6 +230,17 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
   const owner = await contratanteDaTela(supabase, session.user.id, body.empresa_id)
   if (owner instanceof NextResponse) return owner
 
+  if (!planoServe(planoRow.tipo_empresa, owner.tipo)) {
+    const certo = owner.tipo === 'MEI' ? 'MEI' : 'ME'
+    return NextResponse.json(
+      {
+        error:   'PLANO_DE_OUTRO_TIPO',
+        message: `O plano ${planoNome} não atende empresa ${owner.tipo}. Recarregue a página e escolha um plano de ${certo}. Nada foi cobrado.`,
+      },
+      { status: 422 },
+    )
+  }
+
   const baseUrl = process.env.NEXT_PUBLIC_API_URL
     ?.replace(/^https:\/\/api\./, 'https://www.')  // api.emitirnotafacil.com.br → www.
     ?? 'https://www.emitirnotafacil.com.br'
@@ -225,8 +250,8 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
     plano_slug:   plano,
     plano_nome:   planoNome,
     tipo_empresa: owner.tipo,
+    plano_id:     planoRow.id,
   }
-  if (planoId) metadata.plano_id = planoId
   if (owner.kind === 'mei')     metadata.mei_id     = owner.id
   if (owner.kind === 'empresa') metadata.empresa_id = owner.id
 

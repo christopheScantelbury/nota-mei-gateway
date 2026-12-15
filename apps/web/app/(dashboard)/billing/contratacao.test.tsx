@@ -57,7 +57,7 @@ vi.mock('@/components/dashboard/UsageChart', () => ({ default: () => null }))
 import BillingPage from './page'
 import { POST as CHECKOUT } from '@/app/api/billing/checkout/route'
 
-const plano = (id: string, nome: string, tipo_empresa: string): Linha => ({
+const plano = (id: string, nome: string, tipo_empresa: string | null): Linha => ({
   id, nome, tipo_empresa, ativo: true, stripe_price_id: `price_${id}`,
   preco_mensal_brl: 10, preco_excedente_brl: 0, emissoes_limite: 100,
 })
@@ -248,6 +248,107 @@ describe('conta com uma empresa', () => {
     await postar({ plano: 'pro' })
     expect(resposta).toMatchObject({ status: 404, corpo: { error: 'NO_ACCOUNT' } })
     expect(pedidos).toHaveLength(0)
+  })
+})
+
+describe('tipo do plano', () => {
+  const recusado = { status: 422, corpo: { error: 'PLANO_DE_OUTRO_TIPO' } }
+  const contratar = async (tipo: string, slug: string) => {
+    db.meis = tipo === 'MEI' ? [mei()] : []
+    db.empresas = [empresa(tipo === 'MEI' ? USER : EMP_A, tipo)]
+    await postar({ plano: slug })
+  }
+
+  it.each([
+    ['ME', 'mei-plus', 'O plano MEI Plus não atende empresa ME.', 'um plano de ME'],
+    ['EPP', 'mei-plus', 'O plano MEI Plus não atende empresa EPP.', 'um plano de ME'],
+    ['MEI', 'pro', 'O plano ME Pro não atende empresa MEI.', 'um plano de MEI'],
+  ])('%s com %s: recusa com aviso e não chama o Stripe', async (tipo, slug, aviso, sugestao) => {
+    await contratar(tipo, slug)
+    expect(resposta).toMatchObject(recusado)
+    expect(resposta?.corpo.message).toContain(aviso)
+    expect(resposta?.corpo.message).toContain(sugestao)
+    expect(pedidos).toHaveLength(0)
+  })
+
+  it('conta com MEI e ME: vale o tipo da empresa da tela', async () => {
+    db.meis = [mei()]
+    db.empresas = [empresa(USER, 'MEI'), empresa(EMP_B, 'ME')]
+    await postar({ plano: 'mei-plus', empresa_id: EMP_B })
+    expect(resposta).toMatchObject(recusado)
+    await postar({ plano: 'pro', empresa_id: USER })
+    expect(resposta).toMatchObject(recusado)
+    expect(pedidos).toHaveLength(0)
+  })
+
+  it('MEI antigo, sem linha em empresas, com plano de ME: recusa', async () => {
+    db.meis = [mei()]
+    await postar({ plano: 'pro' })
+    expect(resposta).toMatchObject(recusado)
+    expect(pedidos).toHaveLength(0)
+  })
+
+  it('EPP com plano de ME: abre o checkout', async () => {
+    await contratar('EPP', 'pro')
+    expect(pedidos[0].get('line_items[0][price]')).toBe('price_me-pro')
+  })
+
+  it.each(['MEI', 'ME', 'EPP'])('plano ALL: serve a %s', async tipo => {
+    db.planos = [plano('todos', 'ME Pro', 'ALL')]
+    await contratar(tipo, 'pro')
+    expect(metadata()).toMatchObject({ plano_id: 'todos', tipo_empresa: tipo })
+  })
+
+  it('plano sem tipo é de MEI', async () => {
+    db.planos = [plano('antigo', 'MEI Plus', null)]
+    await contratar('ME', 'mei-plus')
+    expect(resposta).toMatchObject(recusado)
+    expect(pedidos).toHaveLength(0)
+    await contratar('MEI', 'mei-plus')
+    expect(metadata()).toMatchObject({ plano_id: 'antigo' })
+  })
+
+  it('plano só de EPP ou de API: ME não contrata', async () => {
+    for (const tipo of ['EPP', 'API']) {
+      db.planos = [plano('outro', 'ME Pro', tipo)]
+      await contratar('ME', 'pro')
+      expect(resposta).toMatchObject(recusado)
+    }
+    expect(pedidos).toHaveLength(0)
+  })
+
+  describe('preço reserva', () => {
+    beforeEach(() => {
+      vi.stubEnv('STRIPE_PRICE_BASIC', 'price_reserva_mei')
+      vi.stubEnv('STRIPE_PRICE_PRO', 'price_reserva_me')
+      db.planos.forEach(p => { p.stripe_price_id = null })
+    })
+
+    it('segue a mesma regra', async () => {
+      await contratar('ME', 'basic')
+      expect(resposta).toMatchObject(recusado)
+      await contratar('MEI', 'pro')
+      expect(resposta).toMatchObject(recusado)
+      expect(pedidos).toHaveLength(0)
+
+      await contratar('EPP', 'pro')
+      expect(pedidos[0].get('line_items[0][price]')).toBe('price_reserva_me')
+    })
+
+    it('plano fora do banco, sem tipo conhecido: não abre o checkout', async () => {
+      db.planos = []
+      await contratar('ME', 'pro')
+      expect(resposta).toMatchObject({ status: 422, corpo: { error: 'VALIDATION_ERROR' } })
+      expect(pedidos).toHaveLength(0)
+    })
+
+    it('consulta do plano fora do ar: 503 e não abre o checkout', async () => {
+      foraDoAr = 'planos:id, tipo_empresa, stripe_price_id'
+      await contratar('ME', 'pro')
+      expect(resposta).toMatchObject({ status: 503, corpo: { error: 'INTERNAL_ERROR' } })
+      expect(resposta?.corpo.message).toContain('conferir o plano')
+      expect(pedidos).toHaveLength(0)
+    })
   })
 })
 
