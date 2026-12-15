@@ -71,11 +71,27 @@ func (s *Service) SendNotaAutorizada(
 
 // SendNotaParaTomador entrega a NFS-e autorizada ao tomador (#274).
 func (s *Service) SendNotaParaTomador(ctx context.Context, toEmail string, p NotaTomadorParams) error {
+	return s.enviar(ctx, mensagemNotaTomador(toEmail, p))
+}
+
+// TemFila informa se a fila de entrega garantida está ligada.
+func (s *Service) TemFila() bool { return s.outbox != nil && s.Enabled() }
+
+// EnfileirarNotaParaTomador grava na fila, por db, o e-mail da nota ao tomador e devolve
+// a função que tenta entregar na hora. Ver Outbox.Enfileirar. Só vale com TemFila.
+func (s *Service) EnfileirarNotaParaTomador(ctx context.Context, db Gravador, toEmail string, p NotaTomadorParams) (func(context.Context) bool, error) {
+	if !s.TemFila() {
+		return nil, errors.New("fila de e-mails desligada")
+	}
+	return s.outbox.Enfileirar(ctx, db, mensagemNotaTomador(toEmail, p))
+}
+
+func mensagemNotaTomador(toEmail string, p NotaTomadorParams) Mensagem {
 	assunto := "Nota fiscal de " + p.PrestadorNome
 	if p.ValorServico != "" {
 		assunto += " — R$ " + p.ValorServico
 	}
-	return s.enviar(ctx, Mensagem{Tipo: "nota_tomador", Para: toEmail, Assunto: assunto, HTML: NotaTomadorHTML(p), NotaID: p.NotaID, EmpresaID: p.EmpresaID})
+	return Mensagem{Tipo: "nota_tomador", Para: toEmail, Assunto: assunto, HTML: NotaTomadorHTML(p), NotaID: p.NotaID, EmpresaID: p.EmpresaID}
 }
 
 // SendNotaRejeitada sends the nota-rejeitada notification to the MEI.

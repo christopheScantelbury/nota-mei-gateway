@@ -48,6 +48,9 @@ import (
 
 const brevoAPIURL = "https://api.brevo.com/v3/smtp/email"
 
+// prazoQuit limita a espera pela despedida do servidor SMTP, com a mensagem já aceita.
+const prazoQuit = 2 * time.Second
+
 // Client envia um e-mail pelo primeiro provedor que funcionar.
 type Client struct {
 	apiKey   string // Brevo API HTTP
@@ -308,9 +311,9 @@ func (c *Client) smtpEnviar(ctx context.Context, addr string, to []string, msg [
 		_ = conn.Close()
 		return fmt.Errorf("conexão: %w", erroTransporte(err))
 	}
-	// O caminho feliz encerra com Quit, que já fecha a conexão; este Close só
-	// libera o socket nos retornos antecipados, e o erro dele não acrescenta
-	// nada ao erro que já está sendo devolvido.
+	// O caminho feliz encerra com Quit, que já fecha a conexão; este Close libera o
+	// socket nos retornos antecipados e quando o Quit falha. O erro dele não
+	// acrescenta nada.
 	defer func() { _ = cl.Close() }()
 	if ok, _ := cl.Extension("STARTTLS"); !ok {
 		return errors.New("servidor sem STARTTLS — envio recusado")
@@ -341,9 +344,10 @@ func (c *Client) smtpEnviar(ctx context.Context, addr string, to []string, msg [
 	if err := w.Close(); err != nil {
 		return fmt.Errorf("envio: %w", erroTransporte(err))
 	}
-	if err := cl.Quit(); err != nil {
-		return fmt.Errorf("QUIT: %w", erroTransporte(err))
-	}
+	// O servidor já aceitou a mensagem: daqui em diante um erro não desfaz a entrega, e
+	// devolvê-lo faria o e-mail sair de novo.
+	_ = conn.SetDeadline(time.Now().Add(prazoQuit))
+	_ = cl.Quit()
 	return nil
 }
 
