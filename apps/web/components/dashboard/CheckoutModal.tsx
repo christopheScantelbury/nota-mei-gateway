@@ -10,6 +10,7 @@ import {
 import { Button } from '@/components/ui/Button'
 import FraseDaEmpresa from '@/components/dashboard/FraseDaEmpresa'
 import type { EmpresaDaTela } from '@/lib/empresa-da-tela'
+import { abrirSuporte } from '@/lib/suporte/abrir'
 
 interface Props {
   planName:  string
@@ -35,6 +36,8 @@ export default function CheckoutModal({
   const [open, setOpen]       = useState(false)
   const [loading, setLoading] = useState(false)
   const [error, setError]     = useState('')
+  // A empresa já assina: confirmar de novo não adianta, quem troca o plano é o suporte.
+  const [jaAssina, setJaAssina] = useState(false)
 
   async function handleConfirm() {
     if (loading) return
@@ -46,8 +49,9 @@ export default function CheckoutModal({
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ plano: planoKey, empresa_id: empresa.id }),
       })
-      const data = await res.json() as { url?: string; message?: string }
+      const data = await res.json() as { url?: string; error?: string; message?: string }
       if (!res.ok || !data.url) {
+        setJaAssina(data.error === 'ASSINATURA_ATIVA')
         setError(data.message ?? 'Erro ao iniciar checkout. Tente novamente.')
         setLoading(false)
         return
@@ -113,14 +117,27 @@ export default function CheckoutModal({
 
             {/* Actions */}
             <div className="flex gap-3">
-              <Button
-                variant="upgrade"
-                className="flex-1"
-                onClick={handleConfirm}
-                loading={loading}
-              >
-                {loading ? 'Redirecionando…' : 'Confirmar e ir ao pagamento →'}
-              </Button>
+              {jaAssina ? (
+                <Button
+                  variant="upgrade"
+                  className="flex-1"
+                  onClick={() => {
+                    setOpen(false)
+                    abrirSuporte(`Quero trocar o plano da minha assinatura para ${planName}.`)
+                  }}
+                >
+                  Falar com o suporte
+                </Button>
+              ) : (
+                <Button
+                  variant="upgrade"
+                  className="flex-1"
+                  onClick={handleConfirm}
+                  loading={loading}
+                >
+                  {loading ? 'Redirecionando…' : 'Confirmar e ir ao pagamento →'}
+                </Button>
+              )}
               <Button
                 variant="secondary"
                 onClick={() => setOpen(false)}

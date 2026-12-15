@@ -26,8 +26,12 @@ function consulta(tabela: string) {
   const q = {
     select: (c: string) => { colunas = c; return q },
     eq: (col: string, val: unknown) => { rs = rs.filter(l => l[col] === val); return q },
+    neq: (col: string, val: unknown) => { rs = rs.filter(l => l[col] != null && l[col] !== val); return q },
     in: (col: string, vals: unknown[]) => { rs = rs.filter(l => vals.includes(l[col])); return q },
-    order: () => q,
+    order: (col: string, o?: { ascending?: boolean }) => {
+      rs.sort((a, b) => String(a[col]).localeCompare(String(b[col])) * (o?.ascending === false ? -1 : 1))
+      return q
+    },
     limit: (n: number) => { rs = rs.slice(0, n); return q },
     returns: () => q,
     maybeSingle: async () => rs.length > 1
@@ -70,6 +74,27 @@ const ativar = (id: string) => { db.user_preferences = [{ user_id: USER, empresa
 
 // Stripe simulado: guarda o que o checkout pediu. Qualquer outra chamada falha.
 let pedidos: URLSearchParams[] = []
+// Assinaturas no Stripe, por cliente. 'fora do ar' responde erro, como o Stripe faz.
+type Assinatura = { id: string; status: string; cancel_at?: number | null; metadata?: Record<string, string> }
+let noStripe: Record<string, Assinatura[]> | 'fora do ar' = {}
+let consultas: string[] = []
+const lerAssinaturas = (url: URL) => {
+  consultas.push(url.pathname.replace('/v1/', '') + url.search)
+  if (noStripe === 'fora do ar') {
+    return Response.json({ error: { type: 'api_error', message: 'detalhe que não vai para o log' } }, { status: 500 })
+  }
+  const cliente = url.searchParams.get('customer')
+  if (cliente) {
+    const todas = noStripe[cliente] ?? []
+    const inicio = todas.findIndex(a => a.id === url.searchParams.get('starting_after')) + 1
+    const data = todas.slice(inicio, inicio + 100)
+    return Response.json({ data, has_more: inicio + 100 < todas.length })
+  }
+  const achada = Object.values(noStripe).flat().find(a => url.pathname.endsWith(`/${a.id}`))
+  return achada
+    ? Response.json(achada)
+    : Response.json({ error: { type: 'invalid_request_error', code: 'resource_missing' } }, { status: 404 })
+}
 let resposta: { status: number; corpo: Linha } | null = null
 const postar = async (corpo: unknown) => {
   const res = await CHECKOUT(new Request('https://painel.exemplo/api/billing/checkout', {
@@ -84,6 +109,8 @@ beforeEach(() => {
   pedidos = []
   resposta = null
   foraDoAr = null
+  noStripe = {}
+  consultas = []
   db = {
     planos: [plano('mei-plus', 'MEI Plus', 'MEI'), plano('me-pro', 'ME Pro', 'ME')],
     empresas: [], meis: [], emissoes_mensais: [],
@@ -97,6 +124,7 @@ beforeEach(() => {
       // Sem URL, a tela não sai da página: aqui só interessa o pedido.
       return Response.json({ url: '' })
     }
+    if (url.startsWith('https://api.stripe.com/v1/subscriptions') && !init?.method) return lerAssinaturas(new URL(url))
     throw new Error(`chamada inesperada: ${url}`)
   }))
   log = vi.spyOn(console, 'error').mockImplementation(() => {})
@@ -374,5 +402,207 @@ describe('consulta falha', () => {
     expect(resposta).toMatchObject({ status: 503, corpo: { error: 'INTERNAL_ERROR' } })
     expect(pedidos).toHaveLength(0)
     expect(JSON.stringify(log.mock.calls)).not.toContain('detalhe que não vai para o log')
+  })
+})
+
+// #383 — contratar com uma assinatura cobrando abriria uma segunda cobrança.
+describe('empresa que já assina', () => {
+  const MES = new Date().toISOString().slice(0, 7)
+  const linha = (extra: Linha = {}): Linha => ({
+    empresa_id: EMP_A, competencia: MES, total_emitidas: 3, renovacao_em: null,
+    stripe_subscription_id: 'sub_1', stripe_subscription_status: 'active',
+    planos: { nome: 'ME Start', emissoes_limite: 30 }, ...extra,
+  })
+  const umaME = (extra: Linha = {}) => { db.empresas = [empresa(EMP_A, 'ME', { stripe_customer_id: 'cus_a', ...extra })] }
+  const jaAssina = { status: 409, corpo: { error: 'ASSINATURA_ATIVA' } }
+
+  // O servidor confere com o Stripe: no banco a empresa ainda está sem assinatura.
+  const tipos: [string, string, string, () => void][] = [
+    ['MEI', 'mei-plus', USER, () => { db.meis = [mei({ stripe_customer_id: 'cus_a' })]; db.empresas = [empresa(USER, 'MEI')] }],
+    ['MEI antigo, sem linha em empresas', 'mei-plus', USER, () => { db.meis = [mei({ stripe_customer_id: 'cus_a' })] }],
+    ['ME', 'pro', EMP_A, () => umaME()],
+    ['EPP', 'pro', EMP_A, () => { db.empresas = [empresa(EMP_A, 'EPP', { stripe_customer_id: 'cus_a' })] }],
+  ]
+  describe.each(tipos)('%s', (_tipo, slug, _id, preparar) => {
+    beforeEach(preparar)
+
+    it.each(['active', 'trialing', 'past_due', 'unpaid', 'paused'])('assinatura %s: o servidor recusa', async status => {
+      noStripe = { cus_a: [{ id: 'sub_1', status }] }
+      await postar({ plano: slug })
+      expect(resposta).toMatchObject(jaAssina)
+      expect(resposta?.corpo.message).toContain('Nada foi cobrado agora.')
+      expect(pedidos).toHaveLength(0)
+    })
+
+    it.each(['canceled', 'incomplete_expired', 'incomplete'])('assinatura %s: pode contratar', async status => {
+      noStripe = { cus_a: [{ id: 'sub_1', status }] }
+      await postar({ plano: slug })
+      expect(pedidos).toHaveLength(1)
+    })
+
+    it('Stripe fora do ar: 503, não abre o checkout e o log não leva a mensagem dele', async () => {
+      noStripe = 'fora do ar'
+      await postar({ plano: slug })
+      expect(resposta).toMatchObject({ status: 503, corpo: { error: 'INTERNAL_ERROR' } })
+      expect(resposta?.corpo.message).toContain('conferir a assinatura')
+      expect(pedidos).toHaveLength(0)
+      expect(log).toHaveBeenCalledWith('[checkout] falha ao consultar a assinatura', { code: 'Stripe 500 api_error' })
+    })
+  })
+
+  it('assinatura no banco, sem o cliente gravado: confere a assinatura pelo id', async () => {
+    umaME({ stripe_customer_id: null })
+    db.emissoes_mensais = [linha({ competencia: '2026-01' })]
+    noStripe = { cus_sem_registro: [{ id: 'sub_1', status: 'active' }] }
+    await postar({ plano: 'pro' })
+    expect(consultas).toEqual(['subscriptions/sub_1'])
+    expect(resposta).toMatchObject(jaAssina)
+
+    noStripe = {}
+    await postar({ plano: 'pro' })
+    expect(resposta).toMatchObject({ status: 503 })
+    expect(pedidos).toHaveLength(0)
+  })
+
+  it('encerrada no Stripe e ainda ativa no banco: pode contratar', async () => {
+    umaME()
+    db.emissoes_mensais = [linha()]
+    noStripe = { cus_outro: [{ id: 'sub_1', status: 'canceled' }] }
+    await postar({ plano: 'pro' })
+    expect(consultas).toEqual(['subscriptions?customer=cus_a&limit=100', 'subscriptions/sub_1'])
+    expect(pedidos).toHaveLength(1)
+  })
+
+  it('nunca assinou: abre sem consultar o Stripe', async () => {
+    umaME({ stripe_customer_id: null })
+    await postar({ plano: 'pro' })
+    expect(consultas).toEqual([])
+    expect(pedidos).toHaveLength(1)
+  })
+
+  it('consulta da assinatura no banco fora do ar: 503 e não abre o checkout', async () => {
+    umaME()
+    foraDoAr = 'emissoes_mensais:stripe_subscription_id, stripe_subscription_status'
+    await postar({ plano: 'pro' })
+    expect(resposta).toMatchObject({ status: 503, corpo: { error: 'INTERNAL_ERROR' } })
+    expect(pedidos).toHaveLength(0)
+  })
+
+  it('a assinatura é de outra empresa da conta: não impede', async () => {
+    db.empresas = [empresa(EMP_A, 'ME', { stripe_customer_id: 'cus_a' }), empresa(EMP_B, 'ME', { stripe_customer_id: 'cus_a' })]
+    noStripe = { cus_a: [{ id: 'sub_1', status: 'active', metadata: { empresa_id: EMP_A } }] }
+    await postar({ plano: 'pro', empresa_id: EMP_A })
+    expect(resposta).toMatchObject(jaAssina)
+    await postar({ plano: 'pro', empresa_id: EMP_B })
+    expect(pedidos).toHaveLength(1)
+    expect(metadata().empresa_id).toBe(EMP_B)
+  })
+
+  it('MEI que virou ME: vale a assinatura do cliente antigo, e o checkout reaproveita o cliente', async () => {
+    db.meis = [mei({ stripe_customer_id: 'cus_mei' })]
+    db.empresas = [empresa(USER, 'ME')]
+    noStripe = { cus_mei: [{ id: 'sub_mei', status: 'active', metadata: { mei_id: USER } }] }
+    await postar({ plano: 'pro' })
+    expect(resposta).toMatchObject(jaAssina)
+
+    noStripe = {}
+    await postar({ plano: 'pro' })
+    expect(pedidos[0].get('customer')).toBe('cus_mei')
+  })
+
+  it('passa por todas as páginas do Stripe', async () => {
+    umaME()
+    const antigas = Array.from({ length: 100 }, (_, i) => ({ id: `sub_velha_${i}`, status: 'incomplete' }))
+    noStripe = { cus_a: [...antigas, { id: 'sub_1', status: 'active' }] }
+    await postar({ plano: 'pro' })
+    expect(resposta).toMatchObject(jaAssina)
+  })
+
+  it('cancelamento marcado: diz até quando vale, no horário de Brasília', async () => {
+    umaME()
+    const fim = Date.parse('2027-01-11T02:00:00Z') / 1000
+    noStripe = { cus_a: [{ id: 'sub_1', status: 'active', cancel_at: fim }] }
+    await postar({ plano: 'pro' })
+    expect(resposta).toMatchObject(jaAssina)
+    expect(resposta?.corpo.message).toContain('vale até 10/01/2027')
+
+    // Com outra sem data para acabar, é ela que impede.
+    noStripe = { cus_a: [{ id: 'sub_1', status: 'active', cancel_at: fim }, { id: 'sub_2', status: 'active' }] }
+    await postar({ plano: 'pro' })
+    expect(resposta?.corpo.message).not.toContain('vale até')
+  })
+
+  describe('tela', () => {
+    it.each([
+      ['deste mês', MES],
+      ['de um mês anterior, com a linha do mês sem a assinatura', '2026-01'],
+    ])('assinatura %s: explica, oferece o suporte e não mostra botão de contratar', async (_nome, competencia) => {
+      umaME()
+      db.emissoes_mensais = [linha({ competencia })]
+      if (competencia !== MES) {
+        db.emissoes_mensais.push(linha({ stripe_subscription_id: null, stripe_subscription_status: null, planos: null }))
+      }
+      await abrir()
+      expect(oferecidos()).toEqual([])
+      const aviso = screen.getByText('A empresa já tem uma assinatura. Para trocar de plano, fale com o suporte.')
+      expect(screen.getByText('Trocar de plano')).toBeTruthy()
+      expect(screen.getByRole('link', { name: /Gerenciar Plano/ })).toBeTruthy()
+      expect(document.body.textContent).not.toContain('Altere o plano')
+
+      const pedidosDeSuporte: unknown[] = []
+      const ouvir = (e: Event) => pedidosDeSuporte.push((e as CustomEvent).detail)
+      window.addEventListener('nf:abrir-suporte', ouvir)
+      await userEvent.click(within(aviso.parentElement!).getByRole('button', { name: 'Falar com o suporte' }))
+      window.removeEventListener('nf:abrir-suporte', ouvir)
+      expect(pedidosDeSuporte).toEqual([{ mensagem: 'Quero trocar o plano da minha assinatura.' }])
+    })
+
+    it('pagamento em atraso: pede para regularizar', async () => {
+      umaME()
+      db.emissoes_mensais = [linha({ stripe_subscription_status: 'past_due' })]
+      await abrir()
+      expect(oferecidos()).toEqual([])
+      expect(screen.getByText(/pagamento em atraso\. Regularize em Gerenciar assinatura/)).toBeTruthy()
+    })
+
+    it('duas ME: só a empresa que assina fica sem os botões', async () => {
+      db.empresas = [empresa(EMP_A, 'ME'), empresa(EMP_B, 'ME')]
+      db.emissoes_mensais = [linha()]
+      ativar(EMP_A)
+      await abrir()
+      expect(oferecidos()).toEqual([])
+      ativar(EMP_B)
+      await abrir()
+      expect(oferecidos()).toEqual(['Assinar ME Pro'])
+    })
+
+    it.each(['canceled', 'incomplete_expired'])('assinatura %s: mostra os planos', async status => {
+      umaME()
+      db.emissoes_mensais = [linha({ stripe_subscription_status: status, planos: { nome: 'Trial ME', emissoes_limite: 5 } })]
+      await abrir()
+      expect(oferecidos()).toEqual(['Assinar ME Pro'])
+      expect(screen.getByText('Escolha seu plano')).toBeTruthy()
+    })
+
+    it('consulta da assinatura falha: avisa e não oferece plano', async () => {
+      umaME()
+      foraDoAr = 'emissoes_mensais:stripe_subscription_id, stripe_subscription_status'
+      await abrir()
+      expect(screen.getByText('Não deu para conferir o seu plano agora')).toBeTruthy()
+      expect(oferecidos()).toEqual([])
+    })
+
+    it('o servidor recusa depois que a tela abriu: mostra o motivo e troca a confirmação pelo suporte', async () => {
+      umaME()
+      await abrir()
+      noStripe = { cus_a: [{ id: 'sub_1', status: 'active' }] }
+      await assinar('ME Pro')
+      const modal = screen.getByRole('dialog')
+      await waitFor(() => expect(modal.textContent).toContain('A empresa já tem uma assinatura.'))
+      expect(within(modal).queryByRole('button', { name: /Confirmar e ir ao pagamento/ })).toBeNull()
+      await userEvent.click(within(modal).getByRole('button', { name: 'Falar com o suporte' }))
+      expect(screen.queryByRole('dialog')).toBeNull()
+      expect(pedidos).toHaveLength(0)
+    })
   })
 })

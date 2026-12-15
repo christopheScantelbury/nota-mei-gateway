@@ -5,7 +5,8 @@ import type { SupabaseClient } from '@supabase/supabase-js'
 import FalarComSuporte from '@/components/dashboard/FalarComSuporte'
 import { createClient } from '@/lib/supabase/server'
 import { empresaDaTela } from '@/lib/empresa-da-tela'
-import { historicoDaEmpresa, planoDaEmpresa } from '@/lib/plano-da-empresa'
+import { historicoDaEmpresa, planoDaEmpresa, ultimaAssinatura } from '@/lib/plano-da-empresa'
+import { assinaturaCobra, explicarAssinatura } from '@/lib/stripe/assinatura'
 import FraseDaEmpresa from '@/components/dashboard/FraseDaEmpresa'
 import PlanoIndisponivel from '@/components/dashboard/PlanoIndisponivel'
 import UsageChart from '@/components/dashboard/UsageChart'
@@ -78,15 +79,16 @@ export default async function BillingPage() {
   const dono = { id: empresa.id, userId: user.id }
 
   // Parallel fetches
-  const [plano, historico6, tipo] = await Promise.all([
+  const [plano, historico6, tipo, ultima] = await Promise.all([
     planoDaEmpresa(supabase, dono),
     historicoDaEmpresa(supabase, dono, months6), // chart + history table
     tipoDaEmpresa(supabase, dono),
+    ultimaAssinatura(supabase, dono),
   ])
 
-  // Sem saber o plano ou o tipo da empresa, a tela não mostra uso nem oferece
+  // Sem saber o plano, a assinatura ou o tipo da empresa, a tela não mostra uso nem oferece
   // contratação: quem já assina poderia contratar de novo, ou ver o catálogo errado.
-  if (!plano || !tipo) {
+  if (!plano || !tipo || ultima.falhou) {
     return (
       <div className="p-4 sm:p-8 max-w-4xl">
         <h1 className="font-display text-3xl font-extrabold mb-8">Plano &amp; Faturamento</h1>
@@ -94,6 +96,11 @@ export default async function BillingPage() {
       </div>
     )
   }
+
+  // Contratar com uma assinatura cobrando abriria uma segunda cobrança. O servidor
+  // recusa; a tela já explica e leva ao suporte (#383).
+  const assinatura = assinaturaCobra(ultima.assinatura?.status) ? ultima.assinatura : null
+  const temAssinatura = !!(plano.assinaturaId || assinatura)
 
   // Os planos à venda são os do tipo da empresa da tela, a mesma que o checkout usa.
   const planosDisponiveis = await getBillingPlans(tipo === 'MEI')
@@ -167,11 +174,11 @@ export default async function BillingPage() {
       </div>
 
       {/* Portal button */}
-      {plano.assinaturaId && (
+      {temAssinatura && (
         <div className="rounded-xl border border-navy-600 p-5 mb-6 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
           <div>
             <p className="font-medium mb-0.5">Gerenciar assinatura</p>
-            <p className="text-sm text-text-2">Altere o plano, método de pagamento ou cancele.</p>
+            <p className="text-sm text-text-2">Troque o método de pagamento ou cancele.</p>
           </div>
           <a
             href="/api/billing/portal"
@@ -274,14 +281,23 @@ export default async function BillingPage() {
       )}
 
       {/* Stripe invoices — client component, loads async */}
-      {plano.assinaturaId && <InvoiceList key={empresa.id} />}
+      {temAssinatura && <InvoiceList key={empresa.id} />}
 
       {/* Plan cards */}
       <div className="mb-4" id="planos">
         <h2 className="font-display text-xl font-bold">
-          {plano.assinaturaId ? 'Alterar plano' : 'Escolha seu plano'}
+          {assinatura ? 'Trocar de plano' : 'Escolha seu plano'}
         </h2>
         <FraseDaEmpresa empresa={empresa} className="mt-1">Planos para</FraseDaEmpresa>
+        {assinatura && (
+          <div role="status" className="mt-3 rounded-xl border border-navy-600 bg-navy-700 p-5">
+            <p className="text-sm text-text-2">{explicarAssinatura(assinatura)}</p>
+            <FalarComSuporte
+              mensagem="Quero trocar o plano da minha assinatura."
+              className="mt-2 text-sm text-brand-cyan hover:underline font-medium"
+            />
+          </div>
+        )}
       </div>
       <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
         {planosDisponiveis.map((p) => {
@@ -305,7 +321,7 @@ export default async function BillingPage() {
               </div>
               <p className="text-2xl font-display font-extrabold">{p.price}</p>
               <p className="text-sm text-text-2">Até {p.limit.toLocaleString('pt-BR')} notas / mês</p>
-              {!isCurrent && (
+              {!isCurrent && !assinatura && (
                 <CheckoutModal
                   planName={p.name}
                   planPrice={p.price}

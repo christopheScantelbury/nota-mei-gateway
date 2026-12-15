@@ -2,6 +2,8 @@ import { NextRequest, NextResponse } from 'next/server'
 import type { SupabaseClient } from '@supabase/supabase-js'
 import { createClient } from '@/lib/supabase/server'
 import { empresaDaAcao, FORA_DA_CONTA, responderRecusa } from '@/lib/empresa-da-acao'
+import { ultimaAssinatura } from '@/lib/plano-da-empresa'
+import { assinaturaQueCobra, explicarAssinatura } from '@/lib/stripe/assinatura'
 
 // Mapeia o slug enviado pelo frontend → nome canônico armazenado em planos.nome.
 // Mantido em sync com apps/api/internal/billing/repository.go::slugToPlanoNome.
@@ -117,8 +119,13 @@ interface Contratante {
   kind:             'mei' | 'empresa'
   id:               string
   email:            string
+  /** cliente do Stripe usado no checkout, o mesmo que o portal abre */
   stripeCustomerId: string | null
+  /** todos os clientes do Stripe da empresa: quem passou de MEI para ME pode ter dois */
+  clientes:         (string | null | undefined)[]
   tipo:             string
+  /** tem linha em `empresas`; só o MEI antigo não tem */
+  temEmpresa:       boolean
 }
 
 /**
@@ -146,22 +153,29 @@ async function contratanteDaTela(
   if (error) return naoDeuParaConferir('a empresa', error.code)
   if (!empresa && escolha.empresaId) return responderRecusa(FORA_DA_CONTA)
 
+  // A linha de `meis` é da empresa que tem o id do usuário, inclusive a que passou de
+  // MEI para ME. Para as outras empresas da conta ela não conta.
+  const { data: mei, error: erroMei } = empresa && empresa.id !== userId
+    ? { data: null, error: null }
+    : await supabase
+      .from('meis')
+      .select('id, email, stripe_customer_id')
+      .eq('id', userId)
+      .maybeSingle<{ id: string; email: string; stripe_customer_id: string | null }>()
+  if (erroMei) return naoDeuParaConferir('o MEI', erroMei.code)
+
+  const clientes = [mei?.stripe_customer_id, empresa?.stripe_customer_id]
   if (empresa && !(empresa.tipo === 'MEI' && empresa.id === userId)) {
     return {
       kind:             'empresa',
       id:               empresa.id,
       email:            empresa.email,
-      stripeCustomerId: empresa.stripe_customer_id,
+      stripeCustomerId: empresa.stripe_customer_id || mei?.stripe_customer_id || null,
+      clientes,
       tipo:             empresa.tipo,
+      temEmpresa:       true,
     }
   }
-
-  const { data: mei, error: erroMei } = await supabase
-    .from('meis')
-    .select('id, email, stripe_customer_id')
-    .eq('id', userId)
-    .maybeSingle<{ id: string; email: string; stripe_customer_id: string | null }>()
-  if (erroMei) return naoDeuParaConferir('o MEI', erroMei.code)
   if (!mei && !empresa) {
     return NextResponse.json(
       { error: 'NO_ACCOUNT', message: 'Conta não encontrada — refaça login.' },
@@ -172,19 +186,45 @@ async function contratanteDaTela(
     kind:             'mei',
     id:               userId,
     email:            mei?.email ?? empresa?.email ?? '',
-    stripeCustomerId: mei?.stripe_customer_id ?? empresa?.stripe_customer_id ?? null,
+    stripeCustomerId: mei?.stripe_customer_id || empresa?.stripe_customer_id || null,
+    clientes,
     tipo:             'MEI',
+    temEmpresa:       !!empresa,
   }
 }
 
-function naoDeuParaConferir(consulta: 'a empresa' | 'o MEI' | 'o plano', codigo?: string): NextResponse {
+type Consulta = 'a empresa' | 'o MEI' | 'o plano' | 'a assinatura'
+
+function naoDeuParaConferir(consulta: Consulta, codigo?: string): NextResponse {
   console.error(`[checkout] falha ao consultar ${consulta}`, { code: codigo || 'sem código' })
   return NextResponse.json(
     {
       error:   'INTERNAL_ERROR',
-      message: `Não foi possível conferir ${consulta === 'o plano' ? consulta : 'a empresa'} agora. Nada foi enviado. Tente de novo em instantes.`,
+      message: `Não foi possível conferir ${consulta === 'o MEI' ? 'a empresa' : consulta} agora. Nada foi enviado. Tente de novo em instantes.`,
     },
     { status: 503 },
+  )
+}
+
+/**
+ * Trocar de plano por aqui criaria uma segunda cobrança, então quem já assina não abre
+ * outro checkout. Sem conseguir conferir, também não abre. null: pode contratar.
+ */
+async function recusarQuemJaAssina(supabase: SupabaseClient, owner: Contratante): Promise<NextResponse | null> {
+  const { falhou, assinatura: gravada } = await ultimaAssinatura(
+    supabase, { id: owner.temEmpresa ? owner.id : null, userId: owner.id },
+  )
+  if (falhou) return naoDeuParaConferir('a assinatura', 'banco')
+
+  let atual
+  try {
+    atual = await assinaturaQueCobra({ empresaId: owner.id, clientes: owner.clientes, gravada })
+  } catch (err) {
+    return naoDeuParaConferir('a assinatura', err instanceof Error ? err.message : undefined)
+  }
+  return atual && NextResponse.json(
+    { error: 'ASSINATURA_ATIVA', message: `${explicarAssinatura(atual)} Nada foi cobrado agora.` },
+    { status: 409 },
   )
 }
 
@@ -240,6 +280,9 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
       { status: 422 },
     )
   }
+
+  const recusa = await recusarQuemJaAssina(supabase, owner)
+  if (recusa) return recusa
 
   const baseUrl = process.env.NEXT_PUBLIC_API_URL
     ?.replace(/^https:\/\/api\./, 'https://www.')  // api.emitirnotafacil.com.br → www.
