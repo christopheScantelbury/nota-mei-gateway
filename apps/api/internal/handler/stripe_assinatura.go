@@ -104,7 +104,7 @@ func assinaturaVale(ctx context.Context, atual billing.AssinaturaAtual, sub *str
 	return !billing.AssinaturaCobra(outra.Status) || sub.Created > outra.Created, nil
 }
 
-// empresaDaAssinatura usa os dados gravados pelo checkout. Assinatura sem eles ainda
+// empresaDaAssinatura usa os dados gravados pelo checkout. Assinatura sem esses dados ainda
 // pode estar gravada numa empresa. uuid.Nil quer dizer que nenhuma foi achada.
 func (h *StripeWebhookHandler) empresaDaAssinatura(ctx context.Context, sub *stripelib.Subscription) (uuid.UUID, error) {
 	if dono := billing.DonoDaAssinatura(sub); dono != "" {

@@ -40,7 +40,7 @@ func BuscarAssinatura(ctx context.Context, id string) (*stripelib.Subscription, 
 	return subscription.Get(id, &stripelib.SubscriptionParams{Params: stripelib.Params{Context: ctx}})
 }
 
-// AssinaturaNaoExiste diz se o erro é o Stripe respondendo que não conhece a assinatura.
+// AssinaturaNaoExiste diz se o erro é a resposta do Stripe de que não conhece a assinatura.
 func AssinaturaNaoExiste(err error) bool {
 	var e *stripelib.Error
 	return errors.As(err, &e) && e.Code == stripelib.ErrorCodeResourceMissing
