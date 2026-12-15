@@ -10,21 +10,23 @@
 # Pré-requisito: variáveis de ambiente carregadas de ACESSOS.local.md:
 #   SUPABASE_SERVICE_ROLE_KEY
 #   DEV_ADMIN_TOKEN
+#   QA_EMAIL (e-mail da conta de teste)
+#   QA_EMPRESA_ID (id da empresa da conta de teste)
 #
 # Ou definir aqui (cuidado: não commitar):
 SUPABASE_SERVICE_ROLE_KEY="${SUPABASE_SERVICE_ROLE_KEY:-}"
 DEV_ADMIN_TOKEN="${DEV_ADMIN_TOKEN:-}"
 
-# Conta Alef (CNPJ 34488964000142) — única com cert A1 uploadado em prod.
-EMPRESA_ID="5a7353a4-add4-48a0-9843-718eb4f72680"
-EMAIL="christophescantelbury@gmail.com"
+# Conta de teste. O e-mail e o id da empresa vêm do ambiente.
+EMPRESA_ID="${QA_EMPRESA_ID:-}"
+EMAIL="${QA_EMAIL:-}"
 SUPABASE_REF="pzjvgtwnstfyangfwdom"
 APP_URL="https://www.emitirnotafacil.com.br"
 
 set -euo pipefail
 
-if [ -z "$SUPABASE_SERVICE_ROLE_KEY" ] || [ -z "$DEV_ADMIN_TOKEN" ]; then
-  echo "❌ Faltam credenciais. Exporte SUPABASE_SERVICE_ROLE_KEY e DEV_ADMIN_TOKEN" >&2
+if [ -z "$SUPABASE_SERVICE_ROLE_KEY" ] || [ -z "$DEV_ADMIN_TOKEN" ] || [ -z "$EMAIL" ] || [ -z "$EMPRESA_ID" ]; then
+  echo "❌ Faltam credenciais. Exporte SUPABASE_SERVICE_ROLE_KEY, DEV_ADMIN_TOKEN, QA_EMAIL e QA_EMPRESA_ID" >&2
   echo "   (valores em ACESSOS.local.md seções 2 e 9-ter)" >&2
   exit 1
 fi

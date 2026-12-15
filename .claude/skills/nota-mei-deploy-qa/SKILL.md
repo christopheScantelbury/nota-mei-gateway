@@ -97,7 +97,8 @@ echo "ok"
 ```bash
 SK=$(grep -m1 "^STRIPE_SECRET_KEY=sk_live" ACESSOS.local.md | sed -E 's/^STRIPE_SECRET_KEY=([^ ]+).*/\1/')
 SRK=$(sed -n '540p' ACESSOS.local.md | cut -d'=' -f2)
-STRIPE_SECRET_KEY=$SK SUPABASE_SERVICE_ROLE_KEY=$SRK node scripts/qa-upgrade-flow.mjs
+STRIPE_SECRET_KEY=$SK SUPABASE_SERVICE_ROLE_KEY=$SRK \
+QA_EMPRESA_ID=... QA_EMPRESA_ID_ME=... node scripts/qa-upgrade-flow.mjs
 ```
 
 **Resultado esperado: 54 ok / 0 fail.** Se falhar, NÃO prossiga pra UI — banco/Stripe estão fora de sync.
@@ -129,13 +130,13 @@ Cenários novos do pacote 2026-06-05:
 
 ```bash
 # Toggle persona + magic link automático
-SUPABASE_SERVICE_ROLE_KEY=... DEV_ADMIN_TOKEN=... ./scripts/qa-persona.sh me-sn
+SUPABASE_SERVICE_ROLE_KEY=... DEV_ADMIN_TOKEN=... QA_EMAIL=... QA_EMPRESA_ID=... ./scripts/qa-persona.sh me-sn
 
 # Magic link manual pra qualquer email
 curl -s -X POST https://www.emitirnotafacil.com.br/api/dev/magic-link \
   -H "Authorization: Bearer $DEV_ADMIN_TOKEN" \
   -H "Content-Type: application/json" \
-  -d '{"email":"contato@scantelburydevs.com.br"}'
+  -d '{"email":"conta-de-teste@example.com"}'
 ```
 
 Action_link retornado funciona em janela anônima (cookies novos). Se já tem sessão de outro user, limpar via DevTools console:
@@ -176,6 +177,9 @@ Sempre rodar smoke test depois pra confirmar que banco continua consistente.
 | `SUPABASE_SERVICE_ROLE_KEY` (eyJ...) | Queries server-side via REST |
 | `RAILWAY_TOKEN` (uuid) | GraphQL `backboard.railway.app/graphql/v2` |
 | `DEV_ADMIN_TOKEN` (hex64) | `/api/dev/magic-link` admin |
+| `QA_EMAIL` | E-mail da conta de teste usada por `scripts/qa-persona.sh` |
+| `QA_EMPRESA_ID` | Id da empresa da conta de teste (MEI), usado por `scripts/qa-persona.sh` e `scripts/qa-upgrade-flow.mjs` |
+| `QA_EMPRESA_ID_ME` | Id da empresa ME conferida por `scripts/qa-upgrade-flow.mjs` |
 | `SUPABASE_ACCESS_TOKEN` (sbp_...) | Management API (templates email, sessions config) |
 
 **Nunca** commit token. ACESSOS.local.md está no .gitignore.

@@ -9,7 +9,7 @@ import (
 
 // #278 — rejeição E0014 / após reenvio não pode virar REJEITADA se a NFS-e é desta DPS.
 
-const dpsAssinadaTeste = `<DPS xmlns="http://www.sped.fazenda.gov.br/nfse" versao="1.01"><infDPS Id="DPS130260322344889640001420000000000000000126"><dhEmi>2026-11-04T12:40:00-03:00</dhEmi></infDPS></DPS>`
+const dpsAssinadaTeste = `<DPS xmlns="http://www.sped.fazenda.gov.br/nfse" versao="1.01"><infDPS Id="DPS355030822112223330001810000000000000000126"><dhEmi>2026-11-04T12:40:00-03:00</dhEmi></infDPS></DPS>`
 
 func nfseComDhEmi(dh string) string {
 	return `<NFSe xmlns="http://www.sped.fazenda.gov.br/nfse" versao="1.01"><infNFSe Id="NFS1"><dhProc>2026-11-04T12:40:05-03:00</dhProc><DPS><infDPS><dhEmi>` + dh + `</dhEmi></infDPS></DPS></infNFSe></NFSe>`
@@ -48,7 +48,7 @@ func TestDPSPodeTerSidoProcessada(t *testing.T) {
 }
 
 func TestRecuperarDPSProcessada(t *testing.T) {
-	chave := "13026032234488964000142000000000000126056414682885"
+	chave := "35503082211222333000181000000000000126051234567893"
 	ctx := context.Background()
 
 	t.Run("NFS-e desta DPS → autoriza com XML oficial", func(t *testing.T) {

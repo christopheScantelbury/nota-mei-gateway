@@ -16,10 +16,10 @@ import (
 )
 
 const xmlNFSeTeste = `<?xml version="1.0" encoding="utf-8"?>
-<NFSe versao="1.01" xmlns="http://www.sped.fazenda.gov.br/nfse"><infNFSe Id="NFS13026032234488964000142000000000000126056414682885"><nNFSe>1</nNFSe></infNFSe></NFSe>`
+<NFSe versao="1.01" xmlns="http://www.sped.fazenda.gov.br/nfse"><infNFSe Id="NFS35503082211222333000181000000000000126051234567893"><nNFSe>1</nNFSe></infNFSe></NFSe>`
 
 const xmlDPSTeste = `<?xml version="1.0" encoding="utf-8"?>
-<DPS versao="1.01" xmlns="http://www.sped.fazenda.gov.br/nfse"><infDPS Id="DPS130260322344889640001420000000000000001"/></DPS>`
+<DPS versao="1.01" xmlns="http://www.sped.fazenda.gov.br/nfse"><infDPS Id="DPS355030822112223330001810000000000000001"/></DPS>`
 
 func gzB64(t *testing.T, s string) string {
 	t.Helper()
@@ -38,7 +38,7 @@ func TestValidarXMLNFSe(t *testing.T) {
 		t.Fatal("DPS aceita como NFS-e")
 	}
 	// O que ia para xml_retorno antes do #275: o Id, não um XML.
-	if EhXMLNFSe("NFS13026032234488964000142000000000000126056414682885") {
+	if EhXMLNFSe("NFS35503082211222333000181000000000000126051234567893") {
 		t.Fatal("Id da NFS-e aceito como XML")
 	}
 	if EhXMLNFSe("") {
@@ -48,7 +48,7 @@ func TestValidarXMLNFSe(t *testing.T) {
 
 func TestParseConsultaNFSeResponse(t *testing.T) {
 	body, _ := json.Marshal(map[string]any{
-		"chaveAcesso":    "13026032234488964000142000000000000126056414682885",
+		"chaveAcesso":    "35503082211222333000181000000000000126051234567893",
 		"nfseXmlGZipB64": gzB64(t, xmlNFSeTeste),
 	})
 	doc, err := parseConsultaNFSeResponse(200, body)

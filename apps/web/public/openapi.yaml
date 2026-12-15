@@ -146,7 +146,7 @@ paths:
               example:
                 nota_id: "550e8400-e29b-41d4-a716-446655440000"
                 status: AUTORIZADA
-                chave_acesso: "13026032234488964000142000000000000126056414682885"
+                chave_acesso: "35503082211222333000181000000000000126051234567893"
                 idempotent_replay: true
         "201":
           description: Nota autorizada pela Receita na hora
@@ -157,7 +157,7 @@ paths:
               example:
                 nota_id: "550e8400-e29b-41d4-a716-446655440000"
                 status: AUTORIZADA
-                chave_acesso: "13026032234488964000142000000000000126056414682885"
+                chave_acesso: "35503082211222333000181000000000000126051234567893"
                 regime_tributario: SIMPLES_NACIONAL
                 iss_retido: false
                 valor_iss: 70.00
