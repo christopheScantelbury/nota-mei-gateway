@@ -4,6 +4,7 @@ import (
 	"crypto"
 	"crypto/x509"
 	"encoding/asn1"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -24,6 +25,13 @@ type A1 struct {
 	ValidoAte time.Time
 }
 
+// Vencido diz se a validade já passou. No último dia, até a hora do vencimento, ainda vale.
+func (a A1) Vencido(agora time.Time) bool { return agora.After(a.ValidoAte) }
+
+// ErrChaveSemCertificado indica que a chave privada do arquivo não é a de nenhum dos
+// certificados dele: a assinatura feita com esse par não seria válida.
+var ErrChaveSemCertificado = errors.New("a chave privada não corresponde a nenhum certificado do arquivo")
+
 // LerA1 abre o PFX em memória e devolve o CNPJ e a validade do certificado do titular.
 // A chave privada não sai daqui.
 func LerA1(pfx []byte, senha string) (A1, error) {
@@ -36,6 +44,7 @@ func LerA1(pfx []byte, senha string) (A1, error) {
 
 // abrirPFX devolve a chave privada e os certificados do arquivo, o do titular na frente.
 // A biblioteca supõe que ele é o primeiro, mas alguns arquivos trazem a cadeia antes.
+// Sem um certificado que corresponda à chave, devolve ErrChaveSemCertificado.
 func abrirPFX(pfx []byte, senha string) (chave any, certs []*x509.Certificate, err error) {
 	chave, primeiro, demais, err := pkcs12.DecodeChain(pfx, senha)
 	if err != nil {
@@ -44,17 +53,18 @@ func abrirPFX(pfx []byte, senha string) (chave any, certs []*x509.Certificate, e
 	certs = append([]*x509.Certificate{primeiro}, demais...)
 	privada, ok := chave.(crypto.Signer)
 	if !ok {
-		return chave, certs, nil
+		return nil, nil, ErrChaveSemCertificado
 	}
 	publica, ok := privada.Public().(interface{ Equal(crypto.PublicKey) bool })
 	if !ok {
-		return chave, certs, nil
+		return nil, nil, ErrChaveSemCertificado
 	}
-	if i := slices.IndexFunc(certs, func(c *x509.Certificate) bool { return publica.Equal(c.PublicKey) }); i > 0 {
-		titular := certs[i]
-		certs = slices.Insert(slices.Delete(certs, i, i+1), 0, titular)
+	i := slices.IndexFunc(certs, func(c *x509.Certificate) bool { return publica.Equal(c.PublicKey) })
+	if i < 0 {
+		return nil, nil, ErrChaveSemCertificado
 	}
-	return chave, certs, nil
+	titular := certs[i]
+	return chave, slices.Insert(slices.Delete(certs, i, i+1), 0, titular), nil
 }
 
 // MesmaEmpresa diz se os dois CNPJs têm a mesma raiz (8 primeiras posições): a NFS-e

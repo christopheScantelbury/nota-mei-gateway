@@ -3,11 +3,13 @@ package cert
 import (
 	"bytes"
 	"context"
+	"crypto/ecdh"
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/asn1"
+	"errors"
 	"math/big"
 	"testing"
 	"time"
@@ -114,27 +116,30 @@ func TestLerA1(t *testing.T) {
 	}
 }
 
+// parDeTeste gera uma chave RSA e o certificado dela.
+func parDeTeste(t *testing.T, cn string) (*rsa.PrivateKey, *x509.Certificate) {
+	t.Helper()
+	chave, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	modelo := &x509.Certificate{SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: cn},
+		NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(time.Hour)}
+	der, err := x509.CreateCertificate(rand.Reader, modelo, modelo, &chave.PublicKey, chave)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c, err := x509.ParseCertificate(der)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return chave, c
+}
+
 // Alguns arquivos trazem a cadeia antes do certificado do titular.
 func TestLerA1_CadeiaAntesDoTitular(t *testing.T) {
-	novo := func(cn string) (*rsa.PrivateKey, *x509.Certificate) {
-		chave, err := rsa.GenerateKey(rand.Reader, 2048)
-		if err != nil {
-			t.Fatal(err)
-		}
-		modelo := &x509.Certificate{SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: cn},
-			NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(time.Hour)}
-		der, err := x509.CreateCertificate(rand.Reader, modelo, modelo, &chave.PublicKey, chave)
-		if err != nil {
-			t.Fatal(err)
-		}
-		c, err := x509.ParseCertificate(der)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return chave, c
-	}
-	_, ac := novo("AC DE TESTE")
-	chave, titular := novo("TESTE:11222333000181")
+	_, ac := parDeTeste(t, "AC DE TESTE")
+	chave, titular := parDeTeste(t, "TESTE:11222333000181")
 	pfx, err := pkcs12.Modern.Encode(chave, ac, []*x509.Certificate{titular}, "s3nha")
 	if err != nil {
 		t.Fatal(err)
@@ -160,6 +165,66 @@ func TestLerA1_CadeiaAntesDoTitular(t *testing.T) {
 		t.Error("o primeiro certificado guardado não é o do titular")
 	}
 }
+
+// Sem um certificado que corresponda à chave, o arquivo é recusado na leitura e ao guardar.
+func TestLerA1_ChaveSemCertificado(t *testing.T) {
+	_, titular := parDeTeste(t, "TESTE:11222333000181")
+	_, ac := parDeTeste(t, "AC DE TESTE")
+	outra, _ := parDeTeste(t, "TESTE:11222333000181")
+	semAssinatura, err := ecdh.X25519().GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for caso, c := range map[string]struct {
+		chave  any
+		cadeia []*x509.Certificate
+	}{
+		"chave de outro certificado":             {outra, nil},
+		"chave de outro certificado, com cadeia": {outra, []*x509.Certificate{ac}},
+		"chave que não assina":                   {semAssinatura, nil},
+	} {
+		t.Run(caso, func(t *testing.T) {
+			pfx, err := pkcs12.Modern.Encode(c.chave, titular, c.cadeia, "s3nha")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if lido, err := LerA1(pfx, "s3nha"); !errors.Is(err, ErrChaveSemCertificado) {
+				t.Errorf("LerA1 = %+v, %v; quero ErrChaveSemCertificado", lido, err)
+			}
+			db := &fakeDB{rows: map[string][]byte{}}
+			p, err := NewDBProvider(db, testKey(t))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := p.StoreCert(context.Background(), "x", pfx, "s3nha"); !errors.Is(err, ErrChaveSemCertificado) {
+				t.Errorf("StoreCert = %v, quero ErrChaveSemCertificado", err)
+			}
+			if len(db.rows) != 0 {
+				t.Errorf("%d certificado(s) guardado(s), quero nenhum", len(db.rows))
+			}
+		})
+	}
+}
+
+func TestA1_Vencido(t *testing.T) {
+	a1 := A1{ValidoAte: time.Date(2026, 12, 15, 23, 59, 59, 0, horaDeTeste)}
+	for _, c := range []struct {
+		caso  string
+		agora time.Time
+		quer  bool
+	}{
+		{"na véspera", time.Date(2026, 12, 14, 12, 0, 0, 0, horaDeTeste), false},
+		{"no começo do último dia", time.Date(2026, 12, 15, 0, 0, 0, 0, horaDeTeste), false},
+		{"no último segundo", a1.ValidoAte, false},
+		{"no dia seguinte", time.Date(2026, 12, 16, 0, 0, 0, 0, horaDeTeste), true},
+	} {
+		if got := a1.Vencido(c.agora); got != c.quer {
+			t.Errorf("%s: Vencido = %v, quero %v", c.caso, got, c.quer)
+		}
+	}
+}
+
+var horaDeTeste = time.FixedZone("BRT", -3*60*60)
 
 func TestMesmaEmpresa(t *testing.T) {
 	casos := []struct {

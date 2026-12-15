@@ -48,9 +48,10 @@ func limparEmpresaAtiva(t *testing.T, db *supabase.Client) {
 
 // cofreFalso devolve sempre um certificado vazio e anota de qual empresa era.
 type cofreFalso struct {
-	mu     sync.Mutex
-	arns   []string
-	envios []string // destino de cada certificado enviado, na ordem
+	mu       sync.Mutex
+	arns     []string
+	envios   []string // destino de cada certificado enviado, na ordem
+	apagados []string
 }
 
 func (f *cofreFalso) GetCert(_ context.Context, arn string) (*tls.Certificate, error) {
@@ -78,6 +79,13 @@ func (f *cofreFalso) StoreCert(_ context.Context, nome string, _ []byte, _ strin
 
 func (f *cofreFalso) UpdateCert(_ context.Context, arn string, _ []byte, _ string) error {
 	f.anotarEnvio(arn)
+	return nil
+}
+
+func (f *cofreFalso) DeleteCert(_ context.Context, arn string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.apagados = append(f.apagados, arn)
 	return nil
 }
 
@@ -637,6 +645,11 @@ func TestEmpresaAtiva_IsolamentoEntreContas(t *testing.T) {
 // enviarCertificado manda um certificado do CNPJ informado.
 func (c *cenario) enviarCertificado(caminho, token, cnpj string) (int, string) {
 	c.t.Helper()
+	return c.enviarPFX(caminho, token, pfxDeTeste(c.t, cnpj, 24*time.Hour))
+}
+
+func (c *cenario) enviarPFX(caminho, token string, pfx []byte) (int, string) {
+	c.t.Helper()
 	var corpo bytes.Buffer
 	form := multipart.NewWriter(&corpo)
 	_ = form.WriteField("senha_certificado", senhaPFX)
@@ -644,7 +657,7 @@ func (c *cenario) enviarCertificado(caminho, token, cnpj string) (int, string) {
 	if err != nil {
 		c.t.Fatalf("montar formulário: %v", err)
 	}
-	_, _ = arquivo.Write(pfxDeTeste(c.t, cnpj, 24*time.Hour))
+	_, _ = arquivo.Write(pfx)
 	_ = form.Close()
 	return c.enviar(http.MethodPost, caminho, token, form.FormDataContentType(), &corpo)
 }
@@ -693,6 +706,47 @@ func TestEmpresaAtiva_CertificadoNaEmpresaEscolhida(t *testing.T) {
 	for _, e := range []empresaTeste{mei, me} {
 		status, corpo := c.chamar(http.MethodPost, rota(e, "/nfse"), sessaoDe(usuario), pedidoDeNota())
 		c.exigirNotaDe(status, corpo, e)
+	}
+}
+
+// Par de chave incompatível e certificado vencido são recusados para MEI, ME e EPP, nas
+// duas rotas de envio, sem mexer no que a empresa já tem.
+func TestEmpresaAtiva_CertificadoRecusado(t *testing.T) {
+	c := novoCenario(t)
+	contaMEI, contaME, contaEPP := c.novoUsuario("recusado-mei"), c.novoUsuario("recusado-me"), c.novoUsuario("recusado-epp")
+	const atual = "arn:teste:atual"
+	for tipo, conta := range map[string]struct {
+		usuario uuid.UUID
+		empresa empresaTeste
+	}{
+		"MEI": {contaMEI, c.novoMEI(contaMEI, "Empresa MEI", "99999999999903")},
+		"ME":  {contaME, c.novaME(contaME, "Empresa ME", "88888888888804")},
+		"EPP": {contaEPP, c.inserirEmpresa(uuid.New(), contaEPP, "EPP", "LUCRO_PRESUMIDO", "Empresa EPP", "99999999999905")},
+	} {
+		e := conta.empresa
+		for _, ref := range []any{nil, atual} {
+			executar(t, c.db, `UPDATE empresas SET cert_secret_arn = $2 WHERE id = $1`, e.id, ref)
+			executar(t, c.db, `UPDATE meis SET cert_secret_arn = $2 WHERE id = $1`, e.id, ref)
+			for _, rota := range []string{"/v1/auth/certificate", "/v1/empresas/" + e.id.String() + "/certificate"} {
+				for codigo, pfx := range map[string][]byte{
+					"INVALID_CERTIFICATE": pfxParTrocado(t, e.cnpj),
+					"CERTIFICADO_VENCIDO": pfxDeTeste(t, e.cnpj, -time.Minute),
+				} {
+					status, corpo := c.enviarPFX(rota, sessaoDe(conta.usuario), pfx)
+					if status != http.StatusUnprocessableEntity || !strings.Contains(corpo, codigo) {
+						t.Errorf("%s, atual=%v, %s: status = %d, quero 422 %s; corpo=%s", tipo, ref, rota, status, codigo, corpo)
+					}
+				}
+			}
+			if n := contar(t, c.db, `SELECT COUNT(*) FROM (
+					SELECT cert_secret_arn FROM empresas WHERE id = $1 UNION ALL SELECT cert_secret_arn FROM meis WHERE id = $1
+				) l WHERE l.cert_secret_arn IS DISTINCT FROM $2`, e.id, ref); n != 0 {
+				t.Errorf("%s, atual=%v: a recusa mudou o certificado da conta", tipo, ref)
+			}
+		}
+	}
+	if enviados, apagados := c.cofre.enviados(), c.cofre.apagados; len(enviados)+len(apagados) != 0 {
+		t.Errorf("guardados = %v e apagados = %v, quero nenhum", enviados, apagados)
 	}
 }
 

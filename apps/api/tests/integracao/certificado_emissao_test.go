@@ -307,3 +307,51 @@ func TestCertificado_Titular(t *testing.T) {
 		}
 	}
 }
+
+// Par de chave incompatível e certificado vencido são recusados sem mexer na conta: no
+// cadastro, com a chave ainda não ativada, e depois, pela conta e pela chave. No último
+// dia de validade, o certificado ainda é aceito.
+func TestCertificado_ParIncompativelOuVencido(t *testing.T) {
+	s := novoCenarioChave(t)
+	conta, chave, codigo := s.cadastro(t)
+	dia := func(validade time.Duration) string {
+		return time.Now().Add(validade).In(time.FixedZone("BRT", -3*60*60)).Format("02/01/2006")
+	}
+	recusados := func(momento string, credenciais ...string) {
+		t.Helper()
+		antes, validade := s.certificado(t, conta)
+		guardados := s.guardados(t, conta)
+		const vencido = -48 * time.Hour
+		for _, credencial := range credenciais {
+			for _, c := range []struct {
+				codigo, texto string
+				pfx           []byte
+			}{
+				{"INVALID_CERTIFICATE", "O arquivo está inválido ou incompleto", pfxParTrocado(t, cnpjTeste)},
+				{"CERTIFICADO_VENCIDO", "Este certificado venceu em " + dia(vencido), pfxDeTeste(t, cnpjTeste, vencido)},
+			} {
+				status, corpo := s.enviarCert(t, credencial, c.pfx)
+				if status != http.StatusUnprocessableEntity || corpo["error"] != c.codigo {
+					t.Errorf("%s: %d %v, quero 422 %s", momento, status, corpo, c.codigo)
+				}
+				if texto, _ := corpo["message"].(string); !strings.HasPrefix(texto, c.texto) {
+					t.Errorf("%s: mensagem = %q, quero que comece com %q", momento, texto, c.texto)
+				}
+			}
+		}
+		if ref, v := s.certificado(t, conta); ref != antes || !v.Equal(validade) || s.guardados(t, conta) != guardados {
+			t.Errorf("%s: a recusa mexeu na conta: %q até %v, %d guardados", momento, ref, v, s.guardados(t, conta))
+		}
+	}
+
+	recusados("no cadastro", chave, conta.String())
+	if status, corpo := s.enviarCert(t, chave, pfxDeTeste(t, cnpjTeste, 5*time.Minute)); status != http.StatusCreated {
+		t.Fatalf("certificado no último dia = %d %v, quero 201", status, corpo)
+	}
+	if status, erro := s.ativar(t, codigo); status != http.StatusOK {
+		t.Fatalf("ativar = %d %v", status, erro)
+	}
+	recusados("com certificado ativo", chave, conta.String())
+	_, validade := s.certificado(t, conta)
+	s.emitir(t, conta.String(), validade)
+}

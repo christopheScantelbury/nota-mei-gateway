@@ -88,6 +88,18 @@ export default function ErrosPage() {
       fix: 'Envie o e-CNPJ A1 (.pfx) da empresa, da matriz ou de uma filial: os 8 primeiros caracteres do CNPJ têm de ser os mesmos.',
     },
     {
+      code: 'CERTIFICADO_VENCIDO',
+      http: 422,
+      desc: 'O certificado enviado já venceu; a mensagem traz a data. Ele não foi guardado, e o atual continua como está.',
+      fix: 'Envie um e-CNPJ A1 (.pfx) dentro da validade. No último dia, ele ainda é aceito.',
+    },
+    {
+      code: 'INVALID_CERTIFICATE',
+      http: 422,
+      desc: 'O arquivo não abriu com a senha enviada, ou a chave privada dele não corresponde ao certificado. Ele não foi guardado.',
+      fix: 'Confira a senha. Se ela está certa, exporte de novo o e-CNPJ A1 (.pfx) com a chave privada.',
+    },
+    {
       code: 'INSCRICAO_MUNICIPAL_OBRIGATORIA',
       http: 422,
       desc: 'ME/EPP sem Inscrição Municipal cadastrada — a Receita rejeitaria a nota.',

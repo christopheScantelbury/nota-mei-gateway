@@ -54,7 +54,7 @@ func (h *CertificateHandler) Renew(c *fiber.Ctx) error {
 	if mei == nil && empresa == nil {
 		return c.Status(fiber.StatusUnauthorized).JSON(fiber.Map{
 			"error":      "INVALID_API_KEY",
-			"message":    "não autenticado",
+			"message":    "Não autenticado",
 			"request_id": c.Locals("request_id"),
 		})
 	}
@@ -64,7 +64,7 @@ func (h *CertificateHandler) Renew(c *fiber.Ctx) error {
 	if err != nil {
 		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{
 			"error":      "VALIDATION_ERROR",
-			"message":    "requisição deve ser multipart/form-data",
+			"message":    "Requisição deve ser multipart/form-data",
 			"request_id": c.Locals("request_id"),
 		})
 	}
@@ -74,7 +74,7 @@ func (h *CertificateHandler) Renew(c *fiber.Ctx) error {
 	if len(passwords) == 0 || passwords[0] == "" {
 		return c.Status(fiber.StatusUnprocessableEntity).JSON(fiber.Map{
 			"error":      "VALIDATION_ERROR",
-			"message":    "senha_certificado é obrigatória",
+			"message":    "A senha do certificado (senha_certificado) é obrigatória",
 			"request_id": c.Locals("request_id"),
 		})
 	}
@@ -85,7 +85,7 @@ func (h *CertificateHandler) Renew(c *fiber.Ctx) error {
 	if len(files) == 0 {
 		return c.Status(fiber.StatusUnprocessableEntity).JSON(fiber.Map{
 			"error":      "VALIDATION_ERROR",
-			"message":    "certificado é obrigatório",
+			"message":    "Certificado é obrigatório",
 			"request_id": c.Locals("request_id"),
 		})
 	}
@@ -93,7 +93,7 @@ func (h *CertificateHandler) Renew(c *fiber.Ctx) error {
 	if fh.Size > 10<<20 { // 10 MB guard
 		return c.Status(fiber.StatusRequestEntityTooLarge).JSON(fiber.Map{
 			"error":      "VALIDATION_ERROR",
-			"message":    "certificado excede o tamanho máximo de 10 MB",
+			"message":    "Certificado excede o tamanho máximo de 10 MB",
 			"request_id": c.Locals("request_id"),
 		})
 	}
@@ -102,7 +102,7 @@ func (h *CertificateHandler) Renew(c *fiber.Ctx) error {
 	if err != nil {
 		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{
 			"error":      "INTERNAL_ERROR",
-			"message":    "não foi possível ler o arquivo",
+			"message":    "Não foi possível ler o arquivo",
 			"request_id": c.Locals("request_id"),
 		})
 	}
@@ -112,7 +112,7 @@ func (h *CertificateHandler) Renew(c *fiber.Ctx) error {
 	if err != nil {
 		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{
 			"error":      "INTERNAL_ERROR",
-			"message":    "não foi possível ler o arquivo",
+			"message":    "Não foi possível ler o arquivo",
 			"request_id": c.Locals("request_id"),
 		})
 	}
@@ -138,18 +138,28 @@ func (h *CertificateHandler) Renew(c *fiber.Ctx) error {
 		return auth.RecusarChavePendente(c)
 	}
 
-	// ── 3. Conferir o titular ────────────────────────────────────────────────
+	// ── 3. Conferir o certificado ─────────────────────────────────────────────
 	a1, err := cert.LerA1(pfxData, password)
+	if errors.Is(err, cert.ErrChaveSemCertificado) {
+		return recusarCertificado(c, "INVALID_CERTIFICATE",
+			"O arquivo está inválido ou incompleto: a chave privada não corresponde ao certificado. "+
+				"Exporte de novo o e-CNPJ A1 com a chave privada e envie outra vez")
+	}
 	if err != nil {
-		return recusarCertificado(c, "INVALID_CERTIFICATE", "certificado inválido ou senha incorreta: "+err.Error())
+		return recusarCertificado(c, "INVALID_CERTIFICATE", "Certificado inválido ou senha incorreta: "+err.Error())
 	}
 	if a1.CNPJ == "" {
 		return recusarCertificado(c, "CERTIFICADO_SEM_CNPJ",
-			"este certificado não traz um CNPJ. Envie o e-CNPJ A1 da empresa "+nome)
+			"Este certificado não traz um CNPJ. Envie o e-CNPJ A1 da empresa "+nome)
 	}
 	if !cert.MesmaEmpresa(a1.CNPJ, cnpj) {
 		return recusarCertificado(c, "CERTIFICADO_DE_OUTRO_CNPJ",
-			"este certificado é de outro CNPJ. Envie o e-CNPJ A1 da empresa "+nome+" (matriz ou filial)")
+			"Este certificado é de outro CNPJ. Envie o e-CNPJ A1 da empresa "+nome+" (matriz ou filial)")
+	}
+	if a1.Vencido(time.Now()) {
+		return recusarCertificado(c, "CERTIFICADO_VENCIDO",
+			"Este certificado venceu em "+a1.ValidoAte.In(horaDeBrasilia).Format("02/01/2006")+
+				". Envie um e-CNPJ A1 da empresa "+nome+" que esteja dentro da validade")
 	}
 
 	// ── 4. Guardar e trocar ──────────────────────────────────────────────────
@@ -158,12 +168,12 @@ func (h *CertificateHandler) Renew(c *fiber.Ctx) error {
 	ref, err := h.certProvider.StoreCert(c.Context(), prefixo+contaID.String()+"/"+uuid.NewString(), pfxData, password)
 	if err != nil {
 		if isCertParseError(err) {
-			return recusarCertificado(c, "INVALID_CERTIFICATE", "certificado inválido ou senha incorreta: "+err.Error())
+			return recusarCertificado(c, "INVALID_CERTIFICATE", "Certificado inválido ou senha incorreta: "+err.Error())
 		}
 		log.Ctx(c.Context()).Error().Err(err).Str("conta_id", contaID.String()).Msg("certificado não foi guardado")
 		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{
 			"error":      "INTERNAL_ERROR",
-			"message":    "não foi possível armazenar o certificado",
+			"message":    "Não foi possível armazenar o certificado",
 			"request_id": c.Locals("request_id"),
 		})
 	}
@@ -177,7 +187,7 @@ func (h *CertificateHandler) Renew(c *fiber.Ctx) error {
 		log.Ctx(c.Context()).Error().Err(err).Str("conta_id", contaID.String()).Msg("certificado não foi gravado na conta")
 		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{
 			"error":      "INTERNAL_ERROR",
-			"message":    "não foi possível salvar o certificado; tente novamente",
+			"message":    "Não foi possível salvar o certificado; tente novamente",
 			"request_id": c.Locals("request_id"),
 		})
 	}
@@ -192,6 +202,9 @@ func (h *CertificateHandler) Renew(c *fiber.Ctx) error {
 	}
 	return c.Status(fiber.StatusCreated).JSON(fiber.Map{"mensagem": "Certificado cadastrado com sucesso"})
 }
+
+// horaDeBrasilia é fixa porque o Brasil não tem horário de verão desde 2019.
+var horaDeBrasilia = time.FixedZone("BRT", -3*60*60)
 
 func recusarCertificado(c *fiber.Ctx, codigo, mensagem string) error {
 	return c.Status(fiber.StatusUnprocessableEntity).JSON(fiber.Map{
