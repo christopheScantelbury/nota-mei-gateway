@@ -8,6 +8,7 @@ import (
 	"crypto/tls"
 	"encoding/json"
 	"io"
+	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -19,9 +20,11 @@ import (
 	"github.com/christopheScantelbury/nota-mei-gateway/api/internal/document"
 	"github.com/christopheScantelbury/nota-mei-gateway/api/internal/handler"
 	"github.com/christopheScantelbury/nota-mei-gateway/api/internal/nfse"
+	"github.com/christopheScantelbury/nota-mei-gateway/api/pkg/email"
 	"github.com/christopheScantelbury/nota-mei-gateway/api/pkg/supabase"
 	"github.com/gofiber/fiber/v2"
 	"github.com/google/uuid"
+	"github.com/rs/zerolog"
 )
 
 // Em conta com várias empresas, a nota tem de sair pela empresa ativa no painel
@@ -64,12 +67,33 @@ func (f *cofreFalso) ultimo() string {
 	return f.arns[len(f.arns)-1]
 }
 
+// StoreCert e UpdateCert só aparecem no teste de upload; o endereço devolvido
+// repete o nome pedido, que traz o id da empresa.
+func (f *cofreFalso) StoreCert(_ context.Context, nome string, _ []byte, _ string) (string, error) {
+	return "arn:novo:" + nome, nil
+}
+
+func (f *cofreFalso) UpdateCert(context.Context, string, []byte, string) error { return nil }
+
 // cenario é uma API completa com banco próprio para o teste.
 type cenario struct {
 	t     *testing.T
 	db    *supabase.Client
 	app   *fiber.App
 	cofre *cofreFalso
+
+	mu       sync.Mutex
+	eventos  []string // chaves canceladas na Receita falsa
+	assuntos []string // assuntos dos e-mails enviados
+}
+
+func (c *cenario) ultimo(lista *[]string) string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if len(*lista) == 0 {
+		return ""
+	}
+	return (*lista)[len(*lista)-1]
 }
 
 // sessaoDe é o token de login que o Supabase Auth falso reconhece.
@@ -92,15 +116,52 @@ func novoCenario(t *testing.T) *cenario {
 	t.Cleanup(supabaseAuth.Close)
 
 	c := &cenario{t: t, db: db, app: fiber.New(), cofre: &cofreFalso{}}
+
+	receita := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/eventos"):
+			c.mu.Lock()
+			c.eventos = append(c.eventos, strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/nfse/"), "/eventos"))
+			c.mu.Unlock()
+			w.WriteHeader(http.StatusCreated)
+			_, _ = io.WriteString(w, `{}`)
+		case strings.HasPrefix(r.URL.Path, "/danfse/"):
+			w.Header().Set("Content-Type", "application/pdf")
+			_, _ = io.WriteString(w, "%PDF-1.4 teste")
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	t.Cleanup(receita.Close)
+
+	correio := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		var msg struct {
+			Subject string `json:"subject"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&msg)
+		c.mu.Lock()
+		c.assuntos = append(c.assuntos, msg.Subject)
+		c.mu.Unlock()
+	}))
+	t.Cleanup(correio.Close)
+
 	authRepo := auth.NewRepository(db)
+	emails := email.NewService(
+		email.New("", "", "", "", "Teste <teste@example.com>").WithRelay(correio.URL, "segredo-de-teste"), zerolog.Nop())
 	notas := handler.NewNFSeHandler(
-		nfse.NewNotaRepository(db), nfse.NewAdapter("http://127.0.0.1:1"),
+		nfse.NewNotaRepository(db), nfse.NewAdapter(receita.URL),
 		document.NewBuilder(), document.NewDPSBuilder(), document.NoopSigner{}, c.cofre,
 		billing.NewRepository(db), nil, nil, "http://localhost", "segredo-de-teste",
-	).WithAuthRepo(authRepo).WithDevMode()
+	).WithAuthRepo(authRepo).WithEmailService(emails).WithDevMode()
 
-	v1 := c.app.Group("/v1", auth.HybridMiddleware(authRepo, supabaseAuth.URL, "chave-de-teste"))
-	v1.Post("/nfse", notas.EmitirNota)
+	handler.RegistrarRotasNFSe(c.app, handler.RotasNFSe{
+		Auth:        authRepo,
+		SupabaseURL: supabaseAuth.URL,
+		ServiceKey:  "chave-de-teste",
+		RateLimit:   func(ctx *fiber.Ctx) error { return ctx.Next() },
+		NFSe:        notas,
+		Certificado: handler.NewCertificateHandler(c.cofre, authRepo, db),
+	})
 	return c
 }
 
@@ -166,8 +227,13 @@ func (c *cenario) chamar(metodo, caminho, token string, corpo any) (int, string)
 		}
 		leitor = bytes.NewReader(bruto)
 	}
-	req := httptest.NewRequest(metodo, caminho, leitor)
-	req.Header.Set("Content-Type", "application/json")
+	return c.enviar(metodo, caminho, token, "application/json", leitor)
+}
+
+func (c *cenario) enviar(metodo, caminho, token, tipo string, corpo io.Reader) (int, string) {
+	c.t.Helper()
+	req := httptest.NewRequest(metodo, caminho, corpo)
+	req.Header.Set("Content-Type", tipo)
 	req.Header.Set("Authorization", "Bearer "+token)
 	resp, err := c.app.Test(req, 15000)
 	if err != nil {
@@ -305,4 +371,232 @@ func TestEmpresaAtiva_ContaComUmaEmpresa(t *testing.T) {
 		status, corpo := c.chamar(http.MethodPost, "/v1/nfse", sessaoDe(usuario), pedidoDeNota())
 		c.exigirNotaDe(status, corpo, mei)
 	})
+}
+
+// O painel manda a empresa que a tela mostrava. Ela vale mesmo que outra aba já
+// tenha trocado a empresa ativa.
+func TestEmpresaAtiva_EmpresaNoCaminho(t *testing.T) {
+	c := novoCenario(t)
+	usuario := c.novoUsuario("caminho")
+	a := c.novaME(usuario, "Empresa A", "99999999999901")
+	b := c.novaME(usuario, "Empresa B", "99999999999902")
+	c.ativar(usuario, a)
+
+	status, corpo := c.chamar(http.MethodPost, "/v1/empresas/"+b.id.String()+"/nfse", sessaoDe(usuario), pedidoDeNota())
+	c.exigirNotaDe(status, corpo, b)
+}
+
+// autorizada grava uma nota já autorizada e devolve o id e a chave de acesso.
+func (c *cenario) autorizada(e empresaTeste) (uuid.UUID, string) {
+	c.t.Helper()
+	id := uuid.New()
+	chave := strings.Repeat("9", 36) + e.cnpj
+	executar(c.t, c.db, `
+		INSERT INTO notas_fiscais (id, empresa_id, numero_rps, status, numero_nfse, xml_retorno,
+		                           tomador_doc, tomador_nome, valor_servico, competencia, emitida_em)
+		VALUES ($1, $2, 1, 'AUTORIZADA', $3, $4, '12345678909', 'Tomador Fictício', 100, '2026-12', NOW())
+	`, id, e.id, chave, "<NFSe><infNFSe><nome>"+e.nome+"</nome></infNFSe></NFSe>")
+	return id, chave
+}
+
+func (c *cenario) statusDaNota(id uuid.UUID) string {
+	c.t.Helper()
+	var s string
+	if err := c.db.Pool().QueryRow(context.Background(), `SELECT status FROM notas_fiscais WHERE id = $1`, id).Scan(&s); err != nil {
+		c.t.Fatalf("ler a nota: %v", err)
+	}
+	return s
+}
+
+// Critério 4: as ações da nota usam a empresa que a emitiu, não a ativa.
+func TestEmpresaAtiva_AcoesNaNotaDeOutraEmpresaDaConta(t *testing.T) {
+	c := novoCenario(t)
+	usuario := c.novoUsuario("acoes")
+	ativa := c.novoMEI(usuario, "Empresa MEI", "99999999999903")
+	outra := c.novaME(usuario, "Empresa ME", "99999999999904")
+
+	// Com a outra empresa ativa, sem nenhuma ativa, e nos dois sentidos MEI/ME.
+	casos := []struct {
+		nome   string
+		ativar func()
+		dona   empresaTeste
+	}{
+		{"nota da ME com a MEI ativa", func() { c.ativar(usuario, ativa) }, outra},
+		{"nota da MEI com a ME ativa", func() { c.ativar(usuario, outra) }, ativa},
+		{"sem empresa ativa", func() { executar(t, c.db, `DELETE FROM user_preferences WHERE user_id = $1`, usuario) }, outra},
+	}
+	for _, caso := range casos {
+		t.Run(caso.nome, func(t *testing.T) {
+			c.t = t
+			caso.ativar()
+			nota, chave := c.autorizada(caso.dona)
+			caminho, sessao := "/v1/nfse/"+nota.String(), sessaoDe(usuario)
+
+			if status, corpo := c.chamar(http.MethodGet, caminho, sessao, nil); status != http.StatusOK || !strings.Contains(corpo, nota.String()) {
+				t.Errorf("consultar: status = %d; corpo=%s", status, corpo)
+			}
+			if status, corpo := c.chamar(http.MethodGet, caminho+"/xml", sessao, nil); status != http.StatusOK || !strings.Contains(corpo, caso.dona.nome) {
+				t.Errorf("baixar XML: status = %d; corpo=%s", status, corpo)
+			}
+			if status, corpo := c.chamar(http.MethodGet, caminho+"/pdf", sessao, nil); status != http.StatusOK || !strings.HasPrefix(corpo, "%PDF") {
+				t.Errorf("baixar PDF: status = %d", status)
+			}
+			if status, corpo := c.chamar(http.MethodPost, caminho+"/email", sessao, map[string]string{"email": "tomador@example.com"}); status != http.StatusOK {
+				t.Errorf("enviar e-mail: status = %d; corpo=%s", status, corpo)
+			} else if assunto := c.ultimo(&c.assuntos); !strings.Contains(assunto, caso.dona.nome) {
+				t.Errorf("assunto do e-mail = %q, quero o nome de %q", assunto, caso.dona.nome)
+			}
+			if status, corpo := c.chamar(http.MethodDelete, caminho, sessao, nil); status != http.StatusOK {
+				t.Fatalf("cancelar: status = %d; corpo=%s", status, corpo)
+			}
+			if s := c.statusDaNota(nota); s != "CANCELADA" {
+				t.Errorf("status da nota = %q, quero CANCELADA", s)
+			}
+			if arn := c.cofre.ultimo(); arn != caso.dona.arn {
+				t.Errorf("cancelou com o certificado %q, quero %q", arn, caso.dona.arn)
+			}
+			if ultima := c.ultimo(&c.eventos); ultima != chave {
+				t.Errorf("cancelou a chave %q, quero %q", ultima, chave)
+			}
+		})
+	}
+}
+
+// Critério 5: nada de uma conta é alcançável pela sessão de outra.
+func TestEmpresaAtiva_IsolamentoEntreContas(t *testing.T) {
+	c := novoCenario(t)
+	vitima := c.novoUsuario("vitima")
+	alheia := c.novaME(vitima, "Empresa Alheia", "99999999999905")
+	notaAlheia, _ := c.autorizada(alheia)
+
+	curioso := c.novoUsuario("curioso")
+	propria := c.novaME(curioso, "Empresa Própria", "99999999999906")
+	sessao := sessaoDe(curioso)
+	antes := c.totalDeNotas()
+
+	t.Run("empresa alheia no caminho", func(t *testing.T) {
+		status, corpo := c.chamar(http.MethodPost, "/v1/empresas/"+alheia.id.String()+"/nfse", sessao, pedidoDeNota())
+		if status != http.StatusForbidden || !strings.Contains(corpo, "EMPRESA_NAO_AUTORIZADA") {
+			t.Errorf("status = %d, quero 403 EMPRESA_NAO_AUTORIZADA; corpo=%s", status, corpo)
+		}
+		if strings.Contains(corpo, alheia.nome) || strings.Contains(corpo, alheia.cnpj) {
+			t.Errorf("a recusa mostra dados da empresa alheia: %s", corpo)
+		}
+	})
+	t.Run("certificado em empresa alheia", func(t *testing.T) {
+		if status, corpo := c.enviarCertificado("/v1/empresas/"+alheia.id.String()+"/certificate", sessao); status != http.StatusForbidden {
+			t.Errorf("status = %d, quero 403; corpo=%s", status, corpo)
+		}
+	})
+	t.Run("ações na nota alheia", func(t *testing.T) {
+		caminho := "/v1/nfse/" + notaAlheia.String()
+		for _, r := range []struct{ metodo, caminho string }{
+			{http.MethodGet, caminho}, {http.MethodDelete, caminho}, {http.MethodGet, caminho + "/xml"},
+			{http.MethodGet, caminho + "/pdf"}, {http.MethodPost, caminho + "/email"}, {http.MethodPost, caminho + "/substituir"},
+		} {
+			if status, corpo := c.chamar(r.metodo, r.caminho, sessao, pedidoDeNota()); status != http.StatusNotFound {
+				t.Errorf("%s %s: status = %d, quero 404; corpo=%s", r.metodo, r.caminho, status, corpo)
+			}
+		}
+		if s := c.statusDaNota(notaAlheia); s != "AUTORIZADA" {
+			t.Errorf("a nota alheia mudou para %q", s)
+		}
+	})
+	t.Run("empresa alheia gravada como ativa, conta com uma empresa", func(t *testing.T) {
+		c.ativar(curioso, alheia)
+		status, corpo := c.chamar(http.MethodPost, "/v1/nfse", sessao, pedidoDeNota())
+		c.exigirNotaDe(status, corpo, propria)
+	})
+	t.Run("empresa alheia gravada como ativa, conta com várias", func(t *testing.T) {
+		c.novaME(curioso, "Segunda Própria", "99999999999907")
+		status, corpo := c.chamar(http.MethodPost, "/v1/nfse", sessao, pedidoDeNota())
+		if status != http.StatusConflict {
+			t.Errorf("status = %d, quero 409; corpo=%s", status, corpo)
+		}
+	})
+	if n := c.totalDeNotas(); n != antes+1 {
+		t.Errorf("as tentativas gravaram %d nota(s), quero só a da empresa própria", n-antes)
+	}
+}
+
+func (c *cenario) enviarCertificado(caminho, token string) (int, string) {
+	c.t.Helper()
+	var corpo bytes.Buffer
+	form := multipart.NewWriter(&corpo)
+	_ = form.WriteField("senha_certificado", "senha-ficticia")
+	arquivo, err := form.CreateFormFile("certificado", "teste.pfx")
+	if err != nil {
+		c.t.Fatalf("montar formulário: %v", err)
+	}
+	_, _ = arquivo.Write([]byte("conteúdo fictício"))
+	_ = form.Close()
+	return c.enviar(http.MethodPost, caminho, token, form.FormDataContentType(), &corpo)
+}
+
+// O certificado vai para a empresa escolhida. Trocado de empresa, ele assinaria
+// nota de um CNPJ com o certificado de outro.
+func TestEmpresaAtiva_CertificadoNaEmpresaEscolhida(t *testing.T) {
+	c := novoCenario(t)
+	usuario := c.novoUsuario("certificado")
+	mei := c.novoMEI(usuario, "Empresa MEI", "99999999999903")
+	me := c.novaME(usuario, "Empresa ME", "99999999999904")
+	executar(t, c.db, `UPDATE empresas SET cert_secret_arn = NULL WHERE id IN ($1, $2)`, mei.id, me.id)
+	c.ativar(usuario, mei)
+
+	if status, corpo := c.enviarCertificado("/v1/empresas/"+me.id.String()+"/certificate", sessaoDe(usuario)); status != http.StatusCreated {
+		t.Fatalf("status = %d, quero 201; corpo=%s", status, corpo)
+	}
+	if n := contar(t, c.db, `SELECT COUNT(*) FROM empresas WHERE id = $1 AND cert_secret_arn LIKE '%' || id::text`, me.id); n != 1 {
+		t.Error("o certificado não foi gravado na ME escolhida")
+	}
+	if n := contar(t, c.db, `SELECT COUNT(*) FROM meis WHERE id = $1 AND cert_secret_arn IS NOT NULL`, mei.id); n != 0 {
+		t.Error("o certificado foi parar na MEI")
+	}
+}
+
+// Critério 7: a chave de API emite pela empresa dela, qualquer que seja a ativa.
+func TestEmpresaAtiva_ChaveDeAPINaoMuda(t *testing.T) {
+	c := novoCenario(t)
+	usuario := c.novoUsuario("chave")
+	a := c.novaME(usuario, "Empresa A", "99999999999901")
+	b := c.novaME(usuario, "Empresa B", "99999999999902")
+	c.ativar(usuario, b)
+
+	chave, hash, err := auth.GenerateKey(true)
+	if err != nil {
+		t.Fatalf("gerar chave: %v", err)
+	}
+	executar(t, c.db, `INSERT INTO api_keys (empresa_id, key_hash, key_prefix, label) VALUES ($1, $2, $3, 'teste')`,
+		a.id, hash, auth.PrefixOf(chave))
+
+	status, corpo := c.chamar(http.MethodPost, "/v1/nfse", chave, pedidoDeNota())
+	c.exigirNotaDe(status, corpo, a)
+
+	notaA, _ := c.autorizada(a)
+	if status, corpo := c.chamar(http.MethodGet, "/v1/nfse/"+notaA.String(), chave, nil); status != http.StatusOK {
+		t.Errorf("consultar nota própria: status = %d; corpo=%s", status, corpo)
+	}
+	notaB, _ := c.autorizada(b)
+	if status, _ := c.chamar(http.MethodGet, "/v1/nfse/"+notaB.String(), chave, nil); status != http.StatusNotFound {
+		t.Errorf("a chave da empresa A leu nota da B: status = %d, quero 404", status)
+	}
+	if status, _ := c.chamar(http.MethodPost, "/v1/empresas/"+b.id.String()+"/nfse", chave, pedidoDeNota()); status != http.StatusForbidden {
+		t.Errorf("chave na rota do painel: status = %d, quero 403", status)
+	}
+}
+
+// A lista acompanha a empresa ativa.
+func TestEmpresaAtiva_ListaDaEmpresaAtiva(t *testing.T) {
+	c := novoCenario(t)
+	usuario := c.novoUsuario("lista")
+	a := c.novaME(usuario, "Empresa A", "99999999999901")
+	b := c.novaME(usuario, "Empresa B", "99999999999902")
+	notaA, _ := c.autorizada(a)
+	notaB, _ := c.autorizada(b)
+
+	c.ativar(usuario, b)
+	status, corpo := c.chamar(http.MethodGet, "/v1/nfse", sessaoDe(usuario), nil)
+	if status != http.StatusOK || !strings.Contains(corpo, notaB.String()) || strings.Contains(corpo, notaA.String()) {
+		t.Errorf("status = %d, quero só a nota da empresa B; corpo=%s", status, corpo)
+	}
 }

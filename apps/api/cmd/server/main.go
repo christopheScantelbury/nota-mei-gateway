@@ -496,13 +496,6 @@ func main() {
 	// Cliente usa a busca NBS por CNAE (lib/cnae) que cobre o catálogo todo.
 
 	// ── Authenticated endpoints (machine-to-machine + dashboard) ───────────
-	// Hybrid middleware: accepts API keys (sk_…) for B2B integrations OR
-	// Supabase JWTs for the dashboard. The whole /v1 group uses it so the
-	// dashboard can emit/list/cancel notas as the logged-in user (forwarding
-	// the user's JWT) while B2B integrations keep using sk_live_/sk_test_ keys.
-	// Resolves the same fiber locals (auth.GetMEI / auth.GetEmpresa) either way.
-	hybridMw := auth.HybridMiddleware(authRepo, cfg.SupabaseURL, cfg.SupabaseServiceKey)
-
 	var rlMw fiber.Handler
 	if rateLimiter != nil {
 		rlMw = rateLimiter.Middleware()
@@ -510,25 +503,16 @@ func main() {
 		rlMw = func(c *fiber.Ctx) error { return c.Next() } // no-op when Redis unavailable
 	}
 
-	// Cert upload — registered OUTSIDE the v1 group so it uses hybrid auth
-	// instead of API-key-only. Dashboard sends the user's Supabase JWT; the
-	// existing B2B integrations keep sending sk_… API keys. Both work.
-	app.Post("/v1/auth/certificate", hybridMw, rlMw, certH.Renew)
-
-	v1 := app.Group("/v1", hybridMw, rlMw)
-
-	// NFS-e
-	v1.Post("/nfse", nfseH.EmitirNota)
-	v1.Get("/nfse", nfseH.ListarNotas)
-	v1.Get("/nfse/:id", nfseH.ConsultarNota)
-	v1.Delete("/nfse/:id", nfseH.CancelarNota)
-	v1.Post("/nfse/:id/substituir", nfseH.SubstituirNota) // ME-32: 9-day substitution window (ME/EPP only)
-	v1.Post("/nfse/:id/email", nfseH.EnviarEmail)         // dashboard "enviar por e-mail"
-	v1.Get("/nfse/:id/xml", nfseH.DownloadXML)
-	v1.Get("/nfse/:id/pdf", nfseH.DownloadPDF)
-
-	// (Cert upload is registered above with hybrid auth — kept out of this group
-	// so it does not run authMw twice.)
+	// Hybrid auth: sk_… (integrações) ou sessão do painel. As rotas de NFS-e e do
+	// certificado ficam em rotas_nfse.go, com a regra da empresa ativa (#341).
+	v1 := handler.RegistrarRotasNFSe(app, handler.RotasNFSe{
+		Auth:        authRepo,
+		SupabaseURL: cfg.SupabaseURL,
+		ServiceKey:  cfg.SupabaseServiceKey,
+		RateLimit:   rlMw,
+		NFSe:        nfseH,
+		Certificado: certH,
+	})
 
 	// Billing
 	v1.Get("/billing/usage", billingH.GetUsage)
