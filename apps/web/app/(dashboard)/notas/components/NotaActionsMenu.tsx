@@ -1,7 +1,8 @@
 'use client'
 
-import { useState, useRef, useEffect } from 'react'
+import { useState, useRef, useEffect, type CSSProperties } from 'react'
 import { Button } from '@/components/ui/Button'
+import { prazoCancelamento } from '@/lib/notas/cancelamento'
 
 type Props = {
   nota: {
@@ -13,27 +14,12 @@ type Props = {
   empresaTipo: string
 }
 
-function calcPrazos(emitidaEm: string, tomadorPublico: boolean) {
-  const emissao = new Date(emitidaEm)
-  const agora   = new Date()
-
-  const limiteSubst  = new Date(emissao)
-  limiteSubst.setDate(limiteSubst.getDate() + 9)
-
-  const limiteCancel = new Date(emissao)
-  limiteCancel.setDate(limiteCancel.getDate() + (tomadorPublico ? 365 : 90))
-
-  const msPerDay = 1000 * 60 * 60 * 24
-
-  return {
-    podeSubstituir: agora < limiteSubst,
-    podeCancelar:   agora < limiteCancel,
-    diasSubst:  Math.max(0, Math.ceil((limiteSubst.getTime()  - agora.getTime()) / msPerDay)),
-  }
-}
+// Três itens de 44 px, mais folga.
+const ALTURA_MENU = 150
 
 export function NotaActionsMenu({ nota, empresaTipo }: Props) {
   const [aberto, setAberto] = useState(false)
+  const [posicao, setPosicao] = useState<CSSProperties>({})
   const ref = useRef<HTMLDivElement>(null)
 
   useEffect(() => {
@@ -46,28 +32,55 @@ export function NotaActionsMenu({ nota, empresaTipo }: Props) {
     return () => document.removeEventListener('mousedown', handler)
   }, [])
 
+  // O menu é fixo na janela: se algo rolar, ele se soltaria do botão.
+  useEffect(() => {
+    if (!aberto) return
+    const fechar = () => setAberto(false)
+    window.addEventListener('scroll', fechar, true)
+    window.addEventListener('resize', fechar)
+    return () => {
+      window.removeEventListener('scroll', fechar, true)
+      window.removeEventListener('resize', fechar)
+    }
+  }, [aberto])
+
   // Only for ME/EPP with authorized nota
   if (nota.status !== 'AUTORIZADA' || empresaTipo === 'MEI') return null
   if (!nota.emitida_em) return null
 
-  const tomadorPublico = nota.tomador_tipo === 'ORGAO_PUBLICO'
-  const prazos = calcPrazos(nota.emitida_em, tomadorPublico)
-  const apiBase = process.env.NEXT_PUBLIC_API_URL ?? ''
+  const { podeCancelar } = prazoCancelamento(nota.emitida_em, nota.tomador_tipo)
+
+  // position: fixed porque a tabela tem overflow e cortava o menu (#339). Perto do
+  // fim da janela, abre para cima.
+  const abrir = () => {
+    const r = ref.current!.getBoundingClientRect()
+    const { clientWidth, clientHeight } = document.documentElement
+    const right = clientWidth - r.right
+    setPosicao(
+      clientHeight - r.bottom < ALTURA_MENU
+        ? { right, bottom: clientHeight - r.top + 4 }
+        : { right, top: r.bottom + 4 },
+    )
+    setAberto(true)
+  }
 
   return (
     <div className="relative" ref={ref}>
       <Button
         variant="ghost"
         size="icon-sm"
-        onClick={() => setAberto(!aberto)}
+        onClick={() => (aberto ? setAberto(false) : abrir())}
         aria-label="Ações da nota"
       >
         ⋯
       </Button>
 
       {aberto && (
-        <div className="absolute right-0 top-8 z-20 w-48 rounded-xl border
-                        border-navy-600 bg-navy-700 shadow-xl overflow-hidden">
+        <div
+          style={posicao}
+          className="fixed z-20 w-48 rounded-xl border
+                     border-navy-600 bg-navy-700 shadow-xl overflow-hidden"
+        >
           <a
             href={`/notas/${nota.id}`}
             className="flex items-center gap-2.5 px-4 py-3 text-sm text-text-2
@@ -76,22 +89,7 @@ export function NotaActionsMenu({ nota, empresaTipo }: Props) {
             Ver detalhes
           </a>
 
-          {prazos.podeSubstituir && (
-            <a
-              href={`/notas/${nota.id}?acao=substituir`}
-              className="flex items-center gap-2.5 px-4 py-3 text-sm text-text-2
-                         hover:bg-navy-600 hover:text-text-1 transition-colors"
-            >
-              Substituir
-              {prazos.diasSubst <= 3 && (
-                <span className="ml-auto text-xs text-nota-processando">
-                  {prazos.diasSubst}d
-                </span>
-              )}
-            </a>
-          )}
-
-          {prazos.podeCancelar && (
+          {podeCancelar && (
             <a
               href={`/notas/${nota.id}?acao=cancelar`}
               className="flex items-center gap-2.5 px-4 py-3 text-sm text-nota-rejeitada
@@ -102,7 +100,7 @@ export function NotaActionsMenu({ nota, empresaTipo }: Props) {
           )}
 
           <a
-            href={`${apiBase}/v1/nfse/${nota.id}/pdf`}
+            href={`/api/notas/${nota.id}/pdf`}
             target="_blank"
             rel="noopener noreferrer"
             className="flex items-center gap-2.5 px-4 py-3 text-sm text-text-2

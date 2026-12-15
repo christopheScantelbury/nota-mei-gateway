@@ -335,6 +335,25 @@ paths:
         - bearerAuth: []
       parameters:
         - $ref: '#/components/parameters/NotaId'
+        - name: codigo_motivo
+          in: query
+          required: false
+          description: Código do motivo enviado à Receita (1 erro na emissão, 2 serviço não prestado, 9 outros).
+          schema:
+            type: integer
+            enum: [1, 2, 9]
+            default: 1
+        - name: descricao_motivo
+          in: query
+          required: false
+          description: |
+            Motivo em texto, enviado à Receita. Não coloque dados pessoais: o texto vai na URL.
+            Sem este campo, vai um texto padrão.
+          schema:
+            type: string
+            minLength: 15
+            maxLength: 255
+          example: Serviço não prestado ao tomador
       responses:
         "202":
           description: Cancelamento aceito
