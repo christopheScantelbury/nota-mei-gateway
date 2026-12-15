@@ -3,6 +3,7 @@
 import { useState, useRef, useEffect } from 'react'
 import { useRouter } from 'next/navigation'
 import { createClient } from '@/lib/supabase/browser'
+import { notify } from '@/lib/notify'
 
 type Empresa = {
   id: string
@@ -64,11 +65,15 @@ export function EmpresaSwitcher({
     setAberto(false)
     const { data: { user } } = await supabase.auth.getUser()
     if (user) {
-      await supabase.from('user_preferences').upsert({
+      const { error } = await supabase.from('user_preferences').upsert({
         user_id:    user.id,
         empresa_id: empresa.id,
         updated_at: new Date().toISOString(),
       })
+      if (error) {
+        notify.error('Não foi possível trocar de empresa', 'Nada mudou. Tente de novo em instantes.')
+        return
+      }
     }
     router.refresh()
   }

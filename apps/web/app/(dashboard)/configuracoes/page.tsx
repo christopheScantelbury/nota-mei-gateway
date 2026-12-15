@@ -4,6 +4,7 @@ import { redirect } from 'next/navigation'
 import { createClient } from '@/lib/supabase/server'
 import ConfiguracoesTabs from '@/components/dashboard/ConfiguracoesTabs'
 import { resolvePlanTier } from '@/lib/plan-tier'
+import { empresasDaConta } from '@/lib/empresa'
 
 export default async function ConfiguracoesPage() {
   const supabase = createClient()
@@ -12,6 +13,7 @@ export default async function ConfiguracoesPage() {
   if (!user) redirect('/login')
 
   type ProfileData = {
+    id: string
     cnpj: string
     razao_social: string
     email: string
@@ -23,11 +25,17 @@ export default async function ConfiguracoesPage() {
     regime_apuracao_sn?: number | null
   }
 
+  // Com várias empresas, a tela é da empresa ativa: os dados e o certificado
+  // salvos aqui vão para a empresa mostrada (#341).
+  const { ids, ativaId } = await empresasDaConta(supabase, user.id)
+  if (ids.length > 1 && !ativaId) redirect('/seletor-empresa')
+
   // Try empresas first (ME/EPP), fall back to meis (MEI legacy)
   const empresaResult = await supabase
     .from('empresas')
-    .select('cnpj, razao_social, email, municipio_ibge, cert_valid_until, tipo, inscricao_municipal, regime_tributario, regime_apuracao_sn')
+    .select('id, cnpj, razao_social, email, municipio_ibge, cert_valid_until, tipo, inscricao_municipal, regime_tributario, regime_apuracao_sn')
     .eq('user_id', user.id)
+    .eq('id', ativaId ?? user.id)
     .maybeSingle<ProfileData>()
 
   let profileData: ProfileData | null = empresaResult.data ?? null
@@ -35,7 +43,7 @@ export default async function ConfiguracoesPage() {
   if (!profileData) {
     const meiResult = await supabase
       .from('meis')
-      .select('cnpj, razao_social, email, municipio_ibge, cert_valid_until')
+      .select('id, cnpj, razao_social, email, municipio_ibge, cert_valid_until')
       .eq('id', user.id)
       .single<ProfileData>()
     profileData = meiResult.data ?? null

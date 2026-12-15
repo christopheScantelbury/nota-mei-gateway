@@ -1,0 +1,105 @@
+import { NextResponse } from 'next/server'
+import type { Session, SupabaseClient } from '@supabase/supabase-js'
+import { empresasDaConta } from '@/lib/empresa'
+
+const API_BASE = process.env.NEXT_PUBLIC_API_URL ?? 'https://api.emitirnotafacil.com.br'
+
+type Recusa = { status: number; error: string; message: string }
+
+/**
+ * Confere por qual empresa a ação da tela vale (#341).
+ *
+ * `informada` é a empresa que a tela mostrou à pessoa. Numa conta com várias, ela
+ * é obrigatória: a preferência gravada pode ter mudado em outra aba, e o que vale
+ * é o que a pessoa viu. Quem confirma que a empresa é da conta é a API.
+ *
+ * Devolve a empresa a usar, ou null quando a conta tem uma só e não há escolha.
+ */
+export async function empresaDaAcao(
+  supabase: SupabaseClient,
+  userId: string,
+  informada: unknown,
+): Promise<{ empresaId: string | null } | { recusa: Recusa }> {
+  const { ids, falhou } = await empresasDaConta(supabase, userId)
+  if (falhou) {
+    return { recusa: {
+      status: 503,
+      error: 'INTERNAL_ERROR',
+      message: 'Não foi possível conferir a empresa agora. Nada foi enviado. Tente de novo em instantes.',
+    } }
+  }
+
+  const id = typeof informada === 'string' && informada ? informada : null
+  if (ids.length > 1) {
+    if (id) return { empresaId: id }
+    return { recusa: {
+      status: 409,
+      error: 'EMPRESA_NAO_INFORMADA',
+      message: 'Sua conta tem mais de uma empresa. Recarregue a página e confira por qual delas quer continuar. Nada foi enviado.',
+    } }
+  }
+
+  // Sem linha em empresas é o MEI antigo, que usa o próprio id do usuário.
+  const unica = ids[0] ?? userId
+  if (id && id !== unica) {
+    return { recusa: {
+      status: 409,
+      error: 'EMPRESA_NAO_AUTORIZADA',
+      message: 'A empresa mostrada na tela não está mais na sua conta. Recarregue a página. Nada foi enviado.',
+    } }
+  }
+  return { empresaId: null }
+}
+
+export function responderRecusa({ status, error, message }: Recusa): NextResponse {
+  return NextResponse.json({ error, message }, { status })
+}
+
+/**
+ * Faz o POST na API pela empresa da tela. Conta com uma empresa usa a rota de
+ * sempre; com várias, a rota que leva a empresa no caminho. Uma API anterior à
+ * #341 não tem essa rota e responde 404, sem emitir nem gravar nada.
+ */
+export async function postarPelaEmpresa(p: {
+  supabase: SupabaseClient
+  session: Session
+  informada: unknown
+  /** rota de conta com uma empresa, ex.: /v1/nfse */
+  rota: string
+  /** final da rota com a empresa no caminho, ex.: nfse */
+  acao: 'nfse' | 'certificate'
+  body: BodyInit
+  headers?: Record<string, string>
+}): Promise<NextResponse> {
+  const escolha = await empresaDaAcao(p.supabase, p.session.user.id, p.informada)
+  if ('recusa' in escolha) return responderRecusa(escolha.recusa)
+
+  const { empresaId } = escolha
+  const caminho = empresaId ? `/v1/empresas/${encodeURIComponent(empresaId)}/${p.acao}` : p.rota
+
+  let res: Response
+  try {
+    res = await fetch(`${API_BASE}${caminho}`, {
+      method: 'POST',
+      headers: { ...p.headers, Authorization: `Bearer ${p.session.access_token}` },
+      body: p.body,
+    })
+  } catch (err) {
+    console.error(`[api/${p.acao}] backend unreachable`, err)
+    return NextResponse.json(
+      { error: 'INTERNAL_ERROR', message: 'Serviço temporariamente indisponível' },
+      { status: 503 },
+    )
+  }
+
+  if (empresaId && res.status === 404) {
+    return responderRecusa({
+      status: 503,
+      error: 'INTERNAL_ERROR',
+      message: 'O sistema está sendo atualizado. Nada foi enviado. Tente de novo em alguns minutos.',
+    })
+  }
+
+  const data = await res.json().catch(() => ({}))
+  return NextResponse.json(data, { status: res.status })
+}

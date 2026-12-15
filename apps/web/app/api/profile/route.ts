@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { createClient } from '@/lib/supabase/server'
+import { empresaDaAcao, responderRecusa } from '@/lib/empresa-da-acao'
 
 // PATCH /api/profile
 //
@@ -9,6 +10,8 @@ import { createClient } from '@/lib/supabase/server'
 //
 // Body aceito (todos opcionais, pelo menos um obrigatório):
 //   { razao_social, inscricao_municipal, regime_apuracao_sn }
+// mais `empresa_id`, a empresa mostrada na tela: obrigatório em conta com várias
+// empresas, senão os dados de uma iriam para todas (#341).
 export async function PATCH(request: NextRequest): Promise<NextResponse> {
   const supabase = createClient()
   const { data: { user } } = await supabase.auth.getUser()
@@ -16,7 +19,7 @@ export async function PATCH(request: NextRequest): Promise<NextResponse> {
     return NextResponse.json({ error: 'UNAUTHORIZED' }, { status: 401 })
   }
 
-  let body: { razao_social?: string; inscricao_municipal?: string; regime_apuracao_sn?: number }
+  let body: { empresa_id?: string; razao_social?: string; inscricao_municipal?: string; regime_apuracao_sn?: number }
   try {
     body = await request.json()
   } catch {
@@ -71,20 +74,34 @@ export async function PATCH(request: NextRequest): Promise<NextResponse> {
     )
   }
 
+  const escolha = await empresaDaAcao(supabase, user.id, body.empresa_id)
+  if ('recusa' in escolha) return responderRecusa(escolha.recusa)
+  const { empresaId } = escolha // null = conta com uma empresa
+
   const nowISO = new Date().toISOString()
 
   // 1. Tenta atualizar em `empresas` (ME/EPP novo path) via user_id
-  const { data: empUpdated, error: empErr } = await supabase
+  const atualizacao = supabase
     .from('empresas')
     .update({ ...patch, updated_at: nowISO })
     .eq('user_id', user.id)
-    .select('id')
+  const { data: empUpdated, error: empErr } = await (
+    empresaId ? atualizacao.eq('id', empresaId) : atualizacao
+  ).select('id')
 
   if (empErr) {
     return NextResponse.json(
       { error: 'INTERNAL_ERROR', message: empErr.message },
       { status: 500 },
     )
+  }
+
+  if (empresaId && !empUpdated?.length) {
+    return responderRecusa({
+      status: 403,
+      error: 'EMPRESA_NAO_AUTORIZADA',
+      message: 'Esta empresa não pertence à sua conta. Recarregue a página.',
+    })
   }
 
   // 2. Tenta atualizar em `meis` (MEI legacy ARCH-03) onde id = auth.uid
@@ -95,7 +112,9 @@ export async function PATCH(request: NextRequest): Promise<NextResponse> {
   if (patch.razao_social !== undefined) meiPatch.razao_social = patch.razao_social
   meiPatch.updated_at = nowISO
 
-  if (Object.keys(meiPatch).length > 1) { // > 1 porque updated_at sempre
+  // Em conta com várias empresas, só se a da tela for a MEI (mesmo id do usuário).
+  const ehMei = !empresaId || empresaId === user.id
+  if (ehMei && Object.keys(meiPatch).length > 1) { // > 1 porque updated_at sempre
     await supabase.from('meis').update(meiPatch).eq('id', user.id)
     // não falha se nada bater — caso ME/EPP puro sem meis mirror
   }
