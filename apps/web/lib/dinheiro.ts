@@ -10,9 +10,6 @@
  *  (DECIMAL(12,2)): até R$ 9.999.999.999,99. */
 export const MAX_DIGITOS_REAIS = 10
 
-/** Formato interno do MoneyInput: sem milhar, vírgula opcional, até 2 casas. */
-const VALOR_INTERNO = /^\d*(?:,\d{0,2})?$/
-
 export type TextoColado =
   /** Valor completo ("1.234,56", "R$ 1234"): troca o campo todo. Sem milhar, 2 casas. */
   | { tipo: 'valor'; valor: string }
@@ -64,72 +61,127 @@ export function interpretarTextoColado(texto: string): TextoColado | null {
   return { tipo: 'valor', valor: completarCentavos(interno.replace(/^0+(?=\d)/, '')) }
 }
 
-/**
- * Aplica o texto colado entre `antes` e `depois` (o que sobra do campo dos dois
- * lados do cursor ou da seleção). Devolve o novo valor interno e a posição do
- * cursor, ou null quando o valor anterior deve ficar.
- */
-export function colarValor(antes: string, texto: string, depois: string): { valor: string; cursor: number } | null {
-  const colado = interpretarTextoColado(texto)
-  if (!colado) return null
-  if (colado.tipo === 'valor') return { valor: colado.valor, cursor: colado.valor.length }
-  // fora de foco o campo mostra o milhar; o valor interno não tem
-  const inicio = antes.replace(/\./g, '') + colado.trecho
-  const valor = inicio + depois.replace(/\./g, '')
-  return VALOR_INTERNO.test(valor) && cabeNoLimite(valor) ? { valor, cursor: inicio.length } : null
-}
-
-/** O que o campo sabe sobre o texto digitado até agora. */
+/** O que o campo mostra em foco e o valor que sai desse texto. */
 export interface Digitado {
+  /** Como a pessoa digitou, com os pontos ("1.234,56" ou "1234.56"). */
+  texto: string
   /** Formato interno: sem milhar, vírgula, até 2 casas ("1234,56"). */
   valor: string
-  /** A vírgula de `valor` foi digitada como ponto: ainda pode ser milhar. */
-  ponto: boolean
-  /** Parte inteira formada por pontos de milhar ("1234" depois de "1.234"). */
-  milhar: string
+  /** A pessoa precisa conferir o valor enquanto isto valer:
+   *  - milhar: um ponto foi lido como milhar, e podia ser a vírgula;
+   *  - virgula: a vírgula saiu do meio, e os centavos viraram reais. */
+  conferir: 'milhar' | 'virgula' | null
 }
 
-export const VAZIO: Digitado = { valor: '', ponto: false, milhar: '' }
+export const VAZIO: Digitado = { texto: '', valor: '', conferir: null }
 
-const contarDigitos = (texto: string) => texto.replace(/\D/g, '').length
+/** Valor já no formato interno, sem dúvida sobre o ponto. */
+export const pronto = (valor: string): Digitado => ({ texto: valor, valor, conferir: null })
+
+/** `descartou`: algum dígito não entrou no valor, e a tela precisa avisar. */
+type Leitura = Digitado & { descartou: boolean }
+
+const soDigitos = (texto: string) => texto.replace(/\D/g, '')
+export const limparDigitado = (texto: string) => texto.replace(/[^\d.,]/g, '')
+
+/** "1.234", "1.234.567" e, com mais dígitos no último grupo, "1.2345". */
+const MILHAR = /^[1-9]\d{0,2}(?:\.\d{3})+\d*$/
+const MILHAR_EXATO = /^[1-9]\d{0,2}(?:\.\d{3})+$/
+/** O que pode vir antes do ponto dos centavos: "1234", "1.234". */
+const REAIS = /^\d+(?:\.\d{3})*\d*$/
 
 /**
- * Lê o texto do campo depois de uma tecla. `texto` é o valor anterior com a
- * mudança feita pelo usuário. A regra do ponto é a mesma do texto colado:
+ * Lê o texto do campo. O valor sai só do texto, sem lembrar como se chegou a
+ * ele: por isso apagar um caractere volta ao valor que havia antes dele. A
+ * regra do ponto é a mesma do texto colado:
  *
  * - com 1 ou 2 dígitos depois, é a vírgula dos centavos ("12.5", "1234.56");
- * - com 3 dígitos depois, é milhar ("1.234" é mil duzentos e trinta e quatro),
- *   desde que o grupo da esquerda seja um milhar válido (1 a 3 dígitos, sem
- *   começar com zero, ou outro milhar: "1.234.567").
+ * - com 3 ou mais, é milhar ("12.505" é doze mil quinhentos e cinco), desde que
+ *   o que vem antes seja um milhar válido (1 a 3 dígitos, sem começar com zero).
  *
- * A vírgula é sempre a dos centavos. `descartou` diz que algum dígito não
- * entrou no valor: a tela precisa avisar.
+ * A vírgula é sempre a dos centavos. Um dígito que não entra no valor também sai
+ * do texto, para a tela não mostrar um número diferente do que será enviado.
  */
-export function lerDigitado(anterior: Digitado, texto: string): Digitado & { descartou: boolean } {
-  const limpo = texto.replace(/[^\d.,]/g, '')
-  // Havendo vírgula, ela separa os centavos, e os pontos não mudam o valor:
-  // "1.234,56" é o "1234,56" em que o usuário foi pôr o ponto do milhar.
-  const separador = limpo.includes(',') ? limpo.indexOf(',') : limpo.indexOf('.')
-  if (separador < 0) return { valor: limpo, ponto: false, milhar: anterior.milhar, descartou: false }
-
-  const inteiro = limpo.slice(0, separador).replace(/\D/g, '')
-  const centavos = limpo.slice(separador + 1).replace(/\D/g, '')
-  const pontoNovo = limpo[separador] === '.'
-  const separadores = limpo.length - contarDigitos(limpo)
-  const ponto = pontoNovo || (anterior.ponto && separadores === 1)
-
-  if (centavos.length > 2 && ponto) {
-    const milharValido = /^[1-9]\d{0,2}$/.test(inteiro) || (inteiro !== '' && inteiro === anterior.milhar)
-    const junto = inteiro + centavos
-    // ponto posto no meio de dígitos que já estavam no campo não muda o valor
-    if (pontoNovo || (milharValido && cabeNoLimite(junto))) {
-      return { valor: junto, ponto: false, milhar: milharValido ? junto : '', descartou: false }
+export function lerTexto(bruto: string): Leitura {
+  const limpo = limparDigitado(bruto)
+  const virgula = limpo.indexOf(',')
+  if (virgula >= 0) {
+    const antes = limpo.slice(0, virgula)
+    const centavos = soDigitos(limpo.slice(virgula + 1))
+    // "12.50,": a vírgula sobra, porque o ponto já separou os centavos
+    if (!centavos && /\.\d{0,2}$/.test(antes)) {
+      const lido = lerTexto(antes)
+      return { ...lido, texto: `${lido.texto},` }
+    }
+    const duasCasas = centavos.slice(0, 2)
+    return {
+      texto: `${antes},${duasCasas}`,
+      valor: `${soDigitos(antes)},${duasCasas}`,
+      // "1.234,56" não deixa dúvida; "1.234," (ainda sem centavos) e "12.50,7" deixam
+      conferir: /\.\d/.test(antes) && !(centavos && MILHAR_EXATO.test(antes)) ? 'milhar' : null,
+      descartou: centavos.length > 2,
     }
   }
-  return {
-    valor: `${inteiro},${centavos.slice(0, 2)}`,
-    ponto,
-    milhar: anterior.milhar,
-    descartou: centavos.length > 2,
+
+  if (!limpo.includes('.')) return { ...pronto(limpo), descartou: false }
+  if (MILHAR.test(limpo)) {
+    return { texto: limpo, valor: soDigitos(limpo), conferir: 'milhar', descartou: false }
   }
+
+  // O último ponto separa os centavos ("1.234.56"). Se os pontos antes dele não
+  // formam um milhar ("12.34.567"), vale o primeiro, para não aumentar o valor.
+  const ultimo = limpo.lastIndexOf('.')
+  const ponto = REAIS.test(limpo.slice(0, ultimo)) ? ultimo : limpo.indexOf('.')
+  const antes = limpo.slice(0, ponto)
+  const resto = limpo.slice(ponto + 1)
+  const centavos = soDigitos(resto).slice(0, 2)
+  // Ponto a mais no meio dos centavos é ignorado. Depois deles fica no texto:
+  // sem ele, os dígitos seguintes de "12.34.567" virariam milhar.
+  const sobra = /^(?:\.*\d){2}\d*\./.test(resto) ? '.' : ''
+  return {
+    texto: `${antes}.${centavos}${sobra}`,
+    valor: `${soDigitos(antes)},${centavos}`,
+    conferir: antes.includes('.') ? 'milhar' : null,
+    descartou: soDigitos(resto).length > 2,
+  }
+}
+
+const temCentavos = ({ valor }: Digitado) => /,\d/.test(valor)
+const emReais = ({ valor }: Digitado) => parseFloat(valor.replace(',', '.')) || 0
+
+/**
+ * Lê o texto depois de uma mudança feita no campo, com o cursor em `cursor`. O
+ * valor continua saindo só do texto; o que havia antes serve para duas coisas:
+ * não perder dígitos e avisar quando a vírgula some do meio.
+ */
+export function lerDigitado(anterior: Digitado, bruto: string, cursor = bruto.length): Leitura {
+  let lido = lerTexto(bruto)
+  // Mexer no meio de um valor sem centavos pode deixar os pontos fora do lugar:
+  // "1.234" sem o 1 é ".234", e "1234567" com um ponto novo é "1234.567". Os
+  // dígitos ficam, e saem os pontos, que ali eram só milhar.
+  if (lido.descartou && anterior.valor && !anterior.valor.includes(',')) {
+    lido = lerTexto(bruto.replace(/\./g, ''))
+  }
+  if (lido.conferir || !lido.valor || temCentavos(lido)) return lido
+  // Sobrou texto à direita do cursor, e nele estavam os centavos
+  const juntou = temCentavos(anterior) && cursor < bruto.length && emReais(lido) > emReais(anterior)
+  return juntou || anterior.conferir === 'virgula' ? { ...lido, conferir: 'virgula' } : lido
+}
+
+/**
+ * Aplica o texto colado entre `antes` e `depois` (o que sobra do campo dos dois
+ * lados do cursor ou da seleção). Devolve o novo conteúdo e a posição do
+ * cursor, ou null quando o valor anterior deve ficar.
+ */
+export function colarValor(
+  anterior: Digitado, antes: string, texto: string, depois: string,
+): { digitado: Digitado; cursor: number } | null {
+  const colado = interpretarTextoColado(texto)
+  if (!colado) return null
+  if (colado.tipo === 'valor') return { digitado: pronto(colado.valor), cursor: colado.valor.length }
+  // um trecho vale o mesmo que digitar os caracteres dele
+  const inicio = antes + colado.trecho
+  const { descartou, ...digitado } = lerDigitado(anterior, inicio + depois, inicio.length)
+  if (descartou || !cabeNoLimite(digitado.valor)) return null
+  return { digitado, cursor: Math.min(inicio.length, digitado.texto.length) }
 }

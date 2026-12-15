@@ -663,7 +663,11 @@ describe('#313 — o valor colado é o que aparece na tela e o que vai no envio'
     })
     const user = userEvent.setup()
     render(<NovaNota />)
-    await waitFor(() => expect(descricao().value).toBe('Suporte mensal'))
+    // o valor aparece um instante depois da descrição
+    await waitFor(() => {
+      expect(descricao().value).toBe('Suporte mensal')
+      expect(valorServico()).toBe('999,90')
+    })
     return user
   }
   async function emitir(user: ReturnType<typeof userEvent.setup>) {
@@ -726,6 +730,36 @@ describe('#313 — o valor colado é o que aparece na tela e o que vai no envio'
     await user.keyboard('{Enter}')
     await waitFor(() => expect(enviados).toHaveLength(1))
     expect((enviados[0].body.servico as { valor: number }).valor).toBe(1234)
+  })
+
+  it.each([
+    ['sem corrigir', '', 12505],
+    ['com Backspace', '{Backspace}', 12.5],
+    ['com Ctrl+Z', '{Control>}z{/Control}', 12.5],
+  ])('valor do serviço: "12.505" avisa que é milhar; %s, Enter envia o que a tela mostra', async (_caso, corrigir, vai) => {
+    const user = await abrirPreenchido()
+    await user.clear(screen.getByLabelText('Valor do serviço'))
+    await user.type(screen.getByLabelText('Valor do serviço'), '12.505')
+    expect(screen.getByRole('alert').textContent).toMatch(/^Ponto lido como milhar: R\$\s12\.505,00\. Confira o valor\.$/)
+    if (corrigir) {
+      await user.keyboard(corrigir)
+      expect(screen.queryByRole('alert')).toBeNull()
+      expect(resumo()).toBe('Valor: R$ 12,50')
+    }
+    await user.keyboard('{Enter}')
+    await waitFor(() => expect(enviados).toHaveLength(1))
+    expect((enviados[0].body.servico as { valor: number }).valor).toBe(vai)
+  })
+
+  it('valor da hora: "12.505" + Backspace com 2 horas emite 25,00', async () => {
+    const user = await abrirPreenchido()
+    await user.click(screen.getByRole('radio', { name: 'Calcular por horas' }))
+    await user.type(screen.getByPlaceholderText('37,5'), '2')
+    await user.type(screen.getByLabelText('Valor da hora'), '12.505')
+    expect(screen.getByRole('alert').textContent).toMatch(/^Ponto lido como milhar/)
+    await user.keyboard('{Backspace}')
+    expect(valorServico()).toBe('25,00')
+    expect(await emitir(user)).toBe(25)
   })
 
   it('valor do serviço: colar texto recusado avisa; Ctrl+Z depois de colar envia o valor anterior', async () => {

@@ -1,7 +1,9 @@
 'use client'
 
 import { forwardRef, useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
-import { VAZIO, colarValor, completarCentavos, interpretarTextoColado, lerDigitado, type Digitado } from '@/lib/dinheiro'
+import {
+  colarValor, completarCentavos, interpretarTextoColado, lerDigitado, limparDigitado, pronto, type Digitado,
+} from '@/lib/dinheiro'
 import { formatBRL } from '@/lib/format'
 
 interface MoneyInputProps {
@@ -23,18 +25,31 @@ interface MoneyInputProps {
 }
 
 const AVISO_COLAGEM = 'Texto não colado: não é um valor em reais válido, como 1.234,56. O valor do campo não mudou.'
-const AVISO_CASAS = 'Só entram 2 casas depois da vírgula. Confira o valor.'
+const AVISO_CASAS = 'Só entram 2 casas depois da vírgula.'
 
-/** Posição do cursor em `valor` depois dos mesmos dígitos (e da vírgula) que
- *  estavam à esquerda dele no texto que o usuário acabou de mudar. */
-function cursorEquivalente(esquerda: string, valor: string): number {
-  let faltam = esquerda.replace(/\D/g, '').length
-  let posicao = 0
-  while (faltam > 0 && posicao < valor.length) {
-    if (valor[posicao] !== ',') faltam--
-    posicao++
-  }
-  return /[.,]$/.test(esquerda) && valor[posicao] === ',' ? posicao + 1 : posicao
+/** "1234,5" → "R$ 1.234,50"; vazio quando ainda não há número. */
+function porExtenso(internal: string): string {
+  const n = parseFloat(toUS(internal))
+  return isNaN(n) ? '' : formatBRL(n)
+}
+
+/** Posição do cursor em `texto` depois dos mesmos caracteres que estavam à
+ *  esquerda dele no texto que o usuário acabou de mudar. Um ponto que saiu do
+ *  texto não conta. */
+function cursorEquivalente(esquerda: string, texto: string): number {
+  const semPonto = !texto.includes('.')
+  const aceito = limparDigitado(semPonto ? esquerda.replace(/\./g, '') : esquerda)
+  return Math.min(aceito.length, texto.length)
+}
+
+/** O que a pessoa precisa conferir no valor que ficou, ou vazio. */
+function avisoDe({ valor, conferir }: Digitado, descartou = false): string {
+  const partes = [
+    descartou && AVISO_CASAS,
+    conferir === 'milhar' && `Ponto lido como milhar: ${porExtenso(valor)}.`,
+    conferir === 'virgula' && `Vírgula removida: ${porExtenso(valor)}.`,
+  ].filter(Boolean)
+  return partes.length ? `${partes.join(' ')} Confira o valor.` : ''
 }
 
 /** Converte string interna ("1234,56") pra formato exibido com milhar
@@ -75,9 +90,9 @@ const MoneyInput = forwardRef<HTMLInputElement, MoneyInputProps>(function MoneyI
   { value, onChange, placeholder = '0,00', required, disabled, className, id, name, ...rest },
   ref,
 ) {
-  // Estado interno: valor em BR sem separador de milhar ("1234,56").
-  // Display formata com milhar só quando o input não está focado.
-  const [digitado, setDigitado] = useState<Digitado>(() => ({ ...VAZIO, valor: parseIncoming(value) }))
+  // Em foco o campo mostra o texto como foi digitado, e o valor sai só dele.
+  // Fora de foco mostra o valor (BR sem milhar, "1234,56") já formatado.
+  const [digitado, setDigitado] = useState<Digitado>(() => pronto(parseIncoming(value)))
   const internal = digitado.valor
   const [focused, setFocused] = useState(false)
   // Só depois que o usuário mexe: o valor que veio pronto já aparece formatado
@@ -87,8 +102,8 @@ const MoneyInput = forwardRef<HTMLInputElement, MoneyInputProps>(function MoneyI
   // Último valor que saiu daqui ou que já foi recebido do pai
   const conhecido = useRef(value)
   const cursorPendente = useRef<{ campo: HTMLInputElement; posicao: number } | null>(null)
-  // O campo reescreve o texto (ponto, colagem, milhar) e com isso o desfazer do
-  // navegador se perde: o Ctrl+Z é feito aqui.
+  // O campo reescreve o texto (colagem, dígito a mais, saída) e com isso o
+  // desfazer do navegador se perde: o Ctrl+Z é feito aqui.
   const passado = useRef<Digitado[]>([])
   const futuro = useRef<Digitado[]>([])
   const idBase = useId()
@@ -102,7 +117,7 @@ const MoneyInput = forwardRef<HTMLInputElement, MoneyInputProps>(function MoneyI
     conhecido.current = value
     passado.current = []
     futuro.current = []
-    setDigitado({ ...VAZIO, valor: parseIncoming(value) })
+    setDigitado(pronto(parseIncoming(value)))
     setEditado(false)
     setAviso(a => ({ ...a, texto: '' }))
   }, [value])
@@ -122,13 +137,13 @@ const MoneyInput = forwardRef<HTMLInputElement, MoneyInputProps>(function MoneyI
   }
 
   /** Mudança feita pelo usuário: pode ser desfeita. */
-  function editar(next: Digitado, textoAviso = '') {
-    if (next.valor !== internal) {
+  function editar(next: Digitado, descartou = false) {
+    if (next.texto !== digitado.texto) {
       passado.current.push(digitado)
       futuro.current = []
     }
     setEditado(true)
-    avisar(textoAviso)
+    avisar(avisoDe(next, descartou))
     mostrar(next)
   }
 
@@ -141,7 +156,7 @@ const MoneyInput = forwardRef<HTMLInputElement, MoneyInputProps>(function MoneyI
     if (!next) return
     para.push(digitado)
     setEditado(true)
-    avisar('')
+    avisar(avisoDe(next))
     mostrar(next)
   }
   const desfazer = () => voltar(passado.current, futuro.current)
@@ -149,10 +164,11 @@ const MoneyInput = forwardRef<HTMLInputElement, MoneyInputProps>(function MoneyI
 
   /** Texto que não é um valor válido não muda nada: fica o valor anterior. */
   function colar(campo: HTMLInputElement, antes: string, texto: string, depois: string) {
-    const colado = colarValor(antes, texto, depois)
-    if (!colado) return avisar(AVISO_COLAGEM)
+    const colado = colarValor(digitado, antes, texto, depois)
+    // o valor que ficou pode ter um ponto a conferir: esse aviso continua
+    if (!colado) return avisar([AVISO_COLAGEM, avisoDe(digitado)].filter(Boolean).join(' '))
     if (focused) cursorPendente.current = { campo, posicao: colado.cursor }
-    editar({ ...VAZIO, valor: colado.valor })
+    editar(colado.digitado)
   }
 
   function handlePaste(e: React.ClipboardEvent<HTMLInputElement>) {
@@ -193,11 +209,11 @@ const MoneyInput = forwardRef<HTMLInputElement, MoneyInputProps>(function MoneyI
       colar(campo, campo.value.slice(0, cursor - data.length), data, campo.value.slice(cursor))
       return
     }
-    const { descartou, ...lido } = lerDigitado(digitado, campo.value)
-    if (focused && lido.valor !== campo.value) {
-      cursorPendente.current = { campo, posicao: cursorEquivalente(campo.value.slice(0, cursor), lido.valor) }
+    const { descartou, ...lido } = lerDigitado(digitado, campo.value, cursor)
+    if (focused && lido.texto !== campo.value) {
+      cursorPendente.current = { campo, posicao: cursorEquivalente(campo.value.slice(0, cursor), lido.texto) }
     }
-    editar(lido, descartou ? AVISO_CASAS : '')
+    editar(lido, descartou)
   }
 
   function handleBlur() {
@@ -206,16 +222,16 @@ const MoneyInput = forwardRef<HTMLInputElement, MoneyInputProps>(function MoneyI
     // Normaliza pra 2 casas decimais (sem arredondar pra cima)
     const n = parseFloat(toUS(internal))
     if (!isNaN(n) && n >= 0) {
-      mostrar({ ...VAZIO, valor: n.toFixed(2).replace('.', ',') })
+      mostrar(pronto(n.toFixed(2).replace('.', ',')))
     }
   }
 
-  const displayed = focused ? internal : toBRDisplay(internal)
+  const displayed = focused ? digitado.texto : toBRDisplay(internal)
 
   // Valor final escrito por extenso enquanto se digita ("1234" → R$ 1.234,00):
   // Enter envia sem passar pela formatação da saída do campo.
-  const final = parseFloat(toUS(internal))
-  const resumo = editado && !disabled && !isNaN(final) ? `Valor: ${formatBRL(final)}` : ''
+  const final = porExtenso(internal)
+  const resumo = editado && !disabled && final ? `Valor: ${final}` : ''
   const textoAviso = disabled ? '' : aviso.texto
   const idResumo = `${idBase}-valor`
   const idAviso = `${idBase}-aviso`

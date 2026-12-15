@@ -144,6 +144,17 @@ describe('TemplateModal — digitar o valor (#333)', () => {
     expect(await salvar(user)).toBe(salvo)
   })
 
+  it('"12.505" avisa que é milhar; Backspace volta a 12,50, na tela e no que é salvo', async () => {
+    const { user, campo } = await abrirComValor()
+    await user.clear(campo)
+    await user.type(campo, '12.505')
+    expect(screen.getByRole('alert').textContent).toMatch(/^Ponto lido como milhar: R\$\s12\.505,00\. Confira o valor\.$/)
+    await user.keyboard('{Backspace}')
+    expect(screen.queryByRole('alert')).toBeNull()
+    expect(screen.getByText(/^Valor: /).textContent).toMatch(/R\$\s12,50$/)
+    expect(await salvar(user)).toBe(12.5)
+  })
+
   it('colar texto recusado avisa; Ctrl+Z depois de colar salva o valor anterior', async () => {
     const { user, campo } = await abrirComValor()
     await user.tripleClick(campo)

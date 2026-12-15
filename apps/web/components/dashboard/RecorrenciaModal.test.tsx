@@ -53,6 +53,22 @@ describe('RecorrenciaModal — digitar o valor (#333)', () => {
     expect((gravacoes[0].servico as { valor: number }).valor).toBe(salvo)
   })
 
+  it('"12.505" avisa que é milhar; Backspace volta a 12,50, na tela e no que é salvo', async () => {
+    const onSaved = vi.fn()
+    render(<RecorrenciaModal existing={AUTOMACAO} onClose={() => {}} onSaved={onSaved} />)
+    const campo = screen.getByDisplayValue('999,90') as HTMLInputElement
+    const user = userEvent.setup()
+    await user.clear(campo)
+    await user.type(campo, '12.505')
+    expect(screen.getByRole('alert').textContent).toMatch(/^Ponto lido como milhar: R\$\s12\.505,00\. Confira o valor\.$/)
+    await user.keyboard('{Backspace}')
+    expect(screen.queryByRole('alert')).toBeNull()
+    expect(screen.getByText(/^Valor: /).textContent).toMatch(/R\$\s12,50$/)
+    await user.click(screen.getByRole('button', { name: 'Salvar' }))
+    await waitFor(() => expect(onSaved).toHaveBeenCalled())
+    expect((gravacoes[0].servico as { valor: number }).valor).toBe(12.5)
+  })
+
   it('colar texto recusado avisa; Ctrl+Z depois de colar salva o valor anterior', async () => {
     const onSaved = vi.fn()
     render(<RecorrenciaModal existing={AUTOMACAO} onClose={() => {}} onSaved={onSaved} />)
