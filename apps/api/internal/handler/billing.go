@@ -8,6 +8,7 @@ import (
 	"github.com/christopheScantelbury/nota-mei-gateway/api/internal/billing"
 	stripeClient "github.com/christopheScantelbury/nota-mei-gateway/api/pkg/stripe"
 	"github.com/gofiber/fiber/v2"
+	"github.com/google/uuid"
 	"github.com/rs/zerolog/log"
 	stripelib "github.com/stripe/stripe-go/v81"
 	portalsession "github.com/stripe/stripe-go/v81/billingportal/session"
@@ -22,7 +23,7 @@ type BillingHandler struct {
 	priceBasic    string
 	pricePro      string
 	priceBusiness string
-	apiBase       string
+	siteURL       string // endereço do site, para onde o Stripe devolve o cliente
 }
 
 // NewBillingHandler creates a BillingHandler.
@@ -30,7 +31,7 @@ func NewBillingHandler(
 	sc *stripeClient.Client,
 	repo *billing.Repository,
 	priceStarter, priceBasic, pricePro, priceBusiness string,
-	apiBase string,
+	siteURL string,
 ) *BillingHandler {
 	return &BillingHandler{
 		stripe:        sc,
@@ -39,7 +40,7 @@ func NewBillingHandler(
 		priceBasic:    priceBasic,
 		pricePro:      pricePro,
 		priceBusiness: priceBusiness,
-		apiBase:       apiBase,
+		siteURL:       siteURL,
 	}
 }
 
@@ -99,26 +100,37 @@ func max(a, b int) int {
 	return b
 }
 
-// GetPortal handles GET /v1/billing/portal — creates a Stripe Customer Portal session.
+// GetPortal handles GET /v1/billing/portal — creates a Stripe Customer Portal session
+// for the company of the API key (MEI, ME or EPP).
 func (h *BillingHandler) GetPortal(c *fiber.Ctx) error {
-	mei := auth.GetMEI(c)
-	if mei == nil {
-		return internalError(c, "MEI not in context")
+	var empresaID uuid.UUID
+	if mei := auth.GetMEI(c); mei != nil {
+		empresaID = mei.ID
+	} else if empresa := auth.GetEmpresa(c); empresa != nil {
+		empresaID = empresa.ID
+	} else {
+		return internalError(c, "nenhuma empresa autenticada no contexto")
 	}
-	if mei.StripeCustomerID == nil {
+
+	clienteID, err := h.billingRepo.FindStripeCustomer(c.Context(), empresaID)
+	if err != nil {
+		log.Ctx(c.Context()).Error().Err(err).Str("empresa_id", empresaID.String()).Msg("stripe customer lookup error")
+		return internalError(c, "erro ao buscar a assinatura da empresa")
+	}
+	if clienteID == "" {
 		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{
 			"error":   "NO_STRIPE_CUSTOMER",
-			"message": "MEI ainda não tem uma assinatura ativa",
+			"message": "a empresa ainda não tem uma assinatura ativa",
 		})
 	}
 
 	params := &stripelib.BillingPortalSessionParams{
-		Customer:  stripelib.String(*mei.StripeCustomerID),
-		ReturnURL: stripelib.String(h.apiBase + "/dashboard/billing"),
+		Customer:  stripelib.String(clienteID),
+		ReturnURL: stripelib.String(h.siteURL + "/billing"),
 	}
 	s, err := portalsession.New(params)
 	if err != nil {
-		log.Ctx(c.Context()).Error().Err(err).Str("mei_id", mei.ID.String()).Msg("stripe portal error")
+		log.Ctx(c.Context()).Error().Err(err).Str("empresa_id", empresaID.String()).Msg("stripe portal error")
 		return internalError(c, "erro ao criar portal de cobrança")
 	}
 
@@ -170,8 +182,8 @@ func (h *BillingHandler) CreateCheckout(c *fiber.Ctx) error {
 		LineItems: []*stripelib.CheckoutSessionLineItemParams{
 			{Price: stripelib.String(priceID), Quantity: stripelib.Int64(1)},
 		},
-		SuccessURL: stripelib.String(h.apiBase + "/dashboard/billing?checkout=success"),
-		CancelURL:  stripelib.String(h.apiBase + "/dashboard/billing?checkout=cancel"),
+		SuccessURL: stripelib.String(h.siteURL + "/billing/sucesso?session_id={CHECKOUT_SESSION_ID}"),
+		CancelURL:  stripelib.String(h.siteURL + "/billing/cancelado"),
 	}
 
 	// Customer + metadata: prefer empresa when present, else MEI.

@@ -226,6 +226,28 @@ func (r *Repository) GetEmpresaBillingInfo(ctx context.Context, empresaID uuid.U
 	return &info, nil
 }
 
+// FindStripeCustomer devolve o cliente do Stripe da empresa, ou "" quando ela
+// ainda não assinou. O id da empresa de um MEI é o mesmo nas duas tabelas; a
+// assinatura feita como MEI fica em meis e a feita como ME/EPP, em empresas.
+// Por isso a tabela do tipo atual vem primeiro e a outra só completa.
+func (r *Repository) FindStripeCustomer(ctx context.Context, empresaID uuid.UUID) (string, error) {
+	var cliente string
+	err := r.db.Pool().QueryRow(ctx, `
+		SELECT COALESCE(
+			CASE WHEN e.tipo <> 'MEI' THEN NULLIF(e.stripe_customer_id, '') END,
+			NULLIF(m.stripe_customer_id, ''),
+			NULLIF(e.stripe_customer_id, ''),
+			'')
+		FROM (SELECT $1::uuid AS id) alvo
+		LEFT JOIN empresas e ON e.id = alvo.id
+		LEFT JOIN meis     m ON m.id = alvo.id
+	`, empresaID).Scan(&cliente)
+	if err != nil {
+		return "", fmt.Errorf("FindStripeCustomer: %w", err)
+	}
+	return cliente, nil
+}
+
 // GetPlano returns the active plan for a given plan ID.
 // If planoID is nil, falls back to the Trial plan for the given tipoEmpresa
 // (e.g. "Trial ME" for tipo="ME").

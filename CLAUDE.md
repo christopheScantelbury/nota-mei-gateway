@@ -362,6 +362,7 @@ WEBHOOK_HMAC_SECRET=<random-hex-64>   # openssl rand -hex 32
 
 # URLs públicas / e-mail
 API_BASE_URL=https://api.emitirnotafacil.com.br          # usado nos links pdf_url/xml_url dos webhooks
+APP_SITE_URL=https://www.emitirnotafacil.com.br          # site e painel: links dos e-mails e volta do Stripe (padrão: este endereço)
 EMAIL_FROM=NotaFácil <noreply@emitirnotafacil.com.br>    # domínio autenticado no Brevo (SPF+DKIM+DMARC)
 
 # Certificados A1 (tabela cert_secrets) e fila de e-mails cifrada
