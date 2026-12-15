@@ -58,6 +58,28 @@ type registerRequest struct {
 	Produto       string `json:"produto"` // "mei" | "gateway" — optional, defaults to "gateway"
 }
 
+// Textos que a tela de cadastro mostra como vieram, iguais para MEI, ME e EPP.
+const (
+	msgCadastroFalhou   = "Não conseguimos concluir seu cadastro agora. Tente de novo em alguns minutos. Se continuar, fale com o suporte."
+	msgCadastroRepetido = "CNPJ ou e-mail já cadastrado. Tente fazer login."
+)
+
+func cadastroFalhou(c *fiber.Ctx) error {
+	return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{
+		"error":      "INTERNAL_ERROR",
+		"message":    msgCadastroFalhou,
+		"request_id": c.Locals("request_id"),
+	})
+}
+
+func cadastroRepetido(c *fiber.Ctx) error {
+	return c.Status(fiber.StatusConflict).JSON(fiber.Map{
+		"error":      "CONFLICT",
+		"message":    msgCadastroRepetido,
+		"request_id": c.Locals("request_id"),
+	})
+}
+
 // Register handles POST /v1/auth/register — public, no Bearer token required.
 func (h *RegisterHandler) Register(c *fiber.Ctx) error {
 	var req registerRequest
@@ -101,7 +123,7 @@ func (h *RegisterHandler) Register(c *fiber.Ctx) error {
 
 	// CNPJ check-digit + MEI verification (with Redis cache + RF API).
 	if h.cnpjValidator != nil {
-		if err := h.cnpjValidator.Validate(c.Context(), req.CNPJ); err != nil {
+		if err := h.cnpjValidator.Validate(c.UserContext(), req.CNPJ); err != nil {
 			switch {
 			case errors.Is(err, auth.ErrInvalidCNPJ):
 				return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{
@@ -120,20 +142,16 @@ func (h *RegisterHandler) Register(c *fiber.Ctx) error {
 				// tipicamente empresa recém-aberta ainda não indexada. NÃO bloqueia:
 				// sem isso, o cadastro morria aqui no `default` com 500. A emissão
 				// exige cert A1 do próprio CNPJ, então um número falso não passa lá.
-				log.Ctx(c.UserContext()).Warn().Str("cnpj", req.CNPJ).
+				log.Ctx(c.UserContext()).Warn().
 					Msg("CNPJ não indexado na base pública — cadastro MEI prossegue")
 			default:
-				log.Ctx(c.UserContext()).Error().Err(err).Str("cnpj", req.CNPJ).Msg("cnpj validation error")
-				return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{
-					"error":      "INTERNAL_ERROR",
-					"message":    "erro ao validar CNPJ",
-					"request_id": c.Locals("request_id"),
-				})
+				log.Ctx(c.UserContext()).Error().Err(err).Msg("cnpj validation error")
+				return cadastroFalhou(c)
 			}
 		}
 	}
 
-	result, err := h.repo.RegisterMEI(c.Context(), auth.RegisterMEIParams{
+	result, err := h.repo.RegisterMEI(c.UserContext(), auth.RegisterMEIParams{
 		CNPJ:          req.CNPJ,
 		RazaoSocial:   strings.TrimSpace(req.RazaoSocial),
 		Email:         strings.TrimSpace(strings.ToLower(req.Email)),
@@ -143,32 +161,18 @@ func (h *RegisterHandler) Register(c *fiber.Ctx) error {
 	if err != nil {
 		// ErrUserExists: email already in auth.users (Supabase Auth constraint).
 		if errors.Is(err, supabasepkg.ErrUserExists) {
-			return c.Status(fiber.StatusConflict).JSON(fiber.Map{
-				"error":      "CONFLICT",
-				"message":    "E-mail já cadastrado. Faça login ou use outro e-mail.",
-				"request_id": c.Locals("request_id"),
-			})
+			return cadastroRepetido(c)
 		}
 		// 23505: unique constraint violation on cnpj or email in meis/empresas tables.
 		var pgErr *pgconn.PgError
 		if errors.As(err, &pgErr) && pgErr.Code == "23505" {
-			return c.Status(fiber.StatusConflict).JSON(fiber.Map{
-				"error":      "CONFLICT",
-				"message":    "CNPJ ou e-mail já cadastrado. Faça login ou use outro e-mail.",
-				"request_id": c.Locals("request_id"),
-			})
+			return cadastroRepetido(c)
 		}
 		log.Ctx(c.UserContext()).Error().
 			Err(err).
-			Str("cnpj", req.CNPJ).
-			Str("email", req.Email).
 			Str("municipio_ibge", req.MunicipioIBGE).
 			Msg("register MEI failed")
-		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{
-			"error":      "INTERNAL_ERROR",
-			"message":    "erro ao cadastrar MEI",
-			"request_id": c.Locals("request_id"),
-		})
+		return cadastroFalhou(c)
 	}
 
 	// Fire welcome email in background — failure must not block the response.
@@ -177,11 +181,13 @@ func (h *RegisterHandler) Register(c *fiber.Ctx) error {
 		razaoSocial := strings.TrimSpace(req.RazaoSocial)
 		rawAPIKey := result.APIKey
 		cnpj := req.CNPJ
+		logger := log.Ctx(c.UserContext())
 		go func() {
 			ctx2, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 			defer cancel()
 			if err := h.emailSvc.SendBoasVindas(ctx2, reqEmail, razaoSocial, cnpj, rawAPIKey); err != nil {
-				log.Ctx(c.Context()).Warn().Err(err).Msg("email boas-vindas falhou")
+				// Sem o erro: a resposta do provedor pode trazer o e-mail.
+				logger.Warn().Str("mei_id", result.MeiID.String()).Msg("email boas-vindas falhou")
 			}
 		}()
 	}

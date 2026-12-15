@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 
@@ -98,7 +99,7 @@ func (v *CNPJValidator) Validate(ctx context.Context, cnpj string) error {
 	result, err := v.fetchPorte(ctx, cnpj)
 	if err != nil {
 		// Fail-open on timeout / RF unavailable — log and allow.
-		log.Ctx(ctx).Warn().Err(err).Str("cnpj", cnpj).
+		log.Ctx(ctx).Warn().Err(err).
 			Msg("cnpj_validator: RF API unavailable, skipping MEI check")
 		return nil
 	}
@@ -138,8 +139,7 @@ func isMEIFlag(v string) bool {
 
 // fetchPorte calls publica.cnpj.ws and returns a cache sentinel value.
 func (v *CNPJValidator) fetchPorte(ctx context.Context, cnpj string) (string, error) {
-	url := v.apiURL + "/cnpj/" + cnpj
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, v.apiURL+"/cnpj/"+cnpj, nil)
 	if err != nil {
 		return "", err
 	}
@@ -148,7 +148,12 @@ func (v *CNPJValidator) fetchPorte(ctx context.Context, cnpj string) (string, er
 
 	resp, err := v.client.Do(req)
 	if err != nil {
-		return "", err
+		// O *url.Error traz a URL, que tem o CNPJ, e este erro vai para o log.
+		var erroURL *url.Error
+		if errors.As(err, &erroURL) {
+			err = erroURL.Err
+		}
+		return "", fmt.Errorf("consulta de CNPJ: %w", err)
 	}
 	defer func() { _ = resp.Body.Close() }()
 

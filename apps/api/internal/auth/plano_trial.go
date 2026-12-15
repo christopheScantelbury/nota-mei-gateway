@@ -13,7 +13,10 @@ import (
 // gratuito que sirva para MEI. É erro de configuração do catálogo, não do cliente.
 var ErrSemPlanoTrialMEI = errors.New("nenhum plano trial gratuito ativo para MEI na tabela planos")
 
-// consultaLinha é o pedaço de pgx.Tx que buscarPlanoTrialMEI usa.
+// ErrSemPlanoTrialEmpresa é o mesmo erro de catálogo, no cadastro de ME e EPP.
+var ErrSemPlanoTrialEmpresa = errors.New("nenhum plano trial gratuito ativo para ME/EPP na tabela planos")
+
+// consultaLinha é o pedaço de pgx.Tx que as buscas de plano trial usam.
 type consultaLinha interface {
 	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
 }
@@ -54,6 +57,43 @@ func buscarPlanoTrialMEI(ctx context.Context, q consultaLinha) (uuid.UUID, error
 	}
 	if err != nil {
 		return uuid.Nil, fmt.Errorf("buscar plano trial de MEI: %w", err)
+	}
+	return id, nil
+}
+
+// buscarPlanoTrialEmpresa devolve o id do plano trial ativo para ME ou EPP.
+//
+// O 'Trial ME' continua valendo para os dois tipos enquanto estiver ativo. Se for
+// renomeado ou desativado, o cadastro segue com outro trial de ME, depois com o do
+// próprio tipo (só a EPP chega ao 'Trial EPP') e depois com um de tipo ALL (#328).
+// Dar o 'Trial EPP' à EPP desde o começo é decisão de produto, não deste código.
+//
+// Plano com mensalidade ou excedente maior que zero fica de fora, porque o
+// cadastro não cria cobrança. Aqui preço nulo vale, ao contrário do MEI: é como as
+// migrations criam o 'Trial ME' e o 'Trial EPP'. Trial de MEI e trial sem tipo
+// (legado de MEI) não servem.
+func buscarPlanoTrialEmpresa(ctx context.Context, q consultaLinha, tipo string) (uuid.UUID, error) {
+	var id uuid.UUID
+	err := q.QueryRow(ctx, `
+		SELECT id
+		FROM planos
+		WHERE ativo = true
+		  AND nome ILIKE 'Trial%'
+		  AND tipo_empresa IN ('ME', 'ALL', $1)
+		  AND COALESCE(preco_mensal_brl, 0) = 0
+		  AND COALESCE(preco_excedente_brl, 0) = 0
+		ORDER BY (nome = 'Trial ME') DESC,
+		         CASE tipo_empresa WHEN 'ME' THEN 0 WHEN 'ALL' THEN 2 ELSE 1 END,
+		         emissoes_limite DESC,
+		         nome,
+		         id
+		LIMIT 1
+	`, tipo).Scan(&id)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return uuid.Nil, ErrSemPlanoTrialEmpresa
+	}
+	if err != nil {
+		return uuid.Nil, fmt.Errorf("buscar plano trial de %s: %w", tipo, err)
 	}
 	return id, nil
 }

@@ -8,6 +8,7 @@ import (
 	"github.com/christopheScantelbury/nota-mei-gateway/api/pkg/supabase"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/rs/zerolog/log"
 )
 
 // RegisterMEIParams holds the data needed to register a new MEI.
@@ -193,7 +194,7 @@ func (r *Repository) FindMEI(ctx context.Context, meiID uuid.UUID) (*MEI, error)
 //
 // All DB writes happen in a single transaction. If the transaction fails after
 // the auth.users row is created, the auth row is rolled back via a best-effort
-// DeleteUser call so we don't leak orphan accounts.
+// cleanup so we don't leak orphan accounts — ver apagarContaNoAuth.
 func (r *Repository) RegisterMEI(ctx context.Context, p RegisterMEIParams) (*RegisterMEIResult, error) {
 	if r.authAdmin == nil {
 		return nil, errors.New("RegisterMEI: AuthAdminClient not configured (call WithAuthAdmin)")
@@ -217,15 +218,10 @@ func (r *Repository) RegisterMEI(ctx context.Context, p RegisterMEIParams) (*Reg
 
 	// Best-effort cleanup of the auth.users row when the DB transaction below fails.
 	committed := false
-	defer func() { //nolint:contextcheck // cleanup usa contexto novo de propósito — ver comentário abaixo
-		if committed {
-			return
+	defer func() {
+		if !committed {
+			r.apagarContaNoAuth(ctx, userID)
 		}
-		// Use a fresh background context so the cleanup runs even if `ctx` is
-		// already cancelled (typical when the request times out).
-		cleanupCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		_ = r.authAdmin.DeleteUser(cleanupCtx, userID)
 	}()
 
 	// ── 2-5. Atomic DB transaction ─────────────────────────────────────────────
@@ -287,6 +283,46 @@ func (r *Repository) RegisterMEI(ctx context.Context, p RegisterMEIParams) (*Reg
 	}
 	committed = true
 	return &RegisterMEIResult{MeiID: userID, APIKey: rawKey}, nil
+}
+
+const (
+	tentativasApagarConta = 3
+	esperaApagarConta     = 200 * time.Millisecond
+	prazoPorTentativa     = 2 * time.Second
+	prazoApagarConta      = 6 * time.Second
+)
+
+// apagarContaNoAuth desfaz a conta criada no Supabase Auth quando o cadastro falha.
+// Tenta até 3 vezes, porque a conta que sobra deixa o e-mail preso no 409: ela não é
+// reaproveitada num cadastro seguinte (#328).
+func (r *Repository) apagarContaNoAuth(ctx context.Context, userID uuid.UUID) {
+	// WithoutCancel: a limpeza roda mesmo com o pedido já cancelado.
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), prazoApagarConta)
+	defer cancel()
+
+	var err error
+	for i := range tentativasApagarConta {
+		if i > 0 {
+			select {
+			case <-time.After(time.Duration(i) * esperaApagarConta):
+			case <-ctx.Done():
+			}
+		}
+		tentativa, cancelar := context.WithTimeout(ctx, prazoPorTentativa)
+		err = r.authAdmin.DeleteUser(tentativa, userID)
+		cancelar()
+		if err == nil {
+			return
+		}
+	}
+
+	// Só o id da conta, para a limpeza manual: e-mail, CNPJ e nome não vão para o log.
+	evento := log.Ctx(ctx).Error().Err(err).Str("user_id", userID.String())
+	var recusa *supabase.AuthError
+	if errors.As(err, &recusa) {
+		evento = evento.Int("status", recusa.Status).Str("error_code", recusa.ErrorCode)
+	}
+	evento.Msg("cadastro de MEI falhou e a conta no Supabase Auth não foi apagada")
 }
 
 // SaveStripeCustomerID persists the Stripe Customer ID on the MEI row.
