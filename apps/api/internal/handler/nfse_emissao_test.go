@@ -81,7 +81,7 @@ func replayResponse(t *testing.T, n nfse.Nota) (int, map[string]any, string) {
 }
 
 func TestReplayNota_Autorizada200(t *testing.T) {
-	chave := "13026032234488964000142000000000000126056414682885"
+	chave := "35503082211222333000181000000000000126051234567893"
 	status, body, hdr := replayResponse(t, nfse.Nota{ID: uuid.New(), Status: "AUTORIZADA", NumeroNFSe: &chave})
 	if status != 200 || hdr != "true" {
 		t.Fatalf("status=%d header=%q", status, hdr)

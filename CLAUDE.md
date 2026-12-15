@@ -548,8 +548,8 @@ status-cancelada.png    → #6473A0 (cinza)
                               · loadNotaForOwner unificado (FindByIDForEmpresa + fallback FindByID)
                               · Roteamento MEI → emitirNotaME (todos usam DPS path)
                               · Email templates NotaFácil aplicados via Management API
-                              Chave teste autorizada e cancelada:
-                                13026032234488964000142000000000000126056414682885
+                              Formato da chave de acesso (exemplo fictício):
+                                35503082211222333000181000000000000126051234567893
 
 ✅ DANFSE-PDF (2026-05-21)     GET /v1/nfse/:id/pdf
                               · adn.nfse.gov.br/danfse retorna 502 (serviço indisponível)
@@ -780,7 +780,7 @@ Se precisar forçar build (ex: env var nova no Vercel + redeploy):
 > **🏆 Marcos:** primeira NFS-e Nacional emitida e cancelada em produção com cert ICP-Brasil real.
 > Todas as funcionalidades core operacionais (emissão · cancelamento via evento e101101 ·
 > substituição via e105102 · recorrências com RealEmissor · DANFSE via consulta pública).
-> Chave de teste: `13026032234488964000142000000000000126056414682885` (AUTORIZADA → CANCELADA)
+> Chave de acesso (exemplo fictício, 50 dígitos): `35503082211222333000181000000000000126051234567893`
 
 ### Código — 100% concluído
 

@@ -12,7 +12,7 @@ import (
 	"github.com/google/uuid"
 )
 
-const idDPSTeste = "DPS130260321896337000019000001000000000000008"
+const idDPSTeste = "DPS130260321122233300018100001000000000000008"
 
 // ─── fakes ──────────────────────────────────────────────────────────────────
 
@@ -207,8 +207,8 @@ func TestDefaultReconcileAge_MaiorQueEnvioMaximo(t *testing.T) {
 }
 
 func TestIDDPSDaNota_SemXML_RecalculaComoBuilder(t *testing.T) {
-	n := NotaParaReconciliar{NumeroDPS: 8, CNPJ: "18.963.370/0001-90", MunicipioIBGE: "3550308"}
-	want := "DPS" + "3550308" + "2" + "18963370000190" + "00001" + "000000000000008"
+	n := NotaParaReconciliar{NumeroDPS: 8, CNPJ: "11.222.333/0001-81", MunicipioIBGE: "3550308"}
+	want := "DPS" + "3550308" + "2" + "11222333000181" + "00001" + "000000000000008"
 	if got := idDPSDaNota(n); got != want {
 		t.Errorf("idDPSDaNota = %q, want %q", got, want)
 	}

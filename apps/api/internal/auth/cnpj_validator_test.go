@@ -17,10 +17,10 @@ import (
 // ─── checkDigits ──────────────────────────────────────────────────────────────
 
 func TestCheckDigits_ValidCNPJs(t *testing.T) {
-	// Real structurally valid CNPJs (public examples).
+	// CNPJs com dígitos verificadores válidos.
 	valid := []string{
 		"11222333000181",
-		"45997418000153",
+		"11444777000161",
 		"00000000000191", // Banco do Brasil
 	}
 	for _, cnpj := range valid {
@@ -141,7 +141,7 @@ func TestFetchPorte_SimplesMEI_Sim(t *testing.T) {
 	defer srv.Close()
 
 	v := &CNPJValidator{client: srv.Client(), apiURL: srv.URL}
-	got, err := v.fetchPorte(t.Context(), "34488964000142")
+	got, err := v.fetchPorte(t.Context(), "11444777000161")
 	if err != nil {
 		t.Fatalf("fetchPorte: unexpected error: %v", err)
 	}
@@ -164,7 +164,7 @@ func TestFetchPorte_SimplesMEI_AbbreviatedS(t *testing.T) {
 	defer srv.Close()
 
 	v := &CNPJValidator{client: srv.Client(), apiURL: srv.URL}
-	got, err := v.fetchPorte(t.Context(), "34488964000142")
+	got, err := v.fetchPorte(t.Context(), "11444777000161")
 	if err != nil {
 		t.Fatalf("fetchPorte: unexpected error: %v", err)
 	}
@@ -187,7 +187,7 @@ func TestFetchPorte_PorteDescricaoMEI(t *testing.T) {
 	defer srv.Close()
 
 	v := &CNPJValidator{client: srv.Client(), apiURL: srv.URL}
-	got, err := v.fetchPorte(t.Context(), "34488964000142")
+	got, err := v.fetchPorte(t.Context(), "11444777000161")
 	if err != nil {
 		t.Fatalf("fetchPorte: unexpected error: %v", err)
 	}

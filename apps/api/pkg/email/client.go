@@ -16,7 +16,7 @@
 //	BREVO_API_KEY  chave da API HTTP (xkeysib-…)
 //	SMTP_HOST      servidor SMTP (ex.: smtp-relay.brevo.com)
 //	SMTP_PORT      porta SMTP (padrão 587; 2525 é tentada em seguida)
-//	SMTP_USER      login SMTP (ex.: aa973b001@smtp-brevo.com)
+//	SMTP_USER      login SMTP (ex.: login@smtp-brevo.com)
 //	SMTP_PASS      chave SMTP (xsmtpsib-…). Compat: se for uma xkeysib- e
 //	               BREVO_API_KEY estiver vazia, é usada como chave da API.
 //	EMAIL_RELAY_URL     ex.: https://www.emitirnotafacil.com.br/api/interno/email
