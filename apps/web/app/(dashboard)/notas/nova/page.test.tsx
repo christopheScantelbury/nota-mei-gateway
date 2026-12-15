@@ -663,7 +663,11 @@ describe('#313 — o valor colado é o que aparece na tela e o que vai no envio'
     })
     const user = userEvent.setup()
     render(<NovaNota />)
-    await waitFor(() => expect(descricao().value).toBe('Suporte mensal'))
+    // o valor aparece um instante depois da descrição
+    await waitFor(() => {
+      expect(descricao().value).toBe('Suporte mensal')
+      expect(valorServico()).toBe('999,90')
+    })
     return user
   }
   async function emitir(user: ReturnType<typeof userEvent.setup>) {
@@ -697,6 +701,84 @@ describe('#313 — o valor colado é o que aparece na tela e o que vai no envio'
     await user.type(screen.getByPlaceholderText('37,5'), '2')
     await user.click(screen.getByLabelText('Valor da hora'))
     await user.paste('1.234,56')
+    expect(valorServico()).toBe('2.469,12')
+    expect(descricao().value).toContain('VALOR DA HORA: R$ 1.234,56.')
+    expect(await emitir(user)).toBe(2469.12)
+  })
+
+  // #333 — o mesmo campo, agora digitando
+  const resumo = () => screen.getByText(/^Valor: /).textContent!.replace(/\u00a0/g, ' ')
+
+  it.each([
+    ['1.234,56', 'Valor: R$ 1.234,56', 1234.56],
+    ['1.234', 'Valor: R$ 1.234,00', 1234],
+    ['1234.56', 'Valor: R$ 1.234,56', 1234.56],
+    ['12.5', 'Valor: R$ 12,50', 12.5],
+  ])('valor do serviço: digitar "%s" mostra o valor final e é o que vai no envio', async (teclas, mostra, vai) => {
+    const user = await abrirPreenchido()
+    await user.clear(screen.getByLabelText('Valor do serviço'))
+    await user.type(screen.getByLabelText('Valor do serviço'), teclas)
+    expect(resumo()).toBe(mostra)
+    expect(await emitir(user)).toBe(vai)
+  })
+
+  it('valor do serviço: Enter, sem sair do campo, envia o mesmo valor que o resumo mostra', async () => {
+    const user = await abrirPreenchido()
+    await user.clear(screen.getByLabelText('Valor do serviço'))
+    await user.type(screen.getByLabelText('Valor do serviço'), '1.234')
+    expect(resumo()).toBe('Valor: R$ 1.234,00')
+    await user.keyboard('{Enter}')
+    await waitFor(() => expect(enviados).toHaveLength(1))
+    expect((enviados[0].body.servico as { valor: number }).valor).toBe(1234)
+  })
+
+  it.each([
+    ['sem corrigir', '', 12505],
+    ['com Backspace', '{Backspace}', 12.5],
+    ['com Ctrl+Z', '{Control>}z{/Control}', 12.5],
+  ])('valor do serviço: "12.505" avisa que é milhar; %s, Enter envia o que a tela mostra', async (_caso, corrigir, vai) => {
+    const user = await abrirPreenchido()
+    await user.clear(screen.getByLabelText('Valor do serviço'))
+    await user.type(screen.getByLabelText('Valor do serviço'), '12.505')
+    expect(screen.getByRole('alert').textContent).toMatch(/^Ponto lido como milhar: R\$\s12\.505,00\. Confira o valor\.$/)
+    if (corrigir) {
+      await user.keyboard(corrigir)
+      expect(screen.queryByRole('alert')).toBeNull()
+      expect(resumo()).toBe('Valor: R$ 12,50')
+    }
+    await user.keyboard('{Enter}')
+    await waitFor(() => expect(enviados).toHaveLength(1))
+    expect((enviados[0].body.servico as { valor: number }).valor).toBe(vai)
+  })
+
+  it('valor da hora: "12.505" + Backspace com 2 horas emite 25,00', async () => {
+    const user = await abrirPreenchido()
+    await user.click(screen.getByRole('radio', { name: 'Calcular por horas' }))
+    await user.type(screen.getByPlaceholderText('37,5'), '2')
+    await user.type(screen.getByLabelText('Valor da hora'), '12.505')
+    expect(screen.getByRole('alert').textContent).toMatch(/^Ponto lido como milhar/)
+    await user.keyboard('{Backspace}')
+    expect(valorServico()).toBe('25,00')
+    expect(await emitir(user)).toBe(25)
+  })
+
+  it('valor do serviço: colar texto recusado avisa; Ctrl+Z depois de colar envia o valor anterior', async () => {
+    const user = await abrirPreenchido()
+    await user.tripleClick(screen.getByLabelText('Valor do serviço'))
+    await user.paste('-1.234,56')
+    expect(screen.getByRole('alert').textContent).toMatch(/^Texto não colado/)
+    await user.paste('1.234,56')
+    expect(valorServico()).toBe('1234,56')
+    await user.keyboard('{Control>}z{/Control}')
+    expect(valorServico()).toBe('999,90')
+    expect(await emitir(user)).toBe(999.9)
+  })
+
+  it('valor da hora: digitar "1.234,56" com 2 horas emite 2.469,12', async () => {
+    const user = await abrirPreenchido()
+    await user.click(screen.getByRole('radio', { name: 'Calcular por horas' }))
+    await user.type(screen.getByPlaceholderText('37,5'), '2')
+    await user.type(screen.getByLabelText('Valor da hora'), '1.234,56')
     expect(valorServico()).toBe('2.469,12')
     expect(descricao().value).toContain('VALOR DA HORA: R$ 1.234,56.')
     expect(await emitir(user)).toBe(2469.12)

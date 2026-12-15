@@ -1,7 +1,10 @@
 'use client'
 
-import { forwardRef, useEffect, useLayoutEffect, useRef, useState } from 'react'
-import { colarValor, completarCentavos, interpretarTextoColado } from '@/lib/dinheiro'
+import { forwardRef, useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
+import {
+  colarValor, completarCentavos, interpretarTextoColado, lerDigitado, limparDigitado, pronto, type Digitado,
+} from '@/lib/dinheiro'
+import { formatBRL } from '@/lib/format'
 
 interface MoneyInputProps {
   /** Valor como string no formato BR (ex.: "1.234,56" ou "0,00"). Pode também
@@ -21,18 +24,32 @@ interface MoneyInputProps {
   'aria-label'?: string
 }
 
-/** Digitação: limita a apenas dígitos + uma vírgula com no máx 2 decimais.
- *  Aceita ponto como atalho (vira vírgula). Texto colado não passa por aqui:
- *  nele o ponto costuma ser milhar (ver lib/dinheiro.ts, #313). */
-function sanitizeInput(raw: string): string {
-  // 1. Substitui ponto por vírgula (atalho pra teclado numérico mobile)
-  const normalized = raw.replace(/\./g, ',')
-  // 2. Remove tudo que não é dígito ou vírgula
-  const onlyValid = normalized.replace(/[^\d,]/g, '')
-  // 3. Só permite uma vírgula
-  const parts = onlyValid.split(',')
-  if (parts.length === 1) return parts[0]
-  return `${parts[0]},${parts.slice(1).join('').slice(0, 2)}`
+const AVISO_COLAGEM = 'Texto não colado: não é um valor em reais válido, como 1.234,56. O valor do campo não mudou.'
+const AVISO_CASAS = 'Só entram 2 casas depois da vírgula.'
+
+/** "1234,5" → "R$ 1.234,50"; vazio quando ainda não há número. */
+function porExtenso(internal: string): string {
+  const n = parseFloat(toUS(internal))
+  return isNaN(n) ? '' : formatBRL(n)
+}
+
+/** Posição do cursor em `texto` depois dos mesmos caracteres que estavam à
+ *  esquerda dele no texto que o usuário acabou de mudar. Um ponto que saiu do
+ *  texto não conta. */
+function cursorEquivalente(esquerda: string, texto: string): number {
+  const semPonto = !texto.includes('.')
+  const aceito = limparDigitado(semPonto ? esquerda.replace(/\./g, '') : esquerda)
+  return Math.min(aceito.length, texto.length)
+}
+
+/** O que a pessoa precisa conferir no valor que ficou, ou vazio. */
+function avisoDe({ valor, conferir }: Digitado, descartou = false): string {
+  const partes = [
+    descartou && AVISO_CASAS,
+    conferir === 'milhar' && `Ponto lido como milhar: ${porExtenso(valor)}.`,
+    conferir === 'virgula' && `Vírgula removida: ${porExtenso(valor)}.`,
+  ].filter(Boolean)
+  return partes.length ? `${partes.join(' ')} Confira o valor.` : ''
 }
 
 /** Converte string interna ("1234,56") pra formato exibido com milhar
@@ -73,13 +90,23 @@ const MoneyInput = forwardRef<HTMLInputElement, MoneyInputProps>(function MoneyI
   { value, onChange, placeholder = '0,00', required, disabled, className, id, name, ...rest },
   ref,
 ) {
-  // Estado interno: valor em BR sem separador de milhar ("1234,56").
-  // Display formata com milhar só quando o input não está focado.
-  const [internal, setInternal] = useState(() => parseIncoming(value))
+  // Em foco o campo mostra o texto como foi digitado, e o valor sai só dele.
+  // Fora de foco mostra o valor (BR sem milhar, "1234,56") já formatado.
+  const [digitado, setDigitado] = useState<Digitado>(() => pronto(parseIncoming(value)))
+  const internal = digitado.valor
   const [focused, setFocused] = useState(false)
+  // Só depois que o usuário mexe: o valor que veio pronto já aparece formatado
+  const [editado, setEditado] = useState(false)
+  // `vez` recria o elemento, para o leitor de tela ler de novo o mesmo aviso
+  const [aviso, setAviso] = useState({ texto: '', vez: 0 })
   // Último valor que saiu daqui ou que já foi recebido do pai
   const conhecido = useRef(value)
   const cursorPendente = useRef<{ campo: HTMLInputElement; posicao: number } | null>(null)
+  // O campo reescreve o texto (colagem, dígito a mais, saída) e com isso o
+  // desfazer do navegador se perde: o Ctrl+Z é feito aqui.
+  const passado = useRef<Digitado[]>([])
+  const futuro = useRef<Digitado[]>([])
+  const idBase = useId()
 
   // Sincroniza quando o pai muda o value de fora (ex.: aplicar template). O que
   // o próprio campo emitiu volta igual e não mexe no texto que está sendo
@@ -88,10 +115,14 @@ const MoneyInput = forwardRef<HTMLInputElement, MoneyInputProps>(function MoneyI
   useEffect(() => {
     if (value === conhecido.current) return
     conhecido.current = value
-    setInternal(parseIncoming(value))
+    passado.current = []
+    futuro.current = []
+    setDigitado(pronto(parseIncoming(value)))
+    setEditado(false)
+    setAviso(a => ({ ...a, texto: '' }))
   }, [value])
 
-  // Depois de colar, o cursor fica no fim do trecho colado
+  // Quando o campo reescreve o texto, o cursor fica onde o usuário estava
   useLayoutEffect(() => {
     const pendente = cursorPendente.current
     if (!pendente) return
@@ -99,18 +130,45 @@ const MoneyInput = forwardRef<HTMLInputElement, MoneyInputProps>(function MoneyI
     pendente.campo.setSelectionRange(pendente.posicao, pendente.posicao)
   })
 
-  function atualizar(next: string) {
-    setInternal(next)
-    conhecido.current = toUS(next)
-    onChange(toUS(next))
+  function mostrar(next: Digitado) {
+    setDigitado(next)
+    conhecido.current = toUS(next.valor)
+    onChange(toUS(next.valor))
   }
+
+  /** Mudança feita pelo usuário: pode ser desfeita. */
+  function editar(next: Digitado, descartou = false) {
+    if (next.texto !== digitado.texto) {
+      passado.current.push(digitado)
+      futuro.current = []
+    }
+    setEditado(true)
+    avisar(avisoDe(next, descartou))
+    mostrar(next)
+  }
+
+  function avisar(texto: string) {
+    setAviso(a => ({ texto, vez: texto ? a.vez + 1 : a.vez }))
+  }
+
+  function voltar(de: Digitado[], para: Digitado[]) {
+    const next = de.pop()
+    if (!next) return
+    para.push(digitado)
+    setEditado(true)
+    avisar(avisoDe(next))
+    mostrar(next)
+  }
+  const desfazer = () => voltar(passado.current, futuro.current)
+  const refazer = () => voltar(futuro.current, passado.current)
 
   /** Texto que não é um valor válido não muda nada: fica o valor anterior. */
   function colar(campo: HTMLInputElement, antes: string, texto: string, depois: string) {
-    const colado = colarValor(antes, texto, depois)
-    if (!colado) return
+    const colado = colarValor(digitado, antes, texto, depois)
+    // o valor que ficou pode ter um ponto a conferir: esse aviso continua
+    if (!colado) return avisar([AVISO_COLAGEM, avisoDe(digitado)].filter(Boolean).join(' '))
     if (focused) cursorPendente.current = { campo, posicao: colado.cursor }
-    atualizar(colado.valor)
+    editar(colado.digitado)
   }
 
   function handlePaste(e: React.ClipboardEvent<HTMLInputElement>) {
@@ -129,17 +187,33 @@ const MoneyInput = forwardRef<HTMLInputElement, MoneyInputProps>(function MoneyI
     colar(e.currentTarget, '', texto, '')
   }
 
+  function handleKeyDown(e: React.KeyboardEvent<HTMLInputElement>) {
+    if (!(e.ctrlKey || e.metaKey) || e.altKey) return
+    const tecla = e.key.toLowerCase()
+    if (tecla !== 'z' && tecla !== 'y') return
+    e.preventDefault()
+    if (tecla === 'y' || e.shiftKey) refazer()
+    else desfazer()
+  }
+
   function handleChange(e: React.ChangeEvent<HTMLInputElement>) {
     const campo = e.target
+    const { inputType, data } = e.nativeEvent as InputEvent
+    // "Desfazer" do menu do navegador ou do celular
+    if (inputType === 'historyUndo') return desfazer()
+    if (inputType === 'historyRedo') return refazer()
+    const cursor = campo.selectionStart ?? campo.value.length
     // A sugestão "colar" do teclado do celular não dispara paste: o texto chega
     // inteiro, como se fosse uma tecla só.
-    const { inputType, data } = e.nativeEvent as InputEvent
     if (inputType === 'insertText' && data && data.length > 1) {
-      const fim = campo.selectionStart ?? campo.value.length
-      colar(campo, campo.value.slice(0, fim - data.length), data, campo.value.slice(fim))
+      colar(campo, campo.value.slice(0, cursor - data.length), data, campo.value.slice(cursor))
       return
     }
-    atualizar(sanitizeInput(campo.value))
+    const { descartou, ...lido } = lerDigitado(digitado, campo.value, cursor)
+    if (focused && lido.texto !== campo.value) {
+      cursorPendente.current = { campo, posicao: cursorEquivalente(campo.value.slice(0, cursor), lido.texto) }
+    }
+    editar(lido, descartou)
   }
 
   function handleBlur() {
@@ -148,32 +222,49 @@ const MoneyInput = forwardRef<HTMLInputElement, MoneyInputProps>(function MoneyI
     // Normaliza pra 2 casas decimais (sem arredondar pra cima)
     const n = parseFloat(toUS(internal))
     if (!isNaN(n) && n >= 0) {
-      atualizar(n.toFixed(2).replace('.', ','))
+      mostrar(pronto(n.toFixed(2).replace('.', ',')))
     }
   }
 
-  const displayed = focused ? internal : toBRDisplay(internal)
+  const displayed = focused ? digitado.texto : toBRDisplay(internal)
+
+  // Valor final escrito por extenso enquanto se digita ("1234" → R$ 1.234,00):
+  // Enter envia sem passar pela formatação da saída do campo.
+  const final = porExtenso(internal)
+  const resumo = editado && !disabled && final ? `Valor: ${final}` : ''
+  const textoAviso = disabled ? '' : aviso.texto
+  const idResumo = `${idBase}-valor`
+  const idAviso = `${idBase}-aviso`
+  const descricao = [resumo && idResumo, textoAviso && idAviso].filter(Boolean).join(' ')
 
   return (
-    <input
-      ref={ref}
-      type="text"
-      inputMode="decimal"
-      autoComplete="off"
-      value={displayed}
-      onChange={handleChange}
-      onPaste={handlePaste}
-      onDrop={handleDrop}
-      onFocus={() => setFocused(true)}
-      onBlur={handleBlur}
-      placeholder={placeholder}
-      required={required}
-      disabled={disabled}
-      className={className}
-      id={id}
-      name={name}
-      {...rest}
-    />
+    <>
+      <input
+        ref={ref}
+        type="text"
+        inputMode="decimal"
+        autoComplete="off"
+        value={displayed}
+        onChange={handleChange}
+        onKeyDown={handleKeyDown}
+        onPaste={handlePaste}
+        onDrop={handleDrop}
+        onFocus={() => setFocused(true)}
+        onBlur={handleBlur}
+        placeholder={placeholder}
+        required={required}
+        disabled={disabled}
+        className={className}
+        id={id}
+        name={name}
+        aria-describedby={descricao || undefined}
+        {...rest}
+      />
+      {resumo && <p id={idResumo} className="text-xs text-text-2">{resumo}</p>}
+      {textoAviso && (
+        <p key={aviso.vez} id={idAviso} role="alert" className="text-xs text-nota-rejeitada">{textoAviso}</p>
+      )}
+    </>
   )
 })
 

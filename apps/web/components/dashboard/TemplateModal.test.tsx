@@ -120,3 +120,49 @@ describe('TemplateModal — valor padrão (#313)', () => {
     expect((gravacoes[0].body.servico as { valor: number }).valor).toBe(1234.56)
   })
 })
+
+describe('TemplateModal — digitar o valor (#333)', () => {
+  async function abrirComValor() {
+    respostaEmpresa = () => json({ isMei: true, isSimplesNacional: true })
+    await abrir({ ...TEMPLATE, servico: { ...TEMPLATE.servico, valor: 999.9 } })
+    return { user: userEvent.setup(), campo: screen.getByDisplayValue('999,90') as HTMLInputElement }
+  }
+  async function salvar(user: ReturnType<typeof userEvent.setup>) {
+    await user.click(screen.getByRole('button', { name: 'Salvar alterações' }))
+    await waitFor(() => expect(gravacoes).toHaveLength(1))
+    return (gravacoes[0].body.servico as { valor: number }).valor
+  }
+
+  it.each([
+    ['1.234,56', 'Valor: R$ 1.234,56', 1234.56],
+    ['1.234', 'Valor: R$ 1.234,00', 1234],
+  ])('"%s" tecla a tecla é o que aparece e o que é salvo', async (teclas, resumo, salvo) => {
+    const { user, campo } = await abrirComValor()
+    await user.clear(campo)
+    await user.type(campo, teclas)
+    expect(screen.getByText(/^Valor: /).textContent!.replace(/\u00a0/g, ' ')).toBe(resumo)
+    expect(await salvar(user)).toBe(salvo)
+  })
+
+  it('"12.505" avisa que é milhar; Backspace volta a 12,50, na tela e no que é salvo', async () => {
+    const { user, campo } = await abrirComValor()
+    await user.clear(campo)
+    await user.type(campo, '12.505')
+    expect(screen.getByRole('alert').textContent).toMatch(/^Ponto lido como milhar: R\$\s12\.505,00\. Confira o valor\.$/)
+    await user.keyboard('{Backspace}')
+    expect(screen.queryByRole('alert')).toBeNull()
+    expect(screen.getByText(/^Valor: /).textContent).toMatch(/R\$\s12,50$/)
+    expect(await salvar(user)).toBe(12.5)
+  })
+
+  it('colar texto recusado avisa; Ctrl+Z depois de colar salva o valor anterior', async () => {
+    const { user, campo } = await abrirComValor()
+    await user.tripleClick(campo)
+    await user.paste('-1.234,56')
+    expect(screen.getByRole('alert').textContent).toMatch(/^Texto não colado/)
+    await user.paste('1.234,56')
+    await user.keyboard('{Control>}z{/Control}')
+    expect(campo.value).toBe('999,90')
+    expect(await salvar(user)).toBe(999.9)
+  })
+})
