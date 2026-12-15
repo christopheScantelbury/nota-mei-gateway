@@ -1,0 +1,292 @@
+import { describe, it, expect, vi } from 'vitest'
+import { useState } from 'react'
+import { render, screen, act, fireEvent, createEvent } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
+import MoneyInput from './MoneyInput'
+
+// Pai controlado, como nas telas: guarda o que o campo emite e devolve em `value`.
+let valorDoPai = ''
+let mudarPeloPai: (v: string) => void = () => {}
+const emitidos = vi.fn()
+
+function Tela({ inicial = '' }: { inicial?: string }) {
+  const [valor, setValor] = useState(inicial)
+  valorDoPai = valor
+  mudarPeloPai = setValor
+  return (
+    <>
+      <MoneyInput value={valor} onChange={v => { emitidos(v); setValor(v) }} aria-label="Valor" />
+      <button type="button">fora</button>
+    </>
+  )
+}
+
+function montar(inicial = '') {
+  emitidos.mockClear()
+  render(<Tela inicial={inicial} />)
+  return { user: userEvent.setup(), campo: screen.getByLabelText('Valor') as HTMLInputElement }
+}
+
+/** O número que a tela mostra, lido como uma pessoa leria (pt-BR). */
+const numeroNaTela = (campo: HTMLInputElement) =>
+  parseFloat(campo.value.replace(/\./g, '').replace(',', '.'))
+
+const sair = (user: ReturnType<typeof userEvent.setup>) =>
+  user.click(screen.getByRole('button', { name: 'fora' }))
+
+describe('MoneyInput — colar (#313)', () => {
+  it.each([
+    // critérios da issue
+    ['1.234,56', '1.234,56'],
+    ['1234,56', '1.234,56'],
+    ['1234.56', '1.234,56'],
+    ['R$ 1.234,56', '1.234,56'],
+    // variações do mesmo texto vindas de planilha, e-mail e site
+    ['R$\u00a01.234,56', '1.234,56'],
+    ['  R$1.234,56\r\n', '1.234,56'],
+    ['\u200e1.234,56', '1.234,56'],
+    ['1,234.56', '1.234,56'],
+    // ponto com 3 dígitos é milhar; com 1 ou 2 é decimal
+    ['1.234', '1.234,00'],
+    ['1.234.567', '1.234.567,00'],
+    ['1234.5', '1.234,50'],
+    ['1234,5', '1.234,50'],
+    ['1.5', '1,50'],
+    ['0.50', '0,50'],
+    ['1234', '1.234,00'],
+    ['9.999.999.999,99', '9.999.999.999,99'],
+  ])('%j em campo vazio vira %s', async (texto, esperado) => {
+    const { user, campo } = montar()
+    await user.click(campo)
+    await user.paste(texto)
+    // o pai já tem o número certo antes de sair do campo (ex.: Enter envia)
+    expect(parseFloat(valorDoPai)).toBe(numeroNaTela(campo))
+    await sair(user)
+    expect(campo.value).toBe(esperado)
+    expect(parseFloat(valorDoPai)).toBe(numeroNaTela(campo))
+  })
+
+  it.each([
+    ['texto sem número', 'abc'],
+    ['só o símbolo', 'R$'],
+    ['vazio', '   '],
+    ['negativo', '-1.234,56'],
+    ['negativo com R$', 'R$ -1.234,56'],
+    ['sinal antes do R$', '-R$ 1.234,56'],
+    ['negativo com sinal Unicode', '\u22121.234,56'],
+    ['negativo contábil', '(1.234,56)'],
+    ['acima do limite', '10.000.000.000,00'],
+    ['acima do limite sem separador', '123456789012'],
+    ['mais de 2 casas', '1234,567'],
+    ['ambíguo com vírgula', '1,234'],
+    ['milhar que começa com zero', '0.500'],
+    ['grupos de milhar errados', '1.23.456'],
+    ['dois números', '100,00 200,00'],
+    ['data', '13/12/2026'],
+    ['número no meio de texto', 'total 1.234,56 em 2x'],
+    ['notação científica', '1e5'],
+  ])('%s (%j) mantém o valor anterior', async (_caso, texto) => {
+    const { user, campo } = montar('500.00')
+    await user.tripleClick(campo)
+    await user.paste(texto)
+    expect(campo.value).toBe('500,00')
+    expect(valorDoPai).toBe('500.00')
+    await sair(user)
+    expect(campo.value).toBe('500,00')
+    expect(valorDoPai).toBe('500.00')
+  })
+
+  it('campo vazio continua vazio quando o texto colado não é um valor', async () => {
+    const { user, campo } = montar()
+    await user.click(campo)
+    await user.paste('-50,00')
+    await sair(user)
+    expect(campo.value).toBe('')
+    expect(valorDoPai).toBe('')
+  })
+
+  it.each([
+    ['tudo selecionado', 0, 6],
+    ['cursor no fim', 6, 6],
+    ['cursor no começo', 0, 0],
+    ['parte selecionada', 0, 3],
+  ])('valor completo em campo já preenchido substitui o anterior (%s)', async (_caso, de, ate) => {
+    const { user, campo } = montar('500.00')
+    await user.click(campo)
+    campo.setSelectionRange(de, ate)
+    await user.paste('R$ 1.234,56')
+    await sair(user)
+    expect(campo.value).toBe('1.234,56')
+    expect(valorDoPai).toBe('1234.56')
+  })
+
+  // "R$" diz que o texto é um valor inteiro, mesmo sem milhar nem centavos
+  describe.each([
+    ['com espaço', 'R$ 1234'],
+    ['sem espaço', 'R$1234'],
+    ['minúsculo', 'r$ 1234'],
+    ['espaço não separável', 'R$\u00a01234'],
+  ])('"R$" e só dígitos (%s) substitui o campo todo', (_forma, texto) => {
+    it.each([
+      ['parte selecionada', '500.00', 0, 1],
+      ['tudo selecionado', '500.00', 0, 6],
+      ['cursor no meio', '500.00', 1, 1],
+      ['campo vazio', '', 0, 0],
+    ])('%s', async (_caso, inicial, de, ate) => {
+      const { user, campo } = montar(inicial)
+      await user.click(campo)
+      campo.setSelectionRange(de, ate)
+      await user.paste(texto)
+      expect(campo.value).toBe('1234,00')
+      expect(valorDoPai).toBe('1234.00')
+      await sair(user)
+      expect(campo.value).toBe('1.234,00')
+      expect(valorDoPai).toBe('1234.00')
+    })
+  })
+
+  it('"R$" com valor acima do limite mantém o anterior, também com parte selecionada', async () => {
+    const { user, campo } = montar('500.00')
+    await user.click(campo)
+    campo.setSelectionRange(0, 1)
+    await user.paste('R$ 12345678901')
+    await sair(user)
+    expect(campo.value).toBe('500,00')
+    expect(valorDoPai).toBe('500.00')
+  })
+
+  it('só dígitos entram no lugar da parte selecionada, e o cursor fica depois deles', async () => {
+    const { user, campo } = montar('1234.56')
+    await user.click(campo)
+    expect(campo.value).toBe('1234,56')
+    campo.setSelectionRange(1, 3) // "23"
+    await user.paste('99')
+    expect(campo.value).toBe('1994,56')
+    expect(campo.selectionStart).toBe(3)
+    expect(campo.selectionEnd).toBe(3)
+    await sair(user)
+    expect(campo.value).toBe('1.994,56')
+    expect(valorDoPai).toBe('1994.56')
+  })
+
+  it('centavos colados (",75") entram no lugar dos centavos selecionados', async () => {
+    const { user, campo } = montar('1234.56')
+    await user.click(campo)
+    campo.setSelectionRange(4, 7)
+    await user.paste(',75')
+    await sair(user)
+    expect(campo.value).toBe('1.234,75')
+    expect(valorDoPai).toBe('1234.75')
+  })
+
+  it.each([
+    ['dígitos depois dos centavos', 6, '99'],
+    ['a soma passa do limite', 0, '99999999'],
+  ])('trecho que não cabe no valor atual mantém o anterior (%s)', async (_caso, cursor, texto) => {
+    const { user, campo } = montar('500.00')
+    await user.click(campo)
+    campo.setSelectionRange(cursor, cursor)
+    await user.paste(texto)
+    await sair(user)
+    expect(campo.value).toBe('500,00')
+    expect(valorDoPai).toBe('500.00')
+  })
+
+  it('colar pelo teclado do celular (chega como digitação de vários caracteres)', async () => {
+    const { user, campo } = montar()
+    await user.click(campo)
+    const inserir = (texto: string) => {
+      const depois = campo.value + texto
+      fireEvent(campo, (() => {
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(campo, depois)
+        campo.setSelectionRange(depois.length, depois.length)
+        return createEvent.input(campo, { data: texto, inputType: 'insertText' })
+      })())
+    }
+    inserir('R$ 1.234,56')
+    expect(campo.value).toBe('1234,56')
+    expect(valorDoPai).toBe('1234.56')
+    inserir('-9,99')
+    expect(campo.value).toBe('1234,56')
+    expect(valorDoPai).toBe('1234.56')
+  })
+
+  it('arrastar e soltar segue a mesma leitura', () => {
+    const { campo } = montar('500.00')
+    const soltar = (texto: string) => fireEvent.drop(campo, { dataTransfer: { getData: () => texto } })
+    soltar('1.234,56')
+    expect(campo.value).toBe('1.234,56')
+    expect(valorDoPai).toBe('1234.56')
+    soltar('-9,99')
+    expect(campo.value).toBe('1.234,56')
+    expect(valorDoPai).toBe('1234.56')
+  })
+})
+
+describe('MoneyInput — digitar continua como antes', () => {
+  it.each([
+    // teclas, durante a digitação, depois de sair do campo
+    ['1234,56', '1234,56', '1.234,56'],
+    ['1234.56', '1234,56', '1.234,56'], // ponto é atalho para vírgula
+    ['1234', '1234', '1.234,00'],
+    ['1.5', '1,5', '1,50'],
+    ['12,345', '12,34', '12,34'],
+    ['a1b2-3', '123', '123,00'],
+    ['1,2,3', '1,23', '1,23'],
+    [',5', ',5', '0,50'],
+    ['1.234,56', '1,23', '1,23'], // tecla a tecla o ponto já virou vírgula
+  ])('%s', async (teclas, durante, depois) => {
+    const { user, campo } = montar()
+    await user.type(campo, teclas)
+    expect(campo.value).toBe(durante)
+    expect(valorDoPai).toBe(durante.replace(',', '.'))
+    await sair(user)
+    expect(campo.value).toBe(depois)
+    expect(parseFloat(valorDoPai)).toBe(numeroNaTela(campo))
+  })
+
+  it('corrigir e apagar um valor preenchido', async () => {
+    const { user, campo } = montar('1234.56')
+    await user.click(campo)
+    await user.keyboard('{End}{Backspace}{Backspace}78')
+    expect(campo.value).toBe('1234,78')
+    await user.clear(campo)
+    expect(campo.value).toBe('')
+    expect(valorDoPai).toBe('')
+    await sair(user)
+    expect(campo.value).toBe('')
+  })
+})
+
+describe('MoneyInput — valor que vem de fora (template, nota copiada, automação)', () => {
+  it.each([
+    ['999.9', '999,90'],
+    ['150', '150,00'],
+    ['1234.5', '1.234,50'],
+    ['1234.56', '1.234,56'],
+    ['1.234,5', '1.234,50'],
+    ['', ''],
+  ])('%j aparece como %j, ao abrir e ao trocar depois', (valor, esperado) => {
+    const { campo } = montar(valor)
+    expect(campo.value).toBe(esperado)
+    expect(emitidos).not.toHaveBeenCalled() // mostrar não é editar
+    act(() => mudarPeloPai('7'))
+    act(() => mudarPeloPai(valor))
+    expect(campo.value).toBe(esperado)
+  })
+
+  it('valor com mais de 2 casas aparece como está, sem esconder o que seria enviado', () => {
+    const { campo } = montar('10.555')
+    expect(campo.value).toBe('10,555')
+  })
+
+  it('valor que chega com o campo em foco aparece na tela', async () => {
+    const { user, campo } = montar()
+    await user.click(campo)
+    act(() => mudarPeloPai('150.00'))
+    expect(campo.value).toBe('150,00')
+    await sair(user)
+    expect(campo.value).toBe('150,00')
+    expect(valorDoPai).toBe('150.00')
+  })
+})
