@@ -39,7 +39,8 @@ CREATE TABLE IF NOT EXISTS auth.users (
   created_at timestamptz DEFAULT now()
 );
 
--- Colunas do GoTrue que o cadastro de MEI lê para reconhecer conta sem cadastro (#328).
+-- Colunas do GoTrue com a marca do cadastro: os testes de integração montam contas com
+-- e sem ela para conferir que nenhuma é reaproveitada (#328).
 ALTER TABLE auth.users ADD COLUMN IF NOT EXISTS raw_user_meta_data jsonb;
 ALTER TABLE auth.users ADD COLUMN IF NOT EXISTS last_sign_in_at    timestamptz;
 

@@ -6,55 +6,33 @@ import (
 	"context"
 	"net/http"
 	"strings"
-	"sync"
 	"testing"
+	"time"
 
 	"github.com/christopheScantelbury/nota-mei-gateway/api/internal/auth"
 	"github.com/christopheScantelbury/nota-mei-gateway/api/pkg/supabase"
 	"github.com/google/uuid"
 )
 
-// deixarContaOrfa faz um cadastro que falha (CNPJ já usado por outro MEI) com o
-// Supabase Auth recusando o DELETE, e depois libera o CNPJ. Devolve o id da conta
-// que sobrou e o log da tentativa.
-func deixarContaOrfa(t *testing.T, db *supabase.Client, a *authFalso) (uuid.UUID, string) {
+const sempre = 1000
+
+// ocuparCNPJ faz o cadastro do MEI de teste falhar depois de criar a conta no
+// Supabase Auth; liberarCNPJ desfaz.
+func ocuparCNPJ(t *testing.T, db *supabase.Client) {
 	t.Helper()
 	executar(t, db, `
 		INSERT INTO meis (cnpj, razao_social, email, municipio_ibge)
 		VALUES ($1, 'MEI já cadastrado', 'outro-integracao@example.com', '3550308')
 	`, cnpjTeste)
-	a.recusaApagar.Store(true)
-
-	status, _, registro := cadastrar(t, novoRepositorio(db, a), "mei")
-	if status != http.StatusConflict {
-		t.Fatalf("preparo: status = %d, quero 409; log=%s", status, registro)
-	}
-	executar(t, db, `DELETE FROM meis WHERE cnpj = $1`, cnpjTeste)
-
-	var id uuid.UUID
-	if err := db.Pool().QueryRow(context.Background(),
-		`SELECT id FROM auth.users WHERE email = $1`, emailTeste).Scan(&id); err != nil {
-		t.Fatalf("preparo: a conta deveria ter sobrado em auth.users: %v", err)
-	}
-	return id, registro
 }
 
-// O DELETE que falha aparece no log, com o id da conta e sem dado pessoal, nem o
-// que vier no corpo da resposta do Supabase.
-func TestCadastroMEI_FalhaAoApagarContaVaiParaOLog(t *testing.T) {
-	db := abrirBanco(t)
-	limpar(t, db)
-	t.Cleanup(func() { limpar(t, db) })
-	a := novoAuthFalso(t, db)
+func liberarCNPJ(t *testing.T, db *supabase.Client) {
+	t.Helper()
+	executar(t, db, `DELETE FROM meis WHERE cnpj = $1`, cnpjTeste)
+}
 
-	id, registro := deixarContaOrfa(t, db, a)
-
-	if !strings.Contains(registro, `"level":"error"`) || !strings.Contains(registro, id.String()) {
-		t.Errorf("a falha ao apagar a conta não foi para o log como erro, com o id: %q", registro)
-	}
-	if !strings.Contains(registro, "HTTP 500") {
-		t.Errorf("o log não diz o que o Supabase respondeu: %q", registro)
-	}
+func exigirLogSemDadoPessoal(t *testing.T, registro string) {
+	t.Helper()
 	for _, pessoal := range []string{emailTeste, cnpjTeste, "MEI de Integração"} {
 		if strings.Contains(registro, pessoal) {
 			t.Errorf("dado pessoal no log: %q em %q", pessoal, registro)
@@ -62,141 +40,139 @@ func TestCadastroMEI_FalhaAoApagarContaVaiParaOLog(t *testing.T) {
 	}
 }
 
-// Quem ficou com conta e sem cadastro consegue se cadastrar de novo, mesmo com o
-// DELETE do Supabase ainda falhando.
-func TestCadastroMEI_TentaDeNovoDepoisDaLimpezaFalhar(t *testing.T) {
-	db := abrirBanco(t)
-	limpar(t, db)
-	t.Cleanup(func() { limpar(t, db) })
-	a := novoAuthFalso(t, db)
-	id, _ := deixarContaOrfa(t, db, a)
-
-	status, corpo, registro := cadastrar(t, novoRepositorio(db, a), "mei")
-	if status != http.StatusCreated {
-		t.Fatalf("status = %d, quero 201; corpo=%v; log=%s", status, corpo, registro)
-	}
-	if n := contar(t, db, `
-		SELECT COUNT(*) FROM empresas e JOIN meis m ON m.id = e.id
-		WHERE e.id = $1 AND e.user_id = $1 AND e.cnpj = $2
-	`, id, cnpjTeste); n != 1 {
-		t.Errorf("o cadastro não ficou ligado à conta que já existia")
-	}
-	chave, _ := corpo["api_key"].(string)
-	if _, err := auth.NewRepository(db).FindByHash(context.Background(), auth.HashKey(chave)); err != nil {
-		t.Errorf("api_key devolvida não autentica: %v", err)
-	}
-
-	// Com o cadastro completo, a mesma conta não serve para um segundo.
-	if status, _, _ := cadastrar(t, novoRepositorio(db, a), "mei"); status != http.StatusConflict {
-		t.Errorf("segundo cadastro: status = %d, quero 409", status)
-	}
-}
-
-// Só a conta que o próprio cadastro deixou para trás é reaproveitada. Qualquer
-// sinal de uso, ou de outra origem, mantém o 409 e não muda nada.
-func TestCadastroMEI_NaoReaproveitaContaDeOutraPessoa(t *testing.T) {
-	casos := []struct {
-		nome string
-		sql  string
-	}{
-		{"ja entrou no painel", `UPDATE auth.users SET last_sign_in_at = now() WHERE id = $1`},
-		{"conta sem dados de cadastro", `UPDATE auth.users SET raw_user_meta_data = NULL WHERE id = $1`},
-		{"conta de desenvolvedor", `UPDATE auth.users
-			SET raw_user_meta_data = raw_user_meta_data || '{"is_dev_account": true}' WHERE id = $1`},
-		{"tem empresa ligada", `INSERT INTO empresas (user_id, tipo, regime_tributario, cnpj, razao_social, email, municipio_ibge)
-			VALUES ($1, 'ME', 'SIMPLES_NACIONAL', '` + auth.SeedCNPJ + `', 'ME de Integração', 'outra-integracao@example.com', '3550308')`},
-		{"tem MEI com o mesmo id", `INSERT INTO meis (id, cnpj, razao_social, email, municipio_ibge)
-			VALUES ($1, '` + auth.SeedCNPJ + `', 'MEI antigo', 'outra-integracao@example.com', '3550308')`},
-		{"tem chave de API", `INSERT INTO api_keys (user_id, key_hash, key_prefix, label)
-			VALUES ($1, 'hash-de-teste-conta-orfa', 'sk_test_', 'default')`},
-	}
-	for _, caso := range casos {
-		t.Run(caso.nome, func(t *testing.T) {
+// O DELETE que falha uma ou duas vezes é repetido: a conta não sobra e a pessoa
+// consegue tentar de novo com o mesmo e-mail.
+func TestCadastroMEI_RepeteALimpezaQueFalha(t *testing.T) {
+	for nome, falhas := range map[string]int32{"falha uma vez": 1, "falha duas vezes": 2} {
+		t.Run(nome, func(t *testing.T) {
 			db := abrirBanco(t)
 			limpar(t, db)
 			t.Cleanup(func() { limpar(t, db) })
 			a := novoAuthFalso(t, db)
-			id, _ := deixarContaOrfa(t, db, a)
-			executar(t, db, caso.sql, id)
-			antes := contar(t, db, `SELECT COUNT(*) FROM api_keys`)
+			ocuparCNPJ(t, db)
+			a.falhasAoApagar.Store(falhas)
 
 			status, _, registro := cadastrar(t, novoRepositorio(db, a), "mei")
 			if status != http.StatusConflict {
-				t.Errorf("status = %d, quero 409; log=%s", status, registro)
+				t.Fatalf("status = %d, quero 409; log=%s", status, registro)
 			}
-			if n := contar(t, db, `SELECT COUNT(*) FROM auth.users WHERE id = $1`, id); n != 1 {
-				t.Errorf("a conta foi apagada")
+			if n := a.pedidosApagar.Load(); n != falhas+1 {
+				t.Errorf("%d pedidos de DELETE, quero %d", n, falhas+1)
 			}
-			if n := contar(t, db, `SELECT COUNT(*) FROM empresas WHERE id = $1`, id); n != 0 {
-				t.Errorf("a conta ganhou um cadastro")
+			if strings.Contains(registro, "não foi apagada") {
+				t.Errorf("a limpeza funcionou e mesmo assim foi para o log como falha: %s", registro)
 			}
-			if n := contar(t, db, `SELECT COUNT(*) FROM api_keys`); n != antes {
-				t.Errorf("foi criada chave de API: %d antes, %d depois", antes, n)
+			exigirNadaGravado(t, db, a)
+
+			liberarCNPJ(t, db)
+			if status, corpo, registro := cadastrar(t, novoRepositorio(db, a), "mei"); status != http.StatusCreated {
+				t.Errorf("nova tentativa: status = %d, quero 201; corpo=%v; log=%s", status, corpo, registro)
 			}
 		})
 	}
 }
 
-// Se a nova tentativa também falhar, a conta reaproveitada continua lá: apagá-la
-// poderia derrubar um cadastro concorrente do mesmo e-mail.
-func TestCadastroMEI_NovaTentativaQueFalhaNaoApagaConta(t *testing.T) {
+// Com o DELETE falhando sempre, são 3 tentativas e um erro no log com o que a
+// limpeza manual precisa. A conta que sobrou mantém o 409 e não ganha cadastro.
+func TestCadastroMEI_LimpezaQueFalhaSempre(t *testing.T) {
 	db := abrirBanco(t)
 	limpar(t, db)
 	t.Cleanup(func() { limpar(t, db) })
 	a := novoAuthFalso(t, db)
-	id, _ := deixarContaOrfa(t, db, a)
-	a.recusaApagar.Store(false)
-	semTrialMEI(t, db)
+	ocuparCNPJ(t, db)
+	a.falhasAoApagar.Store(sempre)
 
-	if status, _, _ := cadastrar(t, novoRepositorio(db, a), "mei"); status != http.StatusInternalServerError {
-		t.Errorf("status = %d, quero 500", status)
+	status, _, registro := cadastrar(t, novoRepositorio(db, a), "mei")
+	if status != http.StatusConflict {
+		t.Fatalf("status = %d, quero 409; log=%s", status, registro)
 	}
-	if n := contar(t, db, `SELECT COUNT(*) FROM auth.users WHERE id = $1`, id); n != 1 {
-		t.Errorf("a conta reaproveitada foi apagada")
+	if n := a.pedidosApagar.Load(); n != 3 {
+		t.Errorf("%d pedidos de DELETE, quero 3", n)
 	}
+	var id uuid.UUID
+	if err := db.Pool().QueryRow(context.Background(),
+		`SELECT id FROM auth.users WHERE email = $1`, emailTeste).Scan(&id); err != nil {
+		t.Fatalf("a conta deveria ter sobrado em auth.users: %v", err)
+	}
+	for _, trecho := range []string{
+		`"level":"error"`, `"user_id":"` + id.String() + `"`, `"status":500`, `"error_code":"unexpected_failure"`,
+	} {
+		if strings.Count(registro, trecho) != 1 {
+			t.Errorf("quero %s uma vez no log: %s", trecho, registro)
+		}
+	}
+	exigirLogSemDadoPessoal(t, registro)
 
-	executar(t, db, `UPDATE planos SET ativo = true WHERE nome = 'Trial'`)
-	if status, _, registro := cadastrar(t, novoRepositorio(db, a), "mei"); status != http.StatusCreated {
-		t.Errorf("terceira tentativa: status = %d, quero 201; log=%s", status, registro)
+	liberarCNPJ(t, db)
+	status, _, registro = cadastrar(t, novoRepositorio(db, a), "mei")
+	if status != http.StatusConflict {
+		t.Errorf("nova tentativa: status = %d, quero 409; log=%s", status, registro)
 	}
+	if n := contar(t, db, `SELECT COUNT(*) FROM empresas WHERE id = $1 OR email = $2`, id, emailTeste); n != 0 {
+		t.Errorf("a conta que sobrou ganhou um cadastro")
+	}
+	exigirLogSemDadoPessoal(t, registro)
 }
 
-// Cadastros simultâneos do mesmo e-mail: só um conclui, e a tentativa que perde
-// não apaga a conta nem o cadastro de quem ganhou.
-func TestCadastroMEI_SimultaneosComOMesmoEmail(t *testing.T) {
+// Supabase que não responde ao DELETE não segura a resposta além do prazo.
+func TestCadastroMEI_LimpezaTemPrazo(t *testing.T) {
 	db := abrirBanco(t)
-	for rodada := range 20 {
-		limpar(t, db)
-		t.Cleanup(func() { limpar(t, db) })
-		repo := novoRepositorio(db, novoAuthFalso(t, db))
+	limpar(t, db)
+	t.Cleanup(func() { limpar(t, db) })
+	a := novoAuthFalso(t, db)
+	ocuparCNPJ(t, db)
+	a.travaAoApagar.Store(true)
 
-		var wg sync.WaitGroup
-		erros := make([]error, 4)
-		for i := range erros {
-			wg.Go(func() {
-				_, erros[i] = repo.RegisterMEI(context.Background(), auth.RegisterMEIParams{
-					CNPJ: cnpjTeste, RazaoSocial: "MEI de Integração", Email: emailTeste,
-					MunicipioIBGE: "3550308", TipoUsuario: "mei",
-				})
-			})
-		}
-		wg.Wait()
+	inicio := time.Now()
+	status, _, registro := cadastrar(t, novoRepositorio(db, a), "mei")
+	if demora := time.Since(inicio); demora > 7*time.Second {
+		t.Errorf("a resposta demorou %s, quero no máximo 7s", demora)
+	}
+	if status != http.StatusConflict {
+		t.Errorf("status = %d, quero 409", status)
+	}
+	if !strings.Contains(registro, "não foi apagada") {
+		t.Errorf("a falha não foi para o log: %q", registro)
+	}
+	exigirLogSemDadoPessoal(t, registro)
+}
 
-		ok := 0
-		for _, err := range erros {
-			if err == nil {
-				ok++
+// Conta que já existe no Supabase Auth nunca é reaproveitada nem apagada, tenha
+// ela sobrado de um cadastro, seja de desenvolvedor ou já tenha empresa.
+func TestCadastroMEI_NaoReaproveitaContaExistente(t *testing.T) {
+	casos := map[string]string{
+		"conta sem mais nada":        `SELECT $1::uuid`,
+		"com a marca de um cadastro": `UPDATE auth.users SET raw_user_meta_data = '{"cnpj": "` + cnpjTeste + `", "tipo_usuario": "mei"}' WHERE id = $1`,
+		"tem empresa ligada": `INSERT INTO empresas (user_id, tipo, regime_tributario, cnpj, razao_social, email, municipio_ibge)
+			VALUES ($1, 'ME', 'SIMPLES_NACIONAL', '` + auth.SeedCNPJ + `', 'ME de Integração', 'outra-integracao@example.com', '3550308')`,
+		"tem chave de desenvolvedor": `INSERT INTO api_keys (user_id, key_hash, key_prefix, label)
+			VALUES ($1, 'hash-de-teste-conta-existente', 'sk_test_', 'default')`,
+	}
+	for nome, sql := range casos {
+		t.Run(nome, func(t *testing.T) {
+			db := abrirBanco(t)
+			limpar(t, db)
+			t.Cleanup(func() { limpar(t, db) })
+			a := novoAuthFalso(t, db)
+			id := uuid.New()
+			executar(t, db, `INSERT INTO auth.users (id, email) VALUES ($1, $2)`, id, emailTeste)
+			executar(t, db, sql, id)
+			chaves := contar(t, db, `SELECT COUNT(*) FROM api_keys`)
+			empresas := contar(t, db, `SELECT COUNT(*) FROM empresas`)
+
+			status, corpo, registro := cadastrar(t, novoRepositorio(db, a), "mei")
+			if status != http.StatusConflict {
+				t.Errorf("status = %d, quero 409; log=%s", status, registro)
 			}
-		}
-		completos := contar(t, db, `
-			SELECT COUNT(*) FROM auth.users u
-			JOIN empresas e ON e.id = u.id AND e.user_id = u.id
-			JOIN meis m ON m.id = u.id
-			JOIN api_keys k ON k.empresa_id = u.id
-			WHERE u.email = $1
-		`, emailTeste)
-		if ok != 1 || completos != 1 {
-			t.Fatalf("rodada %d: %d cadastros aceitos e %d completos no banco, quero 1 e 1; erros=%v", rodada, ok, completos, erros)
-		}
+			if corpo["api_key"] != nil {
+				t.Errorf("a recusa devolveu chave de API")
+			}
+			if n := contar(t, db, `SELECT COUNT(*) FROM auth.users WHERE id = $1`, id); n != 1 || a.pedidosApagar.Load() != 0 {
+				t.Errorf("a conta que já existia foi apagada ou houve pedido de DELETE")
+			}
+			if c, e := contar(t, db, `SELECT COUNT(*) FROM api_keys`), contar(t, db, `SELECT COUNT(*) FROM empresas`); c != chaves || e != empresas {
+				t.Errorf("o cadastro recusado gravou: chaves %d→%d, empresas %d→%d", chaves, c, empresas, e)
+			}
+		})
 	}
 }

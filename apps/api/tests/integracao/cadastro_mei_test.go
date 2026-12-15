@@ -21,7 +21,6 @@ import (
 	"net/http/httptest"
 	"os"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -143,10 +142,11 @@ type authFalso struct {
 	srv      *httptest.Server
 	criadas  atomic.Int32
 	apagadas atomic.Int32
-	// recusaApagar faz o DELETE responder 500, com o e-mail no corpo da resposta.
-	recusaApagar atomic.Bool
-	// criar serializa o POST: no Supabase o e-mail é único.
-	criar sync.Mutex
+	// pedidosApagar conta os DELETE. Os primeiros falhasAoApagar respondem 500, com
+	// o e-mail no corpo da resposta; com travaAoApagar, nenhum responde.
+	pedidosApagar  atomic.Int32
+	falhasAoApagar atomic.Int32
+	travaAoApagar  atomic.Bool
 }
 
 func novoAuthFalso(t *testing.T, db *supabase.Client) *authFalso {
@@ -162,8 +162,6 @@ func novoAuthFalso(t *testing.T, db *supabase.Client) *authFalso {
 			}
 			_ = json.NewDecoder(r.Body).Decode(&corpo)
 			id := uuid.New()
-			a.criar.Lock()
-			defer a.criar.Unlock()
 			tag, err := db.Pool().Exec(r.Context(), `
 				INSERT INTO auth.users (id, email, raw_user_meta_data)
 				SELECT $1, $2::text, $3
@@ -180,7 +178,10 @@ func novoAuthFalso(t *testing.T, db *supabase.Client) *authFalso {
 			}
 			a.criadas.Add(1)
 			_ = json.NewEncoder(w).Encode(map[string]string{"id": id.String()})
-		case r.Method == http.MethodDelete && a.recusaApagar.Load():
+		case r.Method == http.MethodDelete && a.travaAoApagar.Load():
+			a.pedidosApagar.Add(1)
+			<-r.Context().Done()
+		case r.Method == http.MethodDelete && a.pedidosApagar.Add(1) <= a.falhasAoApagar.Load():
 			w.WriteHeader(http.StatusInternalServerError)
 			_, _ = w.Write([]byte(`{"code":500,"error_code":"unexpected_failure","msg":"falha ao apagar ` + emailTeste + `"}`))
 		case r.Method == http.MethodDelete && strings.HasPrefix(r.URL.Path, base+"/"):

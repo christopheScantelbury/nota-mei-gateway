@@ -14,6 +14,7 @@ import (
 
 	"github.com/christopheScantelbury/nota-mei-gateway/api/internal/auth"
 	"github.com/christopheScantelbury/nota-mei-gateway/api/pkg/email"
+	supabasepkg "github.com/christopheScantelbury/nota-mei-gateway/api/pkg/supabase"
 	"github.com/gofiber/fiber/v2"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/rs/zerolog/log"
@@ -162,7 +163,7 @@ func (h *RegisterMEHandler) RegisterME(c *fiber.Ctx) error {
 
 	// CNPJ check-digit validation only (no MEI category check for ME/EPP).
 	if h.cnpjValidator != nil {
-		if err := h.cnpjValidator.Validate(c.Context(), req.CNPJ); err != nil {
+		if err := h.cnpjValidator.Validate(c.UserContext(), req.CNPJ); err != nil {
 			// ONLY a malformed CNPJ blocks. Everything else soft-fails:
 			//   - ErrCNPJNotFound: empresa recém-aberta ainda não indexada na base
 			//     pública (nosso público-alvo!). Antes caía aqui como ErrInvalidCNPJ
@@ -177,7 +178,7 @@ func (h *RegisterMEHandler) RegisterME(c *fiber.Ctx) error {
 					"request_id": c.Locals("request_id"),
 				})
 			}
-			log.Ctx(c.Context()).Warn().Err(err).Str("cnpj", req.CNPJ).
+			log.Ctx(c.UserContext()).Warn().Err(err).
 				Msg("cnpj validation soft-fail (ME registration proceeds)")
 		}
 	}
@@ -206,22 +207,14 @@ func (h *RegisterMEHandler) RegisterME(c *fiber.Ctx) error {
 		}
 	}
 
-	result, err := h.repo.RegisterEmpresa(c.Context(), params)
+	result, err := h.repo.RegisterEmpresa(c.UserContext(), params)
 	if err != nil {
 		var pgErr *pgconn.PgError
 		if errors.As(err, &pgErr) && pgErr.Code == "23505" {
-			return c.Status(fiber.StatusConflict).JSON(fiber.Map{
-				"error":      "CONFLICT",
-				"message":    "CNPJ ou e-mail já cadastrado",
-				"request_id": c.Locals("request_id"),
-			})
+			return cadastroRepetido(c)
 		}
-		log.Ctx(c.Context()).Error().Err(err).Str("cnpj", req.CNPJ).Msg("register ME failed")
-		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{
-			"error":      "INTERNAL_ERROR",
-			"message":    "erro ao cadastrar empresa",
-			"request_id": c.Locals("request_id"),
-		})
+		log.Ctx(c.UserContext()).Error().Err(err).Str("tipo", req.Tipo).Msg("register ME failed")
+		return cadastroFalhou(c)
 	}
 
 	// Trigger Supabase OTP magic link em background — Supabase manda o email
@@ -229,11 +222,12 @@ func (h *RegisterMEHandler) RegisterME(c *fiber.Ctx) error {
 	// A api_key fica armazenada no banco mas NÃO é exposta em response/email —
 	// usuário acessa via dashboard quando precisar (/configuracoes > API Keys).
 	toEmail := strings.TrimSpace(strings.ToLower(req.Email))
+	logger := log.Ctx(c.UserContext())
 	go func() {
 		ctx2, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
 		if err := triggerSupabaseSignupMagicLink(ctx2, toEmail); err != nil {
-			log.Warn().Err(err).Str("email", toEmail).Msg("supabase signup OTP falhou")
+			logger.Warn().Err(err).Str("empresa_id", result.EmpresaID.String()).Msg("supabase signup OTP falhou")
 		}
 	}()
 
@@ -325,8 +319,8 @@ func triggerSupabaseSignupMagicLink(ctx context.Context, email string) error {
 	defer func() { _ = resp.Body.Close() }()
 
 	if resp.StatusCode >= 400 {
-		body, _ := io.ReadAll(resp.Body)
-		return errors.New("supabase otp non-2xx: " + resp.Status + " · " + string(body))
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, 4*1024))
+		return supabasepkg.NewAuthError("enviar link de acesso", resp.StatusCode, body)
 	}
 	return nil
 }

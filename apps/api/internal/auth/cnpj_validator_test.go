@@ -1,11 +1,17 @@
 package auth
 
 import (
+	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
+
+	"github.com/redis/go-redis/v9"
+	"github.com/rs/zerolog"
 )
 
 // ─── checkDigits ──────────────────────────────────────────────────────────────
@@ -225,5 +231,28 @@ func TestIsMEIFlag(t *testing.T) {
 		if isMEIFlag(v) {
 			t.Errorf("isMEIFlag(%q) = true, want false", v)
 		}
+	}
+}
+
+// Com a Receita fora do ar o cadastro segue, e o aviso no log não traz o CNPJ, nem
+// dentro da URL que o erro de rede carrega.
+func TestValidate_ReceitaForaDoArNaoPoeCNPJNoLog(t *testing.T) {
+	const cnpj = "11222333000181"
+	srv := httptest.NewServer(http.NotFoundHandler())
+	srv.Close() // porta fechada: toda conexão é recusada
+	rdb := redis.NewClient(&redis.Options{Addr: strings.TrimPrefix(srv.URL, "http://"), MaxRetries: -1})
+	defer func() { _ = rdb.Close() }()
+	v := &CNPJValidator{rdb: rdb, client: http.DefaultClient, apiURL: srv.URL}
+
+	var registro bytes.Buffer
+	logger := zerolog.New(&registro)
+	if err := v.Validate(logger.WithContext(context.Background()), cnpj); err != nil {
+		t.Errorf("Validate = %v, quero nil (cadastro segue)", err)
+	}
+	if !strings.Contains(registro.String(), "connection refused") {
+		t.Errorf("o log não diz o motivo: %s", registro.String())
+	}
+	if strings.Contains(registro.String(), cnpj) {
+		t.Errorf("CNPJ no log: %s", registro.String())
 	}
 }
