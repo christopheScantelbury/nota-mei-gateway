@@ -151,7 +151,7 @@ func (o *Outbox) Enviar(ctx context.Context, m Mensagem) error {
 	if err != nil {
 		// Sem fila: ainda tenta entregar direto para não perder o e-mail.
 		o.log.Error().Err(err).Str("tipo", m.Tipo).Msg("email: falha ao gravar na fila — tentando envio direto")
-		if _, envErr := o.envio.Entregar(ctx, SendRequest{To: []string{m.Para}, Subject: m.Assunto, HTML: m.HTML}); envErr != nil {
+		if _, envErr := o.envio.Entregar(ctx, SendRequest{Tipo: m.Tipo, To: []string{m.Para}, Subject: m.Assunto, HTML: m.HTML}); envErr != nil {
 			return fmt.Errorf("fila indisponível (%v) e envio falhou: %w", err, envErr)
 		}
 		return nil
@@ -164,7 +164,7 @@ func (o *Outbox) Enviar(ctx context.Context, m Mensagem) error {
 
 // entregar tenta enviar e grava o resultado. true = entregue.
 func (o *Outbox) entregar(ctx context.Context, id uuid.UUID, tentativa int, tipo string, c conteudo) bool {
-	res, err := o.envio.Entregar(ctx, SendRequest{To: []string{c.Para}, Subject: c.Assunto, HTML: c.HTML})
+	res, err := o.envio.Entregar(ctx, SendRequest{Tipo: tipo, To: []string{c.Para}, Subject: c.Assunto, HTML: c.HTML})
 	if err == nil {
 		if _, uerr := o.db.Exec(ctx, `
 			UPDATE email_outbox
