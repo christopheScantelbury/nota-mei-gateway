@@ -176,6 +176,7 @@ Sempre rodar smoke test depois pra confirmar que banco continua consistente.
 | `SUPABASE_SERVICE_ROLE_KEY` (eyJ...) | Queries server-side via REST |
 | `RAILWAY_TOKEN` (uuid) | GraphQL `backboard.railway.app/graphql/v2` |
 | `DEV_ADMIN_TOKEN` (hex64) | `/api/dev/magic-link` admin |
+| `QA_EMAIL` | E-mail da conta de teste usada por `scripts/qa-persona.sh` |
 | `SUPABASE_ACCESS_TOKEN` (sbp_...) | Management API (templates email, sessions config) |
 
 **Nunca** commit token. ACESSOS.local.md está no .gitignore.
