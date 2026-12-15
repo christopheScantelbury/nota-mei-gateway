@@ -829,8 +829,8 @@ paths:
           description: |
             O certificado não foi guardado:
             - `VALIDATION_ERROR` — faltou o arquivo ou a senha
-            - `INVALID_CERTIFICATE` — o arquivo não abriu com a senha enviada, a chave privada
-              dele não corresponde ao certificado, ou há mais de um certificado para a mesma chave
+            - `INVALID_CERTIFICATE` — o arquivo não abriu com a senha enviada, ou a chave privada
+              dele não corresponde ao certificado
             - `CERTIFICADO_SEM_CNPJ` — o certificado não traz um CNPJ, como o e-CPF
             - `CERTIFICADO_DE_OUTRO_CNPJ` — o certificado é de outra empresa
             - `CERTIFICADO_VENCIDO` — a validade já passou; a mensagem traz a data

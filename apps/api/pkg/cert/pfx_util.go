@@ -6,7 +6,6 @@ import (
 	"encoding/asn1"
 	"errors"
 	"fmt"
-	"slices"
 	"strings"
 	"time"
 
@@ -32,10 +31,6 @@ func (a A1) Vencido(agora time.Time) bool { return agora.After(a.ValidoAte) }
 // certificados dele: a assinatura feita com esse par não seria válida.
 var ErrChaveSemCertificado = errors.New("a chave privada não corresponde a nenhum certificado do arquivo")
 
-// ErrMaisDeUmCertificado indica que certificados diferentes do arquivo têm a mesma chave,
-// como numa reemissão que a manteve: não dá para saber qual é o do titular.
-var ErrMaisDeUmCertificado = errors.New("mais de um certificado do arquivo corresponde à chave privada")
-
 // LerA1 abre o PFX em memória e devolve o CNPJ e a validade do certificado do titular.
 // A chave privada não sai daqui.
 func LerA1(pfx []byte, senha string) (A1, error) {
@@ -48,8 +43,9 @@ func LerA1(pfx []byte, senha string) (A1, error) {
 
 // abrirPFX devolve a chave privada e os certificados do arquivo, o do titular na frente.
 // A biblioteca supõe que ele é o primeiro, mas alguns arquivos trazem a cadeia antes.
-// A chave tem de corresponder a um só certificado: nenhum dá ErrChaveSemCertificado, e
-// dois diferentes dão ErrMaisDeUmCertificado. Cópias do mesmo certificado são aceitas.
+// O titular é o certificado da chave privada; sem ele, devolve ErrChaveSemCertificado. Se
+// há mais de um, como numa renovação que manteve a chave, vale o de validade mais longa, e
+// os outros ficam de fora.
 func abrirPFX(pfx []byte, senha string) (chave any, certs []*x509.Certificate, err error) {
 	chave, primeiro, demais, err := pkcs12.DecodeChain(pfx, senha)
 	if err != nil {
@@ -64,17 +60,20 @@ func abrirPFX(pfx []byte, senha string) (chave any, certs []*x509.Certificate, e
 	if !ok {
 		return nil, nil, ErrChaveSemCertificado
 	}
-	i := slices.IndexFunc(certs, func(c *x509.Certificate) bool { return publica.Equal(c.PublicKey) })
-	if i < 0 {
-		return nil, nil, ErrChaveSemCertificado
-	}
-	titular := certs[i]
-	for _, c := range certs[i+1:] {
-		if publica.Equal(c.PublicKey) && !c.Equal(titular) {
-			return nil, nil, ErrMaisDeUmCertificado
+	var titular *x509.Certificate
+	var cadeia []*x509.Certificate
+	for _, c := range certs {
+		switch {
+		case !publica.Equal(c.PublicKey):
+			cadeia = append(cadeia, c)
+		case titular == nil || c.NotAfter.After(titular.NotAfter):
+			titular = c
 		}
 	}
-	return chave, slices.Insert(slices.Delete(certs, i, i+1), 0, titular), nil
+	if titular == nil {
+		return nil, nil, ErrChaveSemCertificado
+	}
+	return chave, append([]*x509.Certificate{titular}, cadeia...), nil
 }
 
 // MesmaEmpresa diz se os dois CNPJs têm a mesma raiz (8 primeiras posições): a NFS-e

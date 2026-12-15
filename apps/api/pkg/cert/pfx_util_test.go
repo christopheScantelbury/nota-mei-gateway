@@ -208,47 +208,62 @@ func TestLerA1_ChaveSemCertificado(t *testing.T) {
 
 // Dois certificados diferentes com a mesma chave: não dá para saber qual é o do titular,
 // e o arquivo é recusado na leitura e ao guardar. Uma cópia do mesmo certificado não conta.
+// Uma renovação pode manter a chave e o arquivo trazer o certificado antigo e o novo.
 func TestLerA1_MaisDeUmCertificadoDaChave(t *testing.T) {
-	chave, titular := parDeTeste(t, "TESTE:11222333000181")
-	modelo := &x509.Certificate{SerialNumber: big.NewInt(2), Subject: pkix.Name{CommonName: "TESTE:11222333000181"},
-		NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(48 * time.Hour)}
-	der, err := x509.CreateCertificate(rand.Reader, modelo, modelo, &chave.PublicKey, chave)
-	if err != nil {
-		t.Fatal(err)
+	chaveAC, ac := parDeTeste(t, "AC DE TESTE")
+	chave, _ := parDeTeste(t, "TESTE:11222333000181")
+	agora, serie := time.Now(), int64(1)
+	certDe := func(validade time.Duration) *x509.Certificate {
+		t.Helper()
+		serie++
+		modelo := &x509.Certificate{SerialNumber: big.NewInt(serie), Subject: pkix.Name{CommonName: "TESTE:11222333000181"},
+			NotBefore: agora.Add(-72 * time.Hour), NotAfter: agora.Add(validade)}
+		der, err := x509.CreateCertificate(rand.Reader, modelo, ac, &chave.PublicKey, chaveAC)
+		if err != nil {
+			t.Fatal(err)
+		}
+		c, err := x509.ParseCertificate(der)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return c
 	}
-	reemitido, err := x509.ParseCertificate(der)
-	if err != nil {
-		t.Fatal(err)
-	}
-	_, ac := parDeTeste(t, "AC DE TESTE")
+	novo, mesmaValidade := certDe(48*time.Hour), certDe(48*time.Hour)
+	vencido, vencidoAntes := certDe(-24*time.Hour), certDe(-48*time.Hour)
 	for _, c := range []struct {
-		caso   string
-		certs  []*x509.Certificate
-		recusa error
+		caso  string
+		certs []*x509.Certificate
+		quer  *x509.Certificate
 	}{
-		{"o atual na frente", []*x509.Certificate{reemitido, titular}, ErrMaisDeUmCertificado},
-		{"o anterior na frente", []*x509.Certificate{titular, reemitido}, ErrMaisDeUmCertificado},
-		{"separados pela cadeia", []*x509.Certificate{titular, ac, reemitido}, ErrMaisDeUmCertificado},
-		{"cópia do mesmo certificado", []*x509.Certificate{titular, ac, titular}, nil},
+		{"vencido e novo", []*x509.Certificate{vencido, ac, novo}, novo},
+		{"novo e vencido", []*x509.Certificate{novo, ac, vencido}, novo},
+		{"o mesmo repetido", []*x509.Certificate{novo, ac, novo}, novo},
+		{"mesma validade", []*x509.Certificate{novo, ac, mesmaValidade}, novo},
+		{"dois vencidos", []*x509.Certificate{vencidoAntes, ac, vencido}, vencido},
 	} {
 		t.Run(c.caso, func(t *testing.T) {
 			pfx, err := pkcs12.Modern.Encode(chave, c.certs[0], c.certs[1:], "s3nha")
 			if err != nil {
 				t.Fatal(err)
 			}
-			if _, err := LerA1(pfx, "s3nha"); !errors.Is(err, c.recusa) {
-				t.Errorf("LerA1 = %v, quero %v", err, c.recusa)
+			lido, err := LerA1(pfx, "s3nha")
+			if err != nil || !lido.ValidoAte.Equal(c.quer.NotAfter) {
+				t.Errorf("LerA1 = %+v, %v; quero validade %v", lido, err, c.quer.NotAfter)
 			}
-			db := &fakeDB{rows: map[string][]byte{}}
-			p, err := NewDBProvider(db, testKey(t))
+			p, err := NewDBProvider(&fakeDB{rows: map[string][]byte{}}, testKey(t))
 			if err != nil {
 				t.Fatal(err)
 			}
-			if _, err := p.StoreCert(context.Background(), "x", pfx, "s3nha"); !errors.Is(err, c.recusa) {
-				t.Errorf("StoreCert = %v, quero %v", err, c.recusa)
+			ref, err := p.StoreCert(context.Background(), "x", pfx, "s3nha")
+			if err != nil {
+				t.Fatal(err)
 			}
-			if c.recusa != nil && len(db.rows) != 0 {
-				t.Errorf("%d certificado(s) guardado(s), quero nenhum", len(db.rows))
+			par, err := p.GetCert(context.Background(), ref)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(par.Certificate) != 2 || !bytes.Equal(par.Certificate[0], c.quer.Raw) || !bytes.Equal(par.Certificate[1], ac.Raw) {
+				t.Errorf("%d certificado(s) guardado(s), quero o do titular e a cadeia", len(par.Certificate))
 			}
 		})
 	}

@@ -145,11 +145,6 @@ func (h *CertificateHandler) Renew(c *fiber.Ctx) error {
 			"O arquivo está inválido ou incompleto: a chave privada não corresponde ao certificado. "+
 				"Exporte de novo o e-CNPJ A1 com a chave privada e envie outra vez")
 	}
-	if errors.Is(err, cert.ErrMaisDeUmCertificado) {
-		return recusarCertificado(c, "INVALID_CERTIFICATE",
-			"O arquivo traz mais de um certificado com a mesma chave. "+
-				"Exporte só o e-CNPJ A1 atual, com a chave privada, e envie outra vez")
-	}
 	if err != nil {
 		return recusarArquivo(c, contaID, err)
 	}

@@ -47,46 +47,45 @@ func pfxDeTeste(t *testing.T, cnpj string, validade time.Duration) []byte {
 
 func pfxCom(t *testing.T, nome string, validade time.Duration) []byte {
 	t.Helper()
-	chave, folha := certCom(t, nome, validade)
-	return pfxDe(t, chave, folha)
+	chave := chaveNova(t)
+	return pfxDe(t, chave, certCom(t, chave, nome, validade))
 }
 
 // pfxParTrocado é um arquivo em que a chave privada é a de outro certificado.
 func pfxParTrocado(t *testing.T, cnpj string) []byte {
 	t.Helper()
-	nome := "EMPRESA DE TESTE:" + cnpj
-	_, folha := certCom(t, nome, 48*time.Hour)
-	outra, _ := certCom(t, nome, 48*time.Hour)
-	return pfxDe(t, outra, folha)
+	return pfxDe(t, chaveNova(t), certCom(t, chaveNova(t), "EMPRESA DE TESTE:"+cnpj, 48*time.Hour))
 }
 
-// pfxReemitido traz dois certificados diferentes da mesma chave.
-func pfxReemitido(t *testing.T, cnpj string) []byte {
+// certDaChave é um certificado do arquivo: o CNPJ do titular e por quanto tempo vale.
+type certDaChave struct {
+	cnpj     string
+	validade time.Duration
+}
+
+// pfxMesmaChave traz um certificado por item, todos com a mesma chave e na ordem dada,
+// como o arquivo de uma renovação que manteve a chave.
+func pfxMesmaChave(t *testing.T, itens ...certDaChave) []byte {
 	t.Helper()
-	chave, atual := certCom(t, "EMPRESA DE TESTE:"+cnpj, 48*time.Hour)
-	modelo := &x509.Certificate{SerialNumber: big.NewInt(1), Subject: atual.Subject,
-		NotBefore: time.Now().Add(-72 * time.Hour), NotAfter: time.Now().Add(24 * time.Hour)}
-	der, err := x509.CreateCertificate(rand.Reader, modelo, modelo, &chave.PublicKey, chave)
-	if err != nil {
-		t.Fatal(err)
+	chave := chaveNova(t)
+	var certs []*x509.Certificate
+	for _, item := range itens {
+		certs = append(certs, certCom(t, chave, "EMPRESA DE TESTE:"+item.cnpj, item.validade))
 	}
-	anterior, err := x509.ParseCertificate(der)
-	if err != nil {
-		t.Fatal(err)
-	}
-	pfx, err := pkcs12.Modern.Encode(chave, atual, []*x509.Certificate{anterior}, senhaPFX)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return pfx
+	return pfxDe(t, chave, certs...)
 }
 
-func certCom(t *testing.T, nome string, validade time.Duration) (*rsa.PrivateKey, *x509.Certificate) {
+func chaveNova(t *testing.T) *rsa.PrivateKey {
 	t.Helper()
 	chave, err := rsa.GenerateKey(rand.Reader, 2048)
 	if err != nil {
 		t.Fatal(err)
 	}
+	return chave
+}
+
+func certCom(t *testing.T, chave *rsa.PrivateKey, nome string, validade time.Duration) *x509.Certificate {
+	t.Helper()
 	modelo := &x509.Certificate{
 		SerialNumber: big.NewInt(time.Now().UnixNano()),
 		Subject:      pkix.Name{CommonName: nome},
@@ -101,12 +100,12 @@ func certCom(t *testing.T, nome string, validade time.Duration) (*rsa.PrivateKey
 	if err != nil {
 		t.Fatal(err)
 	}
-	return chave, folha
+	return folha
 }
 
-func pfxDe(t *testing.T, chave *rsa.PrivateKey, folha *x509.Certificate) []byte {
+func pfxDe(t *testing.T, chave *rsa.PrivateKey, certs ...*x509.Certificate) []byte {
 	t.Helper()
-	pfx, err := pkcs12.Modern.Encode(chave, folha, nil, senhaPFX)
+	pfx, err := pkcs12.Modern.Encode(chave, certs[0], certs[1:], senhaPFX)
 	if err != nil {
 		t.Fatal(err)
 	}

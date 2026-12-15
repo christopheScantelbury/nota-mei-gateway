@@ -308,9 +308,10 @@ func TestCertificado_Titular(t *testing.T) {
 	}
 }
 
-// Par de chave incompatível, dois certificados com a mesma chave e certificado vencido são recusados sem mexer na conta: no
-// cadastro, com a chave ainda não ativada, e depois, pela conta e pela chave. No último
-// dia de validade, o certificado ainda é aceito.
+// Par de chave incompatível e certificado vencido ou de outro CNPJ são recusados sem mexer
+// na conta: no cadastro, com a chave ainda não ativada, e depois, pela conta e pela chave.
+// Com mais de um certificado da mesma chave no arquivo, vale o de validade mais longa. No
+// último dia de validade, o certificado ainda é aceito.
 func TestCertificado_ArquivoRecusado(t *testing.T) {
 	s := novoCenarioChave(t)
 	conta, chave, codigo := s.cadastro(t)
@@ -328,8 +329,11 @@ func TestCertificado_ArquivoRecusado(t *testing.T) {
 				pfx           []byte
 			}{
 				{"INVALID_CERTIFICATE", "O arquivo está inválido ou incompleto", pfxParTrocado(t, cnpjTeste)},
-				{"INVALID_CERTIFICATE", "O arquivo traz mais de um certificado", pfxReemitido(t, cnpjTeste)},
 				{"CERTIFICADO_VENCIDO", "Este certificado venceu em " + dia(vencido), pfxDeTeste(t, cnpjTeste, vencido)},
+				{"CERTIFICADO_VENCIDO", "Este certificado venceu em " + dia(vencido),
+					pfxMesmaChave(t, certDaChave{cnpjTeste, vencido - 24*time.Hour}, certDaChave{cnpjTeste, vencido})},
+				{"CERTIFICADO_DE_OUTRO_CNPJ", "Este certificado é de outro CNPJ",
+					pfxMesmaChave(t, certDaChave{cnpjTeste, 24 * time.Hour}, certDaChave{"11222333000181", 48 * time.Hour})},
 			} {
 				status, corpo := s.enviarCert(t, credencial, c.pfx)
 				if status != http.StatusUnprocessableEntity || corpo["error"] != c.codigo {
@@ -355,4 +359,20 @@ func TestCertificado_ArquivoRecusado(t *testing.T) {
 	recusados("com certificado ativo", chave, conta.String())
 	_, validade := s.certificado(t, conta)
 	s.emitir(t, conta.String(), validade)
+
+	anterior := certDaChave{cnpjTeste, -24 * time.Hour}
+	for i, pfx := range [][]byte{
+		pfxMesmaChave(t, anterior, certDaChave{cnpjTeste, 24 * time.Hour}),
+		pfxMesmaChave(t, certDaChave{cnpjTeste, 48 * time.Hour}, anterior),
+	} {
+		if status, corpo := s.enviarCert(t, conta.String(), pfx); status != http.StatusOK {
+			t.Fatalf("renovação com os dois certificados (%d) = %d %v, quero 200", i, status, corpo)
+		}
+		_, nova := s.certificado(t, conta)
+		if !nova.After(validade) {
+			t.Errorf("renovação com os dois certificados (%d): validade %v, quero a do novo", i, nova)
+		}
+		validade = nova
+		s.emitir(t, conta.String(), validade)
+	}
 }
