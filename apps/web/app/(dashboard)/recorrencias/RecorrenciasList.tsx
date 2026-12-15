@@ -5,6 +5,7 @@ import { toast } from 'sonner'
 import { Badge } from '@/components/ui/Badge'
 import RecorrenciaModal from '@/components/dashboard/RecorrenciaModal'
 import { formatBRL } from '@/lib/format'
+import type { EmpresaDaTela } from '@/lib/empresa-da-tela'
 import { Button } from '@/components/ui/Button'
 
 interface Recorrencia {
@@ -22,6 +23,7 @@ interface Recorrencia {
 
 interface Props {
   initialData: Recorrencia[]
+  empresa:     EmpresaDaTela
 }
 
 function formatDate(iso: string) {
@@ -34,7 +36,7 @@ function diasAteProxima(iso: string): number {
   return Math.ceil((target - now) / 86400_000)
 }
 
-export default function RecorrenciasList({ initialData }: Props) {
+export default function RecorrenciasList({ initialData, empresa }: Props) {
   const [list, setList]         = useState<Recorrencia[]>(initialData)
   const [modal, setModal]       = useState<'new' | Recorrencia | null>(null)
   const [deleting, setDeleting] = useState<string | null>(null)
@@ -259,6 +261,7 @@ export default function RecorrenciasList({ initialData }: Props) {
       {modal !== null && (
         <RecorrenciaModal
           existing={modal === 'new' ? null : modal}
+          empresa={empresa}
           onClose={() => setModal(null)}
           onSaved={handleSaved}
         />

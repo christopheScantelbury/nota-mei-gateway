@@ -23,6 +23,43 @@ export async function empresaDaAcao(
   informada: unknown,
 ): Promise<{ empresaId: string | null } | { recusa: Recusa }> {
   const { ids, falhou } = await empresasDaConta(supabase, userId)
+  return conferirEmpresa(ids, falhou, userId, informada)
+}
+
+/**
+ * Empresa em que o cadastro da tela (cliente, link, automação) é gravado (#347).
+ *
+ * A regra é a mesma de `empresaDaAcao`, mas aqui o painel grava direto no banco:
+ * devolve sempre o id, e só de empresa que está na conta.
+ */
+export async function empresaDoCadastro(
+  supabase: SupabaseClient,
+  userId: string,
+  informada: unknown,
+): Promise<{ empresaId: string } | { recusa: Recusa }> {
+  const { ids, falhou } = await empresasDaConta(supabase, userId)
+  if (!falhou && ids.length === 0) {
+    return { recusa: { status: 400, error: 'NO_EMPRESA', message: 'Empresa ativa não resolvida' } }
+  }
+
+  const escolha = conferirEmpresa(ids, falhou, userId, informada)
+  if ('recusa' in escolha) return escolha
+  const empresaId = escolha.empresaId ?? ids[0]
+  return ids.includes(empresaId) ? { empresaId } : { recusa: FORA_DA_CONTA }
+}
+
+const FORA_DA_CONTA: Recusa = {
+  status: 409,
+  error: 'EMPRESA_NAO_AUTORIZADA',
+  message: 'A empresa mostrada na tela não está mais na sua conta. Recarregue a página. Nada foi enviado.',
+}
+
+function conferirEmpresa(
+  ids: string[],
+  falhou: boolean,
+  userId: string,
+  informada: unknown,
+): { empresaId: string | null } | { recusa: Recusa } {
   if (falhou) {
     return { recusa: {
       status: 503,
@@ -43,13 +80,7 @@ export async function empresaDaAcao(
 
   // Sem linha em empresas é o MEI antigo, que usa o próprio id do usuário.
   const unica = ids[0] ?? userId
-  if (id && id !== unica) {
-    return { recusa: {
-      status: 409,
-      error: 'EMPRESA_NAO_AUTORIZADA',
-      message: 'A empresa mostrada na tela não está mais na sua conta. Recarregue a página. Nada foi enviado.',
-    } }
-  }
+  if (id && id !== unica) return { recusa: FORA_DA_CONTA }
   return { empresaId: null }
 }
 

@@ -3,6 +3,7 @@ export const metadata = { title: 'Novo cliente' }
 import Link from 'next/link'
 import { redirect } from 'next/navigation'
 import { createClient } from '@/lib/supabase/server'
+import { empresaDaTela } from '@/lib/empresa-da-tela'
 import PlanGate from '@/components/dashboard/PlanGate'
 import ClienteForm from '@/components/dashboard/ClienteForm'
 
@@ -10,6 +11,8 @@ export default async function NovoClientePage() {
   const supabase = await createClient()
   const { data: { user } } = await supabase.auth.getUser()
   if (!user) redirect('/login')
+
+  const empresa = await empresaDaTela(supabase, user.id)
 
   const competencia = new Date().toISOString().slice(0, 7)
   const { data: emissao } = await supabase
@@ -39,7 +42,7 @@ export default async function NovoClientePage() {
             Cadastre um tomador manualmente. CNPJs trazem os dados da Receita automaticamente.
           </p>
         </div>
-        <ClienteForm />
+        <ClienteForm empresa={empresa} />
       </div>
     </PlanGate>
   )

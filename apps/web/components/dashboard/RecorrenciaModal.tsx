@@ -2,12 +2,14 @@
 
 import { useState, useEffect, FormEvent } from 'react'
 import { Button } from '@/components/ui/Button'
+import FraseDaEmpresa from '@/components/dashboard/FraseDaEmpresa'
 import { Input } from '@/components/ui/Input'
 import MoneyInput from '@/components/ui/MoneyInput'
 import NBSServicoPicker from '@/components/nota/NBSServicoPicker'
 import ClienteCombobox from '@/components/nota/ClienteCombobox'
 import { CepMunicipioInput } from '@/components/ui/CepMunicipioInput'
 import { maskCNPJ, maskCPF } from '@/lib/format'
+import type { EmpresaDaTela } from '@/lib/empresa-da-tela'
 import type { ClienteAutocomplete } from '@/lib/types-cliente'
 
 interface Recorrencia {
@@ -25,6 +27,7 @@ interface Recorrencia {
 
 interface Props {
   existing?: Recorrencia | null
+  empresa?: EmpresaDaTela // onde a automação nova entra
   onClose:  () => void
   onSaved:  (rec: Recorrencia) => void
 }
@@ -40,7 +43,7 @@ function defaultProximaEmissao(dia: number): string {
   return target.toISOString().slice(0, 10)
 }
 
-export default function RecorrenciaModal({ existing, onClose, onSaved }: Props) {
+export default function RecorrenciaModal({ existing, empresa, onClose, onSaved }: Props) {
   const isEdit = !!existing
 
   // Identidade da automação
@@ -131,7 +134,7 @@ export default function RecorrenciaModal({ existing, onClose, onSaved }: Props) 
       const res = await fetch(url, {
         method,
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(payload),
+        body: JSON.stringify(isEdit ? payload : { ...payload, empresa_id: empresa?.id }),
       })
       if (!res.ok) {
         const body = await res.json().catch(() => ({}))
@@ -170,6 +173,7 @@ export default function RecorrenciaModal({ existing, onClose, onSaved }: Props) 
         </div>
 
         <form onSubmit={handleSubmit} className="p-5 space-y-5">
+          {!isEdit && <FraseDaEmpresa empresa={empresa}>As notas vão sair por</FraseDaEmpresa>}
 
           {/* Bloco 1 — Identidade */}
           <section className="space-y-3">

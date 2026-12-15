@@ -3,12 +3,15 @@
 import { useState, FormEvent, useEffect, useRef } from 'react'
 import { useRouter } from 'next/navigation'
 import { Button } from '@/components/ui/Button'
+import FraseDaEmpresa from '@/components/dashboard/FraseDaEmpresa'
 import { fetchCNPJCliente } from '@/lib/brasilapi'
 import { maskCNPJ, maskCPF } from '@/lib/format'
+import type { EmpresaDaTela } from '@/lib/empresa-da-tela'
 import type { Cliente, ClienteInput } from '@/lib/types-cliente'
 
 interface Props {
   initial?: Partial<Cliente>   // undefined = criar; presente = editar
+  empresa?: EmpresaDaTela      // onde o cliente novo entra
 }
 
 const inputCls =
@@ -25,7 +28,7 @@ function Field({ label, children, hint, error }: { label: string; children: Reac
   )
 }
 
-export default function ClienteForm({ initial }: Props) {
+export default function ClienteForm({ initial, empresa }: Props) {
   const router  = useRouter()
   const isEdit  = !!initial?.id
 
@@ -166,7 +169,7 @@ export default function ClienteForm({ initial }: Props) {
       const res = await fetch(url, {
         method,
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(payload),
+        body: JSON.stringify(isEdit ? payload : { ...payload, empresa_id: empresa?.id }),
       })
       const data = await res.json()
       if (!res.ok) {
@@ -189,6 +192,8 @@ export default function ClienteForm({ initial }: Props) {
 
   return (
     <form onSubmit={handleSubmit} className="flex flex-col gap-6">
+      {!isEdit && <FraseDaEmpresa empresa={empresa}>O cliente vai ser cadastrado em</FraseDaEmpresa>}
+
       {error && (
         <div className="rounded-xl border border-nota-rejeitada/40 bg-nota-rejeitada/10 px-4 py-3 text-sm text-nota-rejeitada">
           {error}

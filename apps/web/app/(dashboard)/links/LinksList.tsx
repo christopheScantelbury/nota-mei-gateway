@@ -6,6 +6,8 @@ import Link from 'next/link'
 import { Button } from '@/components/ui/Button'
 import { Select } from '@/components/ui/Select'
 import { Input } from '@/components/ui/Input'
+import FraseDaEmpresa from '@/components/dashboard/FraseDaEmpresa'
+import type { EmpresaDaTela } from '@/lib/empresa-da-tela'
 
 interface LinkRow {
   id:                 string
@@ -23,14 +25,14 @@ interface LinkRow {
   nota_recorrencias?: { nome: string } | null
 }
 
-interface Props { initial: LinkRow[] }
+interface Props { initial: LinkRow[]; empresa: EmpresaDaTela }
 
 function formatDate(iso: string | null): string {
   if (!iso) return '—'
   return new Intl.DateTimeFormat('pt-BR', { dateStyle: 'short', timeZone: 'America/Sao_Paulo' }).format(new Date(iso))
 }
 
-export default function LinksList({ initial }: Props) {
+export default function LinksList({ initial, empresa }: Props) {
   const [list, setList] = useState<LinkRow[]>(initial)
   const [creating, setCreating] = useState(false)
   const [copied, setCopied] = useState<string | null>(null)
@@ -201,6 +203,7 @@ export default function LinksList({ initial }: Props) {
 
       {creating && (
         <CreateLinkModal
+          empresa={empresa}
           onClose={() => setCreating(false)}
           onCreated={(novo) => {
             setList(prev => [novo, ...prev])
@@ -222,9 +225,11 @@ interface SourceOption {
 }
 
 function CreateLinkModal({
+  empresa,
   onClose,
   onCreated,
 }: {
+  empresa: EmpresaDaTela
   onClose: () => void
   onCreated: (link: LinkRow) => void
 }) {
@@ -245,14 +250,17 @@ function CreateLinkModal({
         label: `📄 ${t.nome}`,
         tipo:  'template' as const,
       }))
-      const recs: SourceOption[] = (recData.data ?? []).map((r: { id: string; nome: string }) => ({
-        value: `r:${r.id}`,
-        label: `🔄 ${r.nome}`,
-        tipo:  'recorrencia' as const,
-      }))
+      const automacoes: { id: string; nome: string; empresa_id?: string | null }[] = recData.data ?? []
+      const recs: SourceOption[] = automacoes
+        .filter(r => !r.empresa_id || r.empresa_id === empresa.id)
+        .map(r => ({
+          value: `r:${r.id}`,
+          label: `🔄 ${r.nome}`,
+          tipo:  'recorrencia' as const,
+        }))
       setOptions([...tpls, ...recs])
     })
-  }, [])
+  }, [empresa.id])
 
   async function handleSubmit() {
     setError(null)
@@ -264,6 +272,7 @@ function CreateLinkModal({
       nome:           nome.trim(),
       template_id:    tipo === 't' ? id : undefined,
       recorrencia_id: tipo === 'r' ? id : undefined,
+      empresa_id:     empresa.id,
     }
 
     setLoading(true)
@@ -304,6 +313,7 @@ function CreateLinkModal({
           vêm de um <strong className="text-text-1">template</strong> ou <strong className="text-text-1">automação</strong> que
           você já criou — quando alguém acessar o link, emite igualzinho.
         </p>
+        <FraseDaEmpresa empresa={empresa} className="mb-5">As notas do link vão sair por</FraseDaEmpresa>
 
         <div className="space-y-4">
           <Input
@@ -338,7 +348,9 @@ function CreateLinkModal({
               </p>
             ) : (
               <p className="text-xs text-text-2 mt-1">
-                A lista mostra todos os seus templates e automações ativos.
+                {empresa.nome
+                  ? 'A lista mostra seus templates e as automações desta empresa.'
+                  : 'A lista mostra todos os seus templates e automações ativos.'}
               </p>
             )}
           </div>
