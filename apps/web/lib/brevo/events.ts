@@ -3,6 +3,7 @@
 // Spec: HIST-6.1 + D-16 + D-17.
 
 import { createClient } from '@supabase/supabase-js'
+import { codigoErro } from '@/lib/supabase/codigoErro'
 
 export type BrevoEventName =
   | 'user_signup'
@@ -62,7 +63,7 @@ export async function enqueueBrevoEvent(params: EnqueueParams): Promise<{ ok: bo
   )
 
   if (error) {
-    console.error('[brevo/events] enqueue failed', error)
+    console.error('[brevo/events] enqueue failed', { event_name: params.eventName, code: codigoErro(error) })
     return { ok: false }
   }
   return { ok: true }

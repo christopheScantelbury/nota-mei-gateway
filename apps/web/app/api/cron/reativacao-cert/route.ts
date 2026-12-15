@@ -1,6 +1,7 @@
 import { NextResponse, type NextRequest } from 'next/server'
 import { createClient } from '@supabase/supabase-js'
 import { enqueueBrevoEvent } from '@/lib/brevo/events'
+import { codigoErro } from '@/lib/supabase/codigoErro'
 
 // Nudge de reativação: cadastro concluído mas SEM certificado A1.
 //
@@ -84,8 +85,8 @@ export async function GET(req: NextRequest) {
     .returns<EmpresaRow[]>()
 
   if (error) {
-    console.error('[cron/reativacao-cert] select failed', error)
-    return NextResponse.json({ error: 'DB_ERROR', message: error.message }, { status: 500 })
+    console.error('[cron/reativacao-cert] select failed', { code: codigoErro(error) })
+    return NextResponse.json({ error: 'DB_ERROR' }, { status: 500 })
   }
 
   const cohort = rows ?? []
@@ -107,7 +108,7 @@ export async function GET(req: NextRequest) {
 
     if (logErr) {
       if (logErr.code === '23505') { skipped++; continue } // já nudgeado
-      console.error('[cron/reativacao-cert] log insert failed', { email: e.email, err: logErr.message })
+      console.error('[cron/reativacao-cert] log insert failed', { empresa_id: e.id, code: codigoErro(logErr) })
       failed++
       continue
     }

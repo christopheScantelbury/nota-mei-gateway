@@ -28,7 +28,7 @@ func (s *Service) enviar(ctx context.Context, m Mensagem) error {
 	if s.outbox != nil && s.client.Enabled() {
 		err = s.outbox.Enviar(ctx, m)
 	} else {
-		_, err = s.client.Send(ctx, SendRequest{To: []string{m.Para}, Subject: m.Assunto, HTML: m.HTML})
+		_, err = s.client.Send(ctx, SendRequest{Tipo: m.Tipo, To: []string{m.Para}, Subject: m.Assunto, HTML: m.HTML})
 	}
 	switch {
 	case err == nil:
