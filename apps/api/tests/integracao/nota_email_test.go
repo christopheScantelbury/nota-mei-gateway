@@ -9,6 +9,8 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
+	"os"
 	"strings"
 	"sync"
 	"testing"
@@ -257,6 +259,41 @@ func TestNotaEmail_MarcaRecusadaNoCommitNaoEnvia(t *testing.T) {
 	c.dispatcher().Tick(context.Background())
 	if c.provedor.saiu(destinoRuim) != 1 || !c.marcada(ruim) {
 		t.Errorf("com o banco de volta a nota devia sair uma vez, saiu %d", c.provedor.saiu(destinoRuim))
+	}
+}
+
+// O envio não depende de como a conexão manda os parâmetros ao banco.
+func TestNotaEmail_QualquerModoDeConsulta(t *testing.T) {
+	original := os.Getenv("TEST_DATABASE_URL")
+	for _, modo := range []string{"cache_statement", "cache_describe", "describe_exec", "exec", "simple_protocol"} {
+		t.Run(modo, func(t *testing.T) {
+			banco, err := url.Parse(original)
+			if err != nil {
+				t.Fatal("TEST_DATABASE_URL inválida")
+			}
+			q := banco.Query()
+			q.Set("default_query_exec_mode", modo)
+			banco.RawQuery = q.Encode()
+			t.Setenv("TEST_DATABASE_URL", banco.String())
+
+			c := prepararNotaEmail(t)
+			ruim, destinoRuim := c.nota(1)
+			boa, destino := c.nota(2)
+			antiga, destinoAntiga := c.nota(3)
+			executar(t, c.db, `UPDATE notas_fiscais SET emitida_em = now() - interval '4 days' WHERE id = $1`, antiga)
+			recusar(t, c.db, "notas_fiscais", "BEFORE UPDATE", `NEW.id = '`+ruim.String()+`'`)
+
+			// Depois da recusa, a nota adiada vai na consulta da seguinte.
+			c.dispatcher().Tick(context.Background())
+			if c.provedor.saiu(destino) != 1 || !c.marcada(boa) {
+				t.Errorf("a nota de hoje não saiu: %s", c.registro)
+			}
+			if c.provedor.saiu(destinoRuim) != 0 || c.provedor.saiu(destinoAntiga) != 0 || c.marcada(antiga) {
+				t.Errorf("saíram %v, quero só o da nota de hoje", c.provedor.total)
+			}
+			c.exigirMarcaVerdadeira()
+			c.exigirLogSemDados()
+		})
 	}
 }
 

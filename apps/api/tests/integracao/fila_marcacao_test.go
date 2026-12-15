@@ -131,6 +131,34 @@ func TestFilaMarcacao_RecusaPassageiraNaoRepeteOEmail(t *testing.T) {
 	}
 }
 
+// O e-mail sai na primeira tentativa, a de Enviar, e o banco recusa tudo até essa reserva,
+// a do INSERT, vencer. A lembrança passa dela para a reserva do Tick.
+func TestFilaMarcacao_PrimeiraEntregaRecusadaAteAReservaVencer(t *testing.T) {
+	db, o, e, registro := prepararMarcacao(t)
+	executar(t, db, `DELETE FROM email_outbox WHERE tipo = $1`, tipoFilaTeste)
+	liberar := recusarUpdate(t, db, recusaTudo)
+	if err := o.Enviar(context.Background(), email.Mensagem{Tipo: tipoFilaTeste, Para: destinoFilaTeste, Assunto: "4", HTML: "h"}); err != nil {
+		t.Fatal(err)
+	}
+	exigirEnvios(t, e, 1)
+	exigirStatusFila(t, db, "pendente", 1)
+
+	for range 2 {
+		vencerFila(t, db)
+		o.Tick(context.Background())
+		exigirEnvios(t, e, 1)
+	}
+	if n := contar(t, db, `SELECT tentativas FROM email_outbox WHERE tipo = $1`, tipoFilaTeste); n != 3 {
+		t.Errorf("a linha tem %d tentativas, quero 3: a de Enviar e as dos dois ciclos", n)
+	}
+
+	liberar()
+	o.Tick(context.Background())
+	exigirEnvios(t, e, 1)
+	exigirStatusFila(t, db, "enviado", 1)
+	exigirFilaSemDestino(t, registro.String())
+}
+
 // Quem entregou saiu do ar antes de conseguir marcar.
 func TestFilaMarcacao_OutraReplicaSabeQueJaSaiu(t *testing.T) {
 	db, o, e, registro := prepararMarcacao(t)

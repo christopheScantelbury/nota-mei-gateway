@@ -17,6 +17,7 @@ package notaemail
 import (
 	"context"
 	"errors"
+	"fmt"
 	"time"
 
 	"github.com/christopheScantelbury/nota-mei-gateway/api/pkg/email"
@@ -150,7 +151,7 @@ func (d *Dispatcher) enfileirar(ctx context.Context) (id uuid.UUID, entregarAgor
 		 ORDER BY n.updated_at
 		 LIMIT 1
 		   FOR UPDATE OF n SKIP LOCKED
-	`, janela, d.foraDaConsulta()).Scan(&id, &destino, &p.ChaveAcesso, &valor, &p.TomadorNome, &p.PrestadorNome); err != nil {
+	`, fmt.Sprintf("%d seconds", int(janela.Seconds())), d.foraDaConsulta()).Scan(&id, &destino, &p.ChaveAcesso, &valor, &p.TomadorNome, &p.PrestadorNome); err != nil {
 		return id, nil, err
 	}
 	p.NotaID = &id
@@ -171,15 +172,16 @@ func (d *Dispatcher) enfileirar(ctx context.Context) (id uuid.UUID, entregarAgor
 }
 
 // foraDaConsulta devolve as notas adiadas que ainda não devem ser tentadas e esquece as
-// que já passaram da janela de envio.
-func (d *Dispatcher) foraDaConsulta() []uuid.UUID {
-	ids := []uuid.UUID{}
+// que já passaram da janela de envio. Vão como texto, que passa em qualquer modo de
+// consulta da conexão.
+func (d *Dispatcher) foraDaConsulta() []string {
+	ids := []string{}
 	for id, a := range d.adiadas {
 		switch agora := d.agora(); {
 		case agora.Sub(a.desde) > janela:
 			delete(d.adiadas, id)
 		case agora.Before(a.ate):
-			ids = append(ids, id)
+			ids = append(ids, id.String())
 		}
 	}
 	return ids

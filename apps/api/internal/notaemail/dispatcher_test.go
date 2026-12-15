@@ -53,7 +53,7 @@ func (t *fakeTx) QueryRow(_ context.Context, sql string, args ...any) pgx.Row {
 		return linha{erro: errors.New("consulta sem SKIP LOCKED")}
 	}
 	for _, n := range t.db.notas {
-		if !n.marcada && !slices.Contains(args[1].([]uuid.UUID), n.id) {
+		if !n.marcada && !slices.Contains(args[1].([]string), n.id.String()) {
 			t.nota = n
 			return linha{nota: n}
 		}
