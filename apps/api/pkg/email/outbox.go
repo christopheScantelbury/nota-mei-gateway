@@ -43,10 +43,6 @@ type Entregador interface {
 // reenviadas com espera crescente (1, 2, 4… até 60 min) até MaxTentativas;
 // depois a mensagem fica como "falhou" e pode ser reenviada pelo admin.
 //
-// E-mail entregue não sai de novo se o banco recusar a marcação de enviado: só a
-// marcação é repetida, nos ciclos seguintes. Que ele já saiu fica na própria linha
-// (ultimo_erro = jaEntregue) ou, se o banco recusar também isso, na memória.
-//
 // Conteúdo cifrado: o corpo pode ter segredo (o e-mail de boas-vindas leva a
 // chave de API). Destinatário, assunto e HTML vão num JSON selado com
 // AES-256-GCM (chave derivada da CERT_MASTER_KEY via HKDF, AAD = id da linha).
@@ -64,8 +60,11 @@ type Outbox struct {
 	semMarcar map[uuid.UUID]entrega // entregues que o banco não deixou registrar
 }
 
-// jaEntregue em ultimo_erro diz que o e-mail saiu e só falta marcar a linha. O reenvio
-// pelo admin limpa ultimo_erro, e aí o e-mail sai de novo.
+// E-mail entregue não sai de novo se o banco recusar a marcação de enviado: só a
+// marcação é repetida, nos ciclos seguintes. Que ele já saiu fica na própria linha
+// (ultimo_erro = jaEntregue) ou, se o banco recusar também isso, na memória.
+//
+// O reenvio pelo admin limpa ultimo_erro, e aí o e-mail sai de novo.
 const jaEntregue = "e-mail entregue; falta marcar como enviado"
 
 const (
