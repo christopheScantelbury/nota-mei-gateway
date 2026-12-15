@@ -11,7 +11,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/google/uuid"
@@ -54,6 +56,54 @@ type Outbox struct {
 	MaxTentativas int
 	intervalo     time.Duration
 	lote          int
+
+	mu        sync.Mutex
+	semMarcar map[vez]entrega // entregues que o banco não deixou registrar
+}
+
+// E-mail entregue não sai de novo se o banco recusar a marcação de enviado: só a
+// marcação é repetida, nos ciclos seguintes. Que ele já saiu fica na própria linha
+// (ultimo_erro = jaEntregue) ou, se o banco recusar também isso, na memória.
+//
+// O reenvio pelo admin limpa ultimo_erro, e aí o e-mail sai de novo.
+const jaEntregue = "e-mail entregue; falta marcar como enviado"
+
+// reserva é o proxima_tentativa_em gravado por quem pegou a linha, e identifica essa
+// vez: o reenvio pelo admin e cada nova reserva gravam outro valor. tentativas não serve
+// para isso, porque volta a zero no reenvio. nil é a reserva do INSERT, que vence 10 min
+// depois de created_at.
+type reserva = *time.Time
+
+const (
+	fimDaPrimeira = `created_at + interval '10 minutes'`
+
+	// daReserva limita um UPDATE à linha $1 enquanto ela for da reserva $2. Se o admin
+	// pediu o reenvio ou outra réplica pegou a linha, ele não muda nada.
+	daReserva = ` WHERE id = $1 AND status = 'pendente'
+		AND proxima_tentativa_em = COALESCE($2::timestamptz, ` + fimDaPrimeira + `)`
+)
+
+// vez identifica uma reserva de uma linha na memória.
+type vez struct {
+	id uuid.UUID
+	em int64 // microssegundos, a precisão do Postgres
+}
+
+func vezDe(id uuid.UUID, r reserva) vez {
+	if r == nil {
+		return vez{id: id}
+	}
+	return vez{id, r.UnixMicro()}
+}
+
+const prazoMarcacao = 10 * time.Second
+
+// entrega é um e-mail que o provedor aceitou. Sem provedor, os dados já estão na linha.
+type entrega struct {
+	Resultado
+	em        time.Time
+	tentativa int
+	reserva   reserva
 }
 
 // NewOutbox cria a fila. masterKeyB64 é a CERT_MASTER_KEY (32 bytes base64).
@@ -82,6 +132,7 @@ func NewOutbox(db OutboxDB, envio Entregador, masterKeyB64 string, logger zerolo
 		MaxTentativas: 12,
 		intervalo:     time.Minute,
 		lote:          20,
+		semMarcar:     map[vez]entrega{},
 	}, nil
 }
 
@@ -134,21 +185,38 @@ func dominio(email string) string {
 	return ""
 }
 
+// Gravador é quem executa a gravação na fila: o pool ou uma transação aberta.
+type Gravador interface {
+	Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error)
+}
+
+// Enfileirar grava a mensagem na fila por db, que pode ser a transação de quem chama,
+// e devolve a função que tenta entregar na hora (true = entregue). Em transação, chame
+// a função só depois do commit. Se ela não rodar, a fila entrega depois de 10 min.
+func (o *Outbox) Enfileirar(ctx context.Context, db Gravador, m Mensagem) (entregarAgora func(context.Context) bool, err error) {
+	id := uuid.New()
+	c := conteudo{Para: m.Para, Assunto: m.Assunto, HTML: m.HTML}
+	sealed, err := o.selar(id, c)
+	if err != nil {
+		return nil, err
+	}
+	// Reserva de 10 min: a fila não pega esta linha enquanto tentamos agora.
+	if _, err = db.Exec(ctx, `
+		INSERT INTO email_outbox (id, tipo, destino_dominio, conteudo, status, tentativas,
+		                          proxima_tentativa_em, nota_id, empresa_id)
+		VALUES ($1, $2, $3, $4, 'pendente', 1, now() + interval '10 minutes', $5, $6)
+	`, id, m.Tipo, dominio(m.Para), sealed, m.NotaID, m.EmpresaID); err != nil {
+		return nil, err
+	}
+	return func(ctx context.Context) bool { return o.entregar(ctx, id, 1, m.Tipo, c) }, nil
+}
+
 // Enviar grava a mensagem na fila e tenta entregar na hora.
 //   - nil            → entregue agora
 //   - ErrEnfileirado → não saiu, mas está na fila e será reenviada
 //   - outro erro     → nem gravou nem entregou (banco e provedor fora)
 func (o *Outbox) Enviar(ctx context.Context, m Mensagem) error {
-	id := uuid.New()
-	sealed, err := o.selar(id, conteudo{Para: m.Para, Assunto: m.Assunto, HTML: m.HTML})
-	if err == nil {
-		// Reserva de 10 min: a fila não pega esta linha enquanto tentamos agora.
-		_, err = o.db.Exec(ctx, `
-			INSERT INTO email_outbox (id, tipo, destino_dominio, conteudo, status, tentativas,
-			                          proxima_tentativa_em, nota_id, empresa_id)
-			VALUES ($1, $2, $3, $4, 'pendente', 1, now() + interval '10 minutes', $5, $6)
-		`, id, m.Tipo, dominio(m.Para), sealed, m.NotaID, m.EmpresaID)
-	}
+	entregarAgora, err := o.Enfileirar(ctx, o.db, m)
 	if err != nil {
 		// Sem fila: ainda tenta entregar direto para não perder o e-mail.
 		err = erroBanco(err)
@@ -158,26 +226,26 @@ func (o *Outbox) Enviar(ctx context.Context, m Mensagem) error {
 		}
 		return nil
 	}
-	if o.entregar(ctx, id, 1, m.Tipo, conteudo{Para: m.Para, Assunto: m.Assunto, HTML: m.HTML}) {
+	if entregarAgora(ctx) {
 		return nil
 	}
 	return ErrEnfileirado
 }
 
-// entregar tenta enviar e grava o resultado. true = entregue.
+// entregar faz a primeira tentativa, com a reserva gravada no INSERT. true = entregue.
 func (o *Outbox) entregar(ctx context.Context, id uuid.UUID, tentativa int, tipo string, c conteudo) bool {
-	res, err := o.envio.Entregar(ctx, SendRequest{Tipo: tipo, To: []string{c.Para}, Subject: c.Assunto, HTML: c.HTML})
+	return o.entregarItem(ctx, itemFila{id: id, tipo: tipo, tentativas: tentativa}, c)
+}
+
+// entregarItem tenta enviar e grava o resultado. true = entregue.
+func (o *Outbox) entregarItem(ctx context.Context, it itemFila, c conteudo) bool {
+	res, err := o.envio.Entregar(ctx, SendRequest{Tipo: it.tipo, To: []string{c.Para}, Subject: c.Assunto, HTML: c.HTML})
 	if err == nil {
-		if _, uerr := o.db.Exec(ctx, `
-			UPDATE email_outbox
-			   SET status = 'enviado', enviado_em = now(), provedor = $2, message_id = $3,
-			       ultimo_erro = NULL, proxima_tentativa_em = NULL
-			 WHERE id = $1
-		`, id, res.Provedor, res.MessageID); uerr != nil {
-			o.log.Warn().Err(erroBanco(uerr)).Str("outbox_id", id.String()).Msg("email: enviado, mas falha ao marcar na fila")
+		o.log.Info().Str("outbox_id", it.id.String()).Str("tipo", it.tipo).Str("provedor", res.Provedor).
+			Int("tentativa", it.tentativas).Msg("email: entregue")
+		if err := o.marcarEntregue(ctx, it.id, entrega{res, time.Now(), it.tentativas, it.reserva}); err != nil {
+			o.avisarSemMarcar(it, err)
 		}
-		o.log.Info().Str("outbox_id", id.String()).Str("tipo", tipo).Str("provedor", res.Provedor).
-			Int("tentativa", tentativa).Msg("email: entregue")
 		return true
 	}
 
@@ -185,32 +253,148 @@ func (o *Outbox) entregar(ctx context.Context, id uuid.UUID, tentativa int, tipo
 	if len(erro) > 500 {
 		erro = erro[:500]
 	}
-	if tentativa >= o.MaxTentativas {
-		o.marcarFalha(ctx, id, `
-			UPDATE email_outbox SET status = 'falhou', ultimo_erro = $2, proxima_tentativa_em = NULL WHERE id = $1
-		`, erro)
-		o.log.Error().Err(err).Str("outbox_id", id.String()).Str("tipo", tipo).Int("tentativas", tentativa).
-			Msg("email: desistiu após todas as tentativas — reenviar pelo admin (/admin/emails)")
+	if it.tentativas >= o.MaxTentativas {
+		_ = o.desistir(ctx, it, erro) // a recusa já foi para o log
 		return false
 	}
-	espera := time.Minute << min(tentativa-1, 6)
+	espera := time.Minute << min(it.tentativas-1, 6)
 	if espera > time.Hour {
 		espera = time.Hour
 	}
-	o.marcarFalha(ctx, id, `
-		UPDATE email_outbox SET ultimo_erro = $2, proxima_tentativa_em = now() + $3::interval WHERE id = $1
-	`, erro, fmt.Sprintf("%d seconds", int(espera.Seconds())))
-	o.log.Warn().Err(err).Str("outbox_id", id.String()).Str("tipo", tipo).Int("tentativa", tentativa).
-		Dur("proxima_em", espera).Msg("email: envio falhou, vai ser reenviado")
+	if gravou, _ := o.marcarFalha(ctx, it, erro, `
+		UPDATE email_outbox SET ultimo_erro = $3, proxima_tentativa_em = now() + $4::interval`+daReserva,
+		fmt.Sprintf("%d seconds", int(espera.Seconds()))); gravou {
+		o.log.Warn().Err(err).Str("outbox_id", it.id.String()).Str("tipo", it.tipo).Int("tentativa", it.tentativas).
+			Dur("proxima_em", espera).Msg("email: envio falhou, vai ser reenviado")
+	}
 	return false
 }
 
-// marcarFalha grava na linha que o envio falhou. Se o banco recusar, a linha segue
-// pendente e volta quando a reserva de 10 min vencer.
-func (o *Outbox) marcarFalha(ctx context.Context, id uuid.UUID, sql string, args ...any) {
-	if _, err := o.db.Exec(ctx, sql, append([]any{id}, args...)...); err != nil {
-		o.log.Warn().Err(erroBanco(err)).Str("outbox_id", id.String()).Msg("email: falha ao marcar na fila que o envio falhou")
+// marcarEntregue grava que o e-mail saiu. Se o banco recusar, devolve o erro e guarda na
+// linha ou na memória o que falta para repetir só a marcação; no limite de tentativas,
+// desiste da linha. O e-mail já saiu, então a marcação não depende de ctx seguir aberto.
+func (o *Outbox) marcarEntregue(ctx context.Context, id uuid.UUID, e entrega) error {
+	ctx, cancelar := context.WithTimeout(context.WithoutCancel(ctx), prazoMarcacao)
+	defer cancelar()
+
+	var em *time.Time
+	if !e.em.IsZero() {
+		em = &e.em
 	}
+	tag, err := o.db.Exec(ctx, `
+		UPDATE email_outbox
+		   SET status = 'enviado', enviado_em = COALESCE($5, enviado_em, now()),
+		       provedor = COALESCE(NULLIF($3, ''), provedor), message_id = COALESCE(NULLIF($4, ''), message_id),
+		       ultimo_erro = NULL, proxima_tentativa_em = NULL`+daReserva,
+		id, e.reserva, e.Provedor, e.MessageID, em)
+	if err == nil {
+		o.esquecer(id, e.reserva)
+		if tag.RowsAffected() == 0 {
+			o.avisarOutraReserva(id)
+		}
+		return nil
+	}
+	if e.tentativa >= o.MaxTentativas {
+		it := itemFila{id: id, tentativas: e.tentativa, reserva: e.reserva}
+		if o.desistir(ctx, it, "e-mail entregue, mas o banco recusou a marcação de enviado: "+erroBanco(err).Error()) == nil {
+			o.esquecer(id, e.reserva)
+			return nil
+		}
+		o.lembrar(id, e)
+		return err
+	}
+	if e.Provedor == "" {
+		return err // a linha já diz que o e-mail saiu
+	}
+	if _, merr := o.db.Exec(ctx, `
+		UPDATE email_outbox SET ultimo_erro = $3, provedor = $4, message_id = $5, enviado_em = $6`+daReserva,
+		id, e.reserva, jaEntregue, e.Provedor, e.MessageID, em); merr != nil {
+		o.lembrar(id, e)
+		return err
+	}
+	o.esquecer(id, e.reserva)
+	return err
+}
+
+func (o *Outbox) lembrar(id uuid.UUID, e entrega) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	o.semMarcar[vezDe(id, e.reserva)] = e
+}
+
+func (o *Outbox) esquecer(id uuid.UUID, r reserva) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	delete(o.semMarcar, vezDe(id, r))
+}
+
+// repetirMarcacoes tenta de novo as marcações que só estão na memória, sem esperar a
+// reserva vencer: depois disso outra réplica pode pegar a linha e enviar o e-mail.
+func (o *Outbox) repetirMarcacoes(ctx context.Context) {
+	o.mu.Lock()
+	pendentes := maps.Clone(o.semMarcar)
+	o.mu.Unlock()
+	for v, e := range pendentes {
+		var recusa *pgconn.PgError
+		if err := o.marcarEntregue(ctx, v.id, e); err != nil && !errors.As(err, &recusa) {
+			return // sem conexão: as outras também não vão passar
+		}
+	}
+}
+
+// entregue diz se o e-mail da linha já saiu e só falta marcar. A lembrança só vale se a
+// reserva anterior a esta for a da entrega: senão o admin pediu o reenvio ou outra
+// réplica já tratou a linha.
+func (o *Outbox) entregue(it itemFila) (entrega, bool) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	anterior := vezDe(it.id, it.anterior)
+	e, lembrada := o.semMarcar[anterior]
+	delete(o.semMarcar, anterior)
+	e.reserva, e.tentativa = it.reserva, it.tentativas
+	if lembrada {
+		o.semMarcar[vezDe(it.id, it.reserva)] = e
+	}
+	return e, lembrada || it.entregue
+}
+
+// desistir tira a linha da fila, se ela ainda for da reserva. Com erro, o banco recusou: a
+// linha volta acima do limite para repetir só a desistência.
+func (o *Outbox) desistir(ctx context.Context, it itemFila, motivo string) error {
+	gravou, err := o.marcarFalha(ctx, it, motivo, `
+		UPDATE email_outbox SET status = 'falhou', ultimo_erro = $3, proxima_tentativa_em = NULL`+daReserva)
+	if !gravou {
+		return err
+	}
+	o.log.Error().Str("motivo", motivo).Str("outbox_id", it.id.String()).Int("tentativas", it.tentativas).
+		Msg("email: desistiu após todas as tentativas — ver em /admin/emails")
+	return nil
+}
+
+// marcarFalha grava na linha o motivo da falha ($3). Com erro, o banco recusou e a linha
+// segue pendente até a reserva vencer. Sem erro e sem gravar, ela já é de outra reserva.
+func (o *Outbox) marcarFalha(ctx context.Context, it itemFila, motivo, sql string, args ...any) (gravou bool, err error) {
+	tag, err := o.db.Exec(ctx, sql, append([]any{it.id, it.reserva, motivo}, args...)...)
+	if err != nil {
+		o.log.Warn().Err(erroBanco(err)).Str("outbox_id", it.id.String()).Str("motivo", motivo).
+			Msg("email: falha ao marcar na fila — a linha segue pendente")
+		return false, err
+	}
+	if tag.RowsAffected() == 0 {
+		o.avisarOutraReserva(it.id)
+		return false, nil
+	}
+	return true, nil
+}
+
+func (o *Outbox) avisarSemMarcar(it itemFila, err error) {
+	o.log.Warn().Err(erroBanco(err)).Str("outbox_id", it.id.String()).Int("tentativa", it.tentativas).
+		Msg("email: entregue, mas falha ao marcar na fila — só a marcação vai ser repetida")
+}
+
+func (o *Outbox) avisarOutraReserva(id uuid.UUID) {
+	o.log.Info().Str("outbox_id", id.String()).
+		Msg("email: a linha mudou depois da reserva (reenvio ou outra réplica) — nada gravado nela")
 }
 
 // Run reenvia os pendentes periodicamente. Bloqueia até ctx ser cancelado.
@@ -234,6 +418,9 @@ type itemFila struct {
 	tipo       string
 	tentativas int
 	sealed     []byte
+	entregue   bool // ultimo_erro = jaEntregue
+	reserva    reserva
+	anterior   reserva // a que valia antes desta
 }
 
 // lerItem lê a linha atual e devolve o nome da coluna que não pôde ser lida, ou "".
@@ -242,7 +429,8 @@ type itemFila struct {
 func lerItem(tipos *pgtype.Map, rows pgx.Rows) (itemFila, string) {
 	var it itemFila
 	valores := rows.RawValues()
-	for i, destino := range []any{&it.id, &it.tipo, &it.tentativas, &it.sealed} {
+	for i, destino := range []any{&it.id, &it.tipo, &it.tentativas, &it.sealed, &it.entregue,
+		&it.reserva, &it.anterior} {
 		c := rows.FieldDescriptions()[i]
 		if err := tipos.Scan(c.DataTypeOID, c.Format, valores[i], destino); err != nil {
 			return it, c.Name
@@ -253,9 +441,10 @@ func lerItem(tipos *pgtype.Map, rows pgx.Rows) (itemFila, string) {
 
 // Tick reserva um lote vencido (SKIP LOCKED: seguro com várias réplicas) e reenvia.
 func (o *Outbox) Tick(ctx context.Context) int {
+	o.repetirMarcacoes(ctx)
 	rows, err := o.db.Query(ctx, `
 		WITH alvo AS (
-			SELECT id FROM email_outbox
+			SELECT id, proxima_tentativa_em AS anterior FROM email_outbox
 			WHERE status = 'pendente' AND proxima_tentativa_em <= now()
 			ORDER BY proxima_tentativa_em
 			LIMIT $1
@@ -266,8 +455,9 @@ func (o *Outbox) Tick(ctx context.Context) int {
 		       proxima_tentativa_em = now() + interval '10 minutes'
 		  FROM alvo
 		 WHERE e.id = alvo.id
-		RETURNING e.id, e.tipo, e.tentativas, e.conteudo
-	`, o.lote)
+		RETURNING e.id, e.tipo, e.tentativas, e.conteudo, COALESCE(e.ultimo_erro = $2, false) AS entregue,
+		          e.proxima_tentativa_em AS reserva, NULLIF(alvo.anterior, e.`+fimDaPrimeira+`) AS anterior
+	`, o.lote, jaEntregue)
 	if err != nil {
 		o.log.Error().Err(erroBanco(err)).Msg("email: falha ao ler a fila")
 		return 0
@@ -294,13 +484,25 @@ func (o *Outbox) Tick(ctx context.Context) int {
 
 	enviados := 0
 	for _, it := range itens {
-		c, err := o.abrir(it.id, it.sealed)
-		if err != nil {
-			o.marcarFalha(ctx, it.id, `UPDATE email_outbox SET status = 'falhou', ultimo_erro = 'conteúdo não decifra (chave-mestra trocada?)', proxima_tentativa_em = NULL WHERE id = $1`)
-			o.log.Error().Err(err).Str("outbox_id", it.id.String()).Msg("email: conteúdo da fila não decifra")
+		if e, ok := o.entregue(it); ok {
+			if err := o.marcarEntregue(ctx, it.id, e); err != nil {
+				o.avisarSemMarcar(it, err)
+			}
 			continue
 		}
-		if o.entregar(ctx, it.id, it.tentativas, it.tipo, c) {
+		if it.tentativas > o.MaxTentativas {
+			_ = o.desistir(ctx, it, fmt.Sprintf("passou do limite de %d tentativas; o e-mail pode já ter sido entregue", o.MaxTentativas))
+			continue
+		}
+		c, err := o.abrir(it.id, it.sealed)
+		if err != nil {
+			if gravou, _ := o.marcarFalha(ctx, it, "conteúdo não decifra (chave-mestra trocada?)", `
+				UPDATE email_outbox SET status = 'falhou', ultimo_erro = $3, proxima_tentativa_em = NULL`+daReserva); gravou {
+				o.log.Error().Err(err).Str("outbox_id", it.id.String()).Msg("email: conteúdo da fila não decifra")
+			}
+			continue
+		}
+		if o.entregarItem(ctx, it, c) {
 			enviados++
 		}
 	}
