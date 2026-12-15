@@ -16,6 +16,9 @@ import (
 var (
 	// errSemEscolha: a conta tem várias empresas e nenhuma está ativa no painel.
 	errSemEscolha = errors.New("conta com várias empresas e nenhuma escolhida")
+	// errEmpresaNaoInformada: a conta tem várias empresas, e o pedido de emitir ou
+	// de guardar certificado não diz por qual delas.
+	errEmpresaNaoInformada = errors.New("conta com várias empresas e pedido sem empresa")
 	// errEmpresaAlheia: a empresa pedida não é da conta.
 	errEmpresaAlheia = errors.New("empresa não pertence ao usuário")
 	// errNotaNaoEncontrada: a nota não existe ou é de empresa de outra conta.
@@ -28,6 +31,7 @@ type escolhaEmpresa func(c *fiber.Ctx, repo *Repository, userID uuid.UUID) (uuid
 
 // empresaDoPainel segue a regra do painel (lib/empresa.ts): com uma empresa, é
 // ela; com várias, é a que a pessoa escolheu. Nunca escolhe uma em silêncio.
+// Para emitir nota e guardar certificado, vale empresaUnica.
 func empresaDoPainel(c *fiber.Ctx, repo *Repository, userID uuid.UUID) (uuid.UUID, error) {
 	empresas, ativa, err := repo.empresasDoUsuario(c.Context(), userID)
 	switch {
@@ -41,6 +45,23 @@ func empresaDoPainel(c *fiber.Ctx, repo *Repository, userID uuid.UUID) (uuid.UUI
 		return uuid.Nil, errSemEscolha
 	}
 	return ativa, nil
+}
+
+// empresaUnica serve para emitir nota e guardar certificado sem a empresa no
+// caminho: só responde quando a conta não tem escolha a fazer. A empresa ativa
+// gravada não vale aqui, porque pode ter mudado em outra aba e não ser a que a
+// pessoa está vendo; nota e certificado no CNPJ errado não têm volta simples.
+func empresaUnica(c *fiber.Ctx, repo *Repository, userID uuid.UUID) (uuid.UUID, error) {
+	empresas, _, err := repo.empresasDoUsuario(c.Context(), userID)
+	switch {
+	case err != nil:
+		return uuid.Nil, err
+	case len(empresas) == 0:
+		return uuid.Nil, nil
+	case len(empresas) > 1:
+		return uuid.Nil, errEmpresaNaoInformada
+	}
+	return empresas[0], nil
 }
 
 // empresaDaRota usa o :empresa_id do caminho, desde que seja da própria conta.

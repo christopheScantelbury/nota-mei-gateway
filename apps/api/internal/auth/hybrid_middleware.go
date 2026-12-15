@@ -27,6 +27,13 @@ func HybridMiddleware(repo *Repository, supabaseURL, serviceRoleKey string) fibe
 	return hibrido(repo, supabaseURL, serviceRoleKey, Middleware(repo), empresaDoPainel)
 }
 
+// HybridEmpresaUnicaMiddleware é o HybridMiddleware das rotas que emitem nota ou
+// guardam certificado sem dizer a empresa: com login, conta com várias empresas
+// recebe 409 mesmo com uma delas ativa (empresaUnica).
+func HybridEmpresaUnicaMiddleware(repo *Repository, supabaseURL, serviceRoleKey string) fiber.Handler {
+	return hibrido(repo, supabaseURL, serviceRoleKey, Middleware(repo), empresaUnica)
+}
+
 // HybridNotaMiddleware é o HybridMiddleware das rotas de uma nota (:id): com
 // login, responde a empresa que emitiu a nota, mesmo que outra esteja ativa.
 func HybridNotaMiddleware(repo *Repository, supabaseURL, serviceRoleKey string) fiber.Handler {
@@ -130,6 +137,10 @@ func recusarEscolha(c *fiber.Ctx, userID uuid.UUID, err error) error {
 	case errors.Is(err, errSemEscolha):
 		status, codigo = fiber.StatusConflict, "EMPRESA_NAO_SELECIONADA"
 		mensagem = "Sua conta tem mais de uma empresa. Escolha no painel por qual delas quer continuar."
+	case errors.Is(err, errEmpresaNaoInformada):
+		// Mesmo código e texto do painel (lib/empresa-da-acao.ts): a tela já sabe mostrar.
+		status, codigo = fiber.StatusConflict, "EMPRESA_NAO_INFORMADA"
+		mensagem = "Sua conta tem mais de uma empresa. Recarregue a página e confira por qual delas quer continuar. Nada foi enviado."
 	case errors.Is(err, errEmpresaAlheia):
 		log.Ctx(c.UserContext()).Warn().Str("user_id", userID.String()).Msg("hybrid auth: empresa de outra conta recusada")
 		status, codigo, mensagem = fiber.StatusForbidden, "EMPRESA_NAO_AUTORIZADA", "Esta empresa não pertence à sua conta."

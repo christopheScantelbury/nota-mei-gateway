@@ -16,7 +16,9 @@ export interface EmpresasDaConta {
  *  2. Se tem várias → usa user_preferences.empresa_id.
  *  3. Se não tem preferência salva → null (quem chama pede a escolha).
  *
- * A API segue a mesma regra (apps/api/internal/auth/empresa_ativa.go, #341).
+ * A API segue a mesma regra para ler (apps/api/internal/auth/empresa_ativa.go).
+ * Para emitir nota ou enviar certificado, a empresa ativa não basta: com várias
+ * empresas, a tela tem de dizer qual mostrou (lib/empresa-da-acao.ts, #341).
  */
 export async function empresasDaConta(
   supabase: SupabaseClient,

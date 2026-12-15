@@ -13,7 +13,9 @@ type Recusa = { status: number; error: string; message: string }
  * é obrigatória: a preferência gravada pode ter mudado em outra aba, e o que vale
  * é o que a pessoa viu. Quem confirma que a empresa é da conta é a API.
  *
- * Devolve a empresa a usar, ou null quando a conta tem uma só e não há escolha.
+ * Devolve a empresa a usar, ou null quando a conta tem uma só e não há escolha. Se
+ * a segunda empresa aparecer logo depois desta conferência, a API recusa com o
+ * mesmo 409 EMPRESA_NAO_INFORMADA, sem emitir nem gravar.
  */
 export async function empresaDaAcao(
   supabase: SupabaseClient,

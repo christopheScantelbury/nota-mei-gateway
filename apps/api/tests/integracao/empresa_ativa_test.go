@@ -27,8 +27,8 @@ import (
 	"github.com/rs/zerolog"
 )
 
-// Em conta com várias empresas, a nota tem de sair pela empresa ativa no painel
-// (#341). Os testes passam pela autenticação, pelo handler e pelo banco de
+// Em conta com várias empresas, a nota tem de sair pela empresa que a tela mostra
+// (#341): o painel diz qual é no caminho, e pedido sem empresa é recusado. Os testes passam pela autenticação, pelo handler e pelo banco de
 // verdade; só o Supabase Auth, o cofre de certificados e a Receita são falsos.
 
 // Todo e-mail criado aqui termina assim, e limparEmpresaAtiva apaga por ele.
@@ -47,8 +47,9 @@ func limparEmpresaAtiva(t *testing.T, db *supabase.Client) {
 
 // cofreFalso devolve sempre um certificado vazio e anota de qual empresa era.
 type cofreFalso struct {
-	mu   sync.Mutex
-	arns []string
+	mu     sync.Mutex
+	arns   []string
+	envios []string // destino de cada certificado enviado, na ordem
 }
 
 func (f *cofreFalso) GetCert(_ context.Context, arn string) (*tls.Certificate, error) {
@@ -67,13 +68,29 @@ func (f *cofreFalso) ultimo() string {
 	return f.arns[len(f.arns)-1]
 }
 
-// StoreCert e UpdateCert só aparecem no teste de upload; o endereço devolvido
-// repete o nome pedido, que traz o id da empresa.
+// StoreCert guarda o primeiro certificado de uma empresa; o nome pedido traz o id
+// dela e vira o endereço. UpdateCert troca um que já existe.
 func (f *cofreFalso) StoreCert(_ context.Context, nome string, _ []byte, _ string) (string, error) {
+	f.anotarEnvio("arn:novo:" + nome)
 	return "arn:novo:" + nome, nil
 }
 
-func (f *cofreFalso) UpdateCert(context.Context, string, []byte, string) error { return nil }
+func (f *cofreFalso) UpdateCert(_ context.Context, arn string, _ []byte, _ string) error {
+	f.anotarEnvio(arn)
+	return nil
+}
+
+func (f *cofreFalso) anotarEnvio(destino string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.envios = append(f.envios, destino)
+}
+
+func (f *cofreFalso) enviados() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]string(nil), f.envios...)
+}
 
 // cenario é uma API completa com banco próprio para o teste.
 type cenario struct {
@@ -299,51 +316,124 @@ func (c *cenario) exigirNotaDe(status int, corpo string, quer empresaTeste) {
 	}
 }
 
-// Critérios 1 e 2 da #341: emite pela empresa ativa e, depois da troca, pela outra.
-func TestEmpresaAtiva_NotaSaiPelaEmpresaDoPainel(t *testing.T) {
+// exigirRecusaSemEmpresa confere o 409 do pedido que não diz a empresa e que nada
+// foi assinado, gravado nem guardado no cofre.
+func (c *cenario) exigirRecusaSemEmpresa(status int, corpo string, notasAntes, enviosAntes int) {
+	c.t.Helper()
+	if status != http.StatusConflict || !strings.Contains(corpo, "EMPRESA_NAO_INFORMADA") {
+		c.t.Errorf("status = %d, quero 409 EMPRESA_NAO_INFORMADA; corpo=%s", status, corpo)
+	}
+	if !strings.Contains(corpo, "Recarregue a página e confira") {
+		c.t.Errorf("a recusa não pede para recarregar e conferir a empresa: %s", corpo)
+	}
+	if n := c.totalDeNotas(); n != notasAntes {
+		c.t.Errorf("o pedido sem empresa gravou %d nota(s)", n-notasAntes)
+	}
+	if n := len(c.cofre.enviados()); n != enviosAntes {
+		c.t.Errorf("o pedido sem empresa gravou %d certificado(s) no cofre", n-enviosAntes)
+	}
+}
+
+// Login com várias empresas e pedido que não diz qual: a empresa ativa gravada
+// pode ter mudado em outra aba, então ela não serve para emitir nem para guardar
+// certificado. É o caso do painel antigo falando com a API nova.
+func TestEmpresaAtiva_PedidoSemEmpresaERecusado(t *testing.T) {
+	casos := []struct {
+		nome     string
+		preparar func(c *cenario, usuario uuid.UUID)
+	}{
+		{"duas ME, com a B ativa", func(c *cenario, usuario uuid.UUID) {
+			c.novaME(usuario, "Empresa A", "99999999999901")
+			c.ativar(usuario, c.novaME(usuario, "Empresa B", "99999999999902"))
+		}},
+		{"MEI e ME, com a ME ativa", func(c *cenario, usuario uuid.UUID) {
+			c.novoMEI(usuario, "Empresa MEI", "99999999999903")
+			c.ativar(usuario, c.novaME(usuario, "Empresa ME", "99999999999904"))
+		}},
+		{"MEI e ME, com a MEI ativa", func(c *cenario, usuario uuid.UUID) {
+			c.ativar(usuario, c.novoMEI(usuario, "Empresa MEI", "99999999999903"))
+			c.novaME(usuario, "Empresa ME", "99999999999904")
+		}},
+		{"duas ME, sem nenhuma ativa", func(c *cenario, usuario uuid.UUID) {
+			c.novaME(usuario, "Empresa A", "99999999999901")
+			c.novaME(usuario, "Empresa B", "99999999999902")
+		}},
+	}
+	for _, caso := range casos {
+		t.Run("nota/"+caso.nome, func(t *testing.T) {
+			c := novoCenario(t)
+			usuario := c.novoUsuario("sem-empresa")
+			caso.preparar(c, usuario)
+
+			status, corpo := c.chamar(http.MethodPost, "/v1/nfse", sessaoDe(usuario), pedidoDeNota())
+			c.exigirRecusaSemEmpresa(status, corpo, 0, 0)
+			if arn := c.cofre.ultimo(); arn != "" {
+				t.Errorf("abriu o certificado %q", arn)
+			}
+		})
+		t.Run("certificado/"+caso.nome, func(t *testing.T) {
+			c := novoCenario(t)
+			usuario := c.novoUsuario("sem-empresa")
+			caso.preparar(c, usuario)
+
+			status, corpo := c.enviarCertificado("/v1/auth/certificate", sessaoDe(usuario))
+			c.exigirRecusaSemEmpresa(status, corpo, 0, 0)
+		})
+	}
+}
+
+// exigirCertificadoEm envia um certificado pela rota sem empresa e confere o
+// destino no cofre.
+func (c *cenario) exigirCertificadoEm(token, destino string) {
+	c.t.Helper()
+	antes := len(c.cofre.enviados())
+	status, corpo := c.enviarCertificado("/v1/auth/certificate", token)
+	if status != http.StatusCreated && status != http.StatusOK {
+		c.t.Fatalf("certificado: status = %d, quero 200 ou 201; corpo=%s", status, corpo)
+	}
+	if envios := c.cofre.enviados(); len(envios) != antes+1 || envios[antes] != destino {
+		c.t.Errorf("o certificado foi para %v, quero só %q", envios[antes:], destino)
+	}
+}
+
+// O painel conta uma empresa e usa a rota sem empresa; a segunda aparece antes de
+// a API resolver o pedido. A API não pode adivinhar qual a tela mostrava.
+func TestEmpresaAtiva_SegundaEmpresaEntreOPainelEAAPI(t *testing.T) {
 	c := novoCenario(t)
-	usuario := c.novoUsuario("duas-mes")
+	usuario := c.novoUsuario("corrida")
 	a := c.novaME(usuario, "Empresa A", "99999999999901")
-	b := c.novaME(usuario, "Empresa B", "99999999999902")
-
-	c.ativar(usuario, b)
-	status, corpo := c.chamar(http.MethodPost, "/v1/nfse", sessaoDe(usuario), pedidoDeNota())
-	c.exigirNotaDe(status, corpo, b)
-
 	c.ativar(usuario, a)
-	status, corpo = c.chamar(http.MethodPost, "/v1/nfse", sessaoDe(usuario), pedidoDeNota())
-	c.exigirNotaDe(status, corpo, a)
-}
 
-// Critério 3: quem tem MEI e ME também emite pela escolhida.
-func TestEmpresaAtiva_MEIeME(t *testing.T) {
-	c := novoCenario(t)
-	usuario := c.novoUsuario("mei-e-me")
-	mei := c.novoMEI(usuario, "Empresa MEI", "99999999999903")
-	me := c.novaME(usuario, "Empresa ME", "99999999999904")
-
-	c.ativar(usuario, me)
 	status, corpo := c.chamar(http.MethodPost, "/v1/nfse", sessaoDe(usuario), pedidoDeNota())
-	c.exigirNotaDe(status, corpo, me)
+	c.exigirNotaDe(status, corpo, a)
+	c.exigirCertificadoEm(sessaoDe(usuario), a.arn)
+	notas, envios := c.totalDeNotas(), len(c.cofre.enviados())
 
-	c.ativar(usuario, mei)
+	c.ativar(usuario, c.novaME(usuario, "Empresa B", "99999999999902"))
+
 	status, corpo = c.chamar(http.MethodPost, "/v1/nfse", sessaoDe(usuario), pedidoDeNota())
-	c.exigirNotaDe(status, corpo, mei)
+	c.exigirRecusaSemEmpresa(status, corpo, notas, envios)
+	status, corpo = c.enviarCertificado("/v1/auth/certificate", sessaoDe(usuario))
+	c.exigirRecusaSemEmpresa(status, corpo, notas, envios)
+
+	// A recusa não tranca a conta: com a empresa no caminho, a nota sai.
+	status, corpo = c.chamar(http.MethodPost, "/v1/empresas/"+a.id.String()+"/nfse", sessaoDe(usuario), pedidoDeNota())
+	if status != http.StatusAccepted {
+		t.Errorf("emitir dizendo a empresa: status = %d, quero 202; corpo=%s", status, corpo)
+	}
 }
 
-// Critério 6: sem escolha gravada, a API não decide sozinha.
-func TestEmpresaAtiva_SemEscolhaNaoEmite(t *testing.T) {
+// Só emitir e enviar certificado exigem a empresa. Sem escolha gravada, a lista
+// continua pedindo a escolha no painel.
+func TestEmpresaAtiva_ListaSemEscolhaPedeParaEscolher(t *testing.T) {
 	c := novoCenario(t)
 	usuario := c.novoUsuario("sem-escolha")
 	c.novaME(usuario, "Empresa A", "99999999999901")
 	c.novaME(usuario, "Empresa B", "99999999999902")
 
-	status, corpo := c.chamar(http.MethodPost, "/v1/nfse", sessaoDe(usuario), pedidoDeNota())
+	status, corpo := c.chamar(http.MethodGet, "/v1/nfse", sessaoDe(usuario), nil)
 	if status != http.StatusConflict || !strings.Contains(corpo, "EMPRESA_NAO_SELECIONADA") {
 		t.Errorf("status = %d, quero 409 EMPRESA_NAO_SELECIONADA; corpo=%s", status, corpo)
-	}
-	if n := c.totalDeNotas(); n != 0 {
-		t.Errorf("gravou %d nota(s) sem a pessoa escolher a empresa", n)
 	}
 }
 
@@ -355,6 +445,7 @@ func TestEmpresaAtiva_ContaComUmaEmpresa(t *testing.T) {
 		me := c.novaME(usuario, "Empresa Única", "99999999999901")
 		status, corpo := c.chamar(http.MethodPost, "/v1/nfse", sessaoDe(usuario), pedidoDeNota())
 		c.exigirNotaDe(status, corpo, me)
+		c.exigirCertificadoEm(sessaoDe(usuario), me.arn)
 	})
 	t.Run("MEI", func(t *testing.T) {
 		c := novoCenario(t)
@@ -362,6 +453,7 @@ func TestEmpresaAtiva_ContaComUmaEmpresa(t *testing.T) {
 		mei := c.novoMEI(usuario, "Empresa MEI", "99999999999903")
 		status, corpo := c.chamar(http.MethodPost, "/v1/nfse", sessaoDe(usuario), pedidoDeNota())
 		c.exigirNotaDe(status, corpo, mei)
+		c.exigirCertificadoEm(sessaoDe(usuario), "arn:novo:nota-mei-gateway/certs/"+mei.id.String())
 	})
 	t.Run("MEI antigo, sem user_id na empresa", func(t *testing.T) {
 		c := novoCenario(t)
@@ -370,20 +462,38 @@ func TestEmpresaAtiva_ContaComUmaEmpresa(t *testing.T) {
 		executar(t, c.db, `UPDATE empresas SET user_id = NULL WHERE id = $1`, mei.id)
 		status, corpo := c.chamar(http.MethodPost, "/v1/nfse", sessaoDe(usuario), pedidoDeNota())
 		c.exigirNotaDe(status, corpo, mei)
+		c.exigirCertificadoEm(sessaoDe(usuario), "arn:novo:nota-mei-gateway/certs/"+mei.id.String())
 	})
 }
 
-// O painel manda a empresa que a tela mostrava. Ela vale mesmo que outra aba já
-// tenha trocado a empresa ativa.
+// Critérios 1 a 3: o painel manda a empresa que a tela mostrava. Ela vale mesmo
+// que outra aba já tenha trocado a empresa ativa.
 func TestEmpresaAtiva_EmpresaNoCaminho(t *testing.T) {
-	c := novoCenario(t)
-	usuario := c.novoUsuario("caminho")
-	a := c.novaME(usuario, "Empresa A", "99999999999901")
-	b := c.novaME(usuario, "Empresa B", "99999999999902")
-	c.ativar(usuario, a)
-
-	status, corpo := c.chamar(http.MethodPost, "/v1/empresas/"+b.id.String()+"/nfse", sessaoDe(usuario), pedidoDeNota())
-	c.exigirNotaDe(status, corpo, b)
+	exigir := func(t *testing.T, c *cenario, usuario uuid.UUID, ativa, daTela empresaTeste) {
+		t.Helper()
+		c.ativar(usuario, ativa)
+		status, corpo := c.chamar(http.MethodPost, "/v1/empresas/"+daTela.id.String()+"/nfse", sessaoDe(usuario), pedidoDeNota())
+		c.exigirNotaDe(status, corpo, daTela)
+	}
+	t.Run("duas ME", func(t *testing.T) {
+		c := novoCenario(t)
+		usuario := c.novoUsuario("duas-mes")
+		a := c.novaME(usuario, "Empresa A", "99999999999901")
+		b := c.novaME(usuario, "Empresa B", "99999999999902")
+		exigir(t, c, usuario, b, b)
+		exigir(t, c, usuario, a, a)
+		exigir(t, c, usuario, a, b)
+	})
+	t.Run("MEI e ME", func(t *testing.T) {
+		c := novoCenario(t)
+		usuario := c.novoUsuario("mei-e-me")
+		mei := c.novoMEI(usuario, "Empresa MEI", "99999999999903")
+		me := c.novaME(usuario, "Empresa ME", "99999999999904")
+		exigir(t, c, usuario, me, me)
+		exigir(t, c, usuario, mei, mei)
+		exigir(t, c, usuario, mei, me)
+		exigir(t, c, usuario, me, mei)
+	})
 }
 
 // autorizada grava uma nota já autorizada e devolve o id e a chave de acesso.
@@ -571,6 +681,7 @@ func TestEmpresaAtiva_ChaveDeAPINaoMuda(t *testing.T) {
 
 	status, corpo := c.chamar(http.MethodPost, "/v1/nfse", chave, pedidoDeNota())
 	c.exigirNotaDe(status, corpo, a)
+	c.exigirCertificadoEm(chave, a.arn)
 
 	notaA, _ := c.autorizada(a)
 	if status, corpo := c.chamar(http.MethodGet, "/v1/nfse/"+notaA.String(), chave, nil); status != http.StatusOK {

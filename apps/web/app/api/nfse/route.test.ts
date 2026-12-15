@@ -109,6 +109,15 @@ describe('POST /api/nfse — empresa da nota (#341)', () => {
     expect(chamadas[0]).toMatchObject({ caminho: '/v1/nfse', body: { competencia: '2026-12' } })
   })
 
+  it('segunda empresa apareceu antes de a API resolver: a recusa dela chega à tela, sem nova tentativa', async () => {
+    empresas = [EMP_A]
+    respostaAPI = () => Response.json({ error: 'EMPRESA_NAO_INFORMADA', message: 'Recarregue a página' }, { status: 409 })
+    const res = await emitir({ empresa_id: EMP_A })
+    expect(res.status).toBe(409)
+    expect(await res.json()).toEqual({ error: 'EMPRESA_NAO_INFORMADA', message: 'Recarregue a página' })
+    expect(chamadas.map(c => c.caminho)).toEqual(['/v1/nfse'])
+  })
+
   it('MEI antigo, sem linha em empresas: usa a rota de sempre', async () => {
     empresas = []
     expect((await emitir({ empresa_id: USER })).status).toBe(202)
@@ -155,5 +164,14 @@ describe('POST /api/certificate — empresa do certificado (#341)', () => {
     empresas = [EMP_A]
     await enviar(EMP_A)
     expect(chamadas[0].caminho).toBe('/v1/auth/certificate')
+  })
+
+  it('segunda empresa apareceu antes de a API resolver: a recusa dela chega à tela', async () => {
+    empresas = [EMP_A]
+    respostaAPI = () => Response.json({ error: 'EMPRESA_NAO_INFORMADA', message: 'Recarregue a página' }, { status: 409 })
+    const res = await enviar(EMP_A)
+    expect(res.status).toBe(409)
+    expect((await res.json()).message).toBe('Recarregue a página')
+    expect(chamadas).toHaveLength(1)
   })
 })
