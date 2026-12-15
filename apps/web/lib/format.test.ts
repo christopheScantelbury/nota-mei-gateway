@@ -35,14 +35,14 @@ describe('formatMoneyFromCents', () => {
 
 describe('documentos (exibição)', () => {
   it('formata CNPJ', () => {
-    expect(formatCNPJ('34488964000142')).toBe('34.488.964/0001-42')
+    expect(formatCNPJ('11222333000181')).toBe('11.222.333/0001-81')
   })
   it('formata CPF', () => {
-    expect(formatCPF('00256647275')).toBe('002.566.472-75')
+    expect(formatCPF('12345678909')).toBe('123.456.789-09')
   })
   it('formatDoc detecta CPF vs CNPJ pelo tamanho', () => {
-    expect(formatDoc('34488964000142')).toBe('34.488.964/0001-42')
-    expect(formatDoc('00256647275')).toBe('002.566.472-75')
+    expect(formatDoc('11222333000181')).toBe('11.222.333/0001-81')
+    expect(formatDoc('12345678909')).toBe('123.456.789-09')
     expect(formatDoc(null)).toBe('—')
   })
   it('formata CEP', () => {
@@ -52,13 +52,13 @@ describe('documentos (exibição)', () => {
 
 describe('máscaras progressivas', () => {
   it('maskCNPJ', () => {
-    expect(maskCNPJ('34')).toBe('34')
-    expect(maskCNPJ('34488')).toBe('34.488')
-    expect(maskCNPJ('34488964000142')).toBe('34.488.964/0001-42')
+    expect(maskCNPJ('11')).toBe('11')
+    expect(maskCNPJ('11222')).toBe('11.222')
+    expect(maskCNPJ('11222333000181')).toBe('11.222.333/0001-81')
   })
   it('maskCPF', () => {
-    expect(maskCPF('002566')).toBe('002.566')
-    expect(maskCPF('00256647275')).toBe('002.566.472-75')
+    expect(maskCPF('123456')).toBe('123.456')
+    expect(maskCPF('12345678909')).toBe('123.456.789-09')
   })
   it('maskCEP', () => {
     expect(maskCEP('69074')).toBe('69074')

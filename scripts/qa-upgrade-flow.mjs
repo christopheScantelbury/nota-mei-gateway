@@ -5,7 +5,7 @@
 //   - API /v1/health (todos os serviços ok)
 //   - AI endpoint removido (404)
 //   - Slug resolution (slugToPlanoNome → planos.nome → stripe_price_id)
-//   - Plano dos admins (christophe@gmail = MEI Premium, contato@scantelburydevs = ME Business)
+//   - Plano dos admins (uma conta MEI Premium e uma ME Business)
 //   - Inactivity timeout do Supabase (introspection, não roda timeout real)
 //
 // Não faz pagamento real (precisa de browser pra Stripe Checkout interativo).
@@ -14,17 +14,24 @@
 //
 // Run:
 //   STRIPE_SECRET_KEY=sk_live_... SUPABASE_SERVICE_ROLE_KEY=eyJ... \
+//   QA_EMPRESA_ID=... QA_EMPRESA_ID_ME=... \
 //   node scripts/qa-upgrade-flow.mjs
 //
 // Exit code 0 = todos passaram. Exit 1 = pelo menos um falhou.
 
 const SK  = process.env.STRIPE_SECRET_KEY
 const SRK = process.env.SUPABASE_SERVICE_ROLE_KEY
+const QA_EMPRESA_ID    = process.env.QA_EMPRESA_ID    // conta MEI Premium
+const QA_EMPRESA_ID_ME = process.env.QA_EMPRESA_ID_ME // conta ME Business
 const SBP = 'https://pzjvgtwnstfyangfwdom.supabase.co/rest/v1'
 const API = 'https://api.emitirnotafacil.com.br'
 
 if (!SK || !SRK) {
   console.error('❌ STRIPE_SECRET_KEY e SUPABASE_SERVICE_ROLE_KEY são obrigatórios.')
+  process.exit(1)
+}
+if (!QA_EMPRESA_ID || !QA_EMPRESA_ID_ME) {
+  console.error('❌ QA_EMPRESA_ID e QA_EMPRESA_ID_ME são obrigatórios (ids das contas do passo 7).')
   process.exit(1)
 }
 
@@ -241,14 +248,14 @@ async function checkAdminPlans() {
   console.log('\n── 7. Plano dos admins (graceful upgrade) ──')
   const cases = [
     {
-      label: 'christophescantelbury@gmail.com',
-      owner: 'mei_id=eq.5a7353a4-add4-48a0-9843-718eb4f72680',
+      label: 'conta MEI Premium',
+      owner: `mei_id=eq.${QA_EMPRESA_ID}`,
       expectedPlan: 'MEI Premium',
       expectedLimit: 100,
     },
     {
-      label: 'contato@scantelburydevs.com.br',
-      owner: 'empresa_id=eq.293aa44e-b758-4ea5-8c77-273ddef75bbb',
+      label: 'conta ME Business',
+      owner: `empresa_id=eq.${QA_EMPRESA_ID_ME}`,
       expectedPlan: 'ME Business',
       expectedLimit: 300,
     },
