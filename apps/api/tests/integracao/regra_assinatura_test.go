@@ -37,6 +37,7 @@ var situacoesDaAssinatura = []situacaoTeste{
 	{"pagamento atrasado", "Starter", "past_due", true},
 	{"não paga", "Starter", "unpaid", true},
 	{"cancelada", "Starter", "canceled", true},
+	{"pausada", "Starter", "paused", true},
 	{"ativa", "Starter", "active", false},
 	{"em teste no Stripe", "Starter", "trialing", false},
 	{"cortesia", "Starter", nil, false},

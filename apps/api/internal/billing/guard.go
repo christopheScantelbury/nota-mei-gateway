@@ -30,6 +30,7 @@ var BlockedSubscriptionStatuses = map[string]bool{
 	"canceled":           true,
 	"unpaid":             true,
 	"incomplete_expired": true,
+	"paused":             true,
 }
 
 // Guard checks and increments the monthly emission counter via Redis and
