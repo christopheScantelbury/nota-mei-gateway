@@ -296,8 +296,10 @@ func (h *NFSeHandler) emitirNotaME(c *fiber.Ctx, req document.EmissaoRequest, em
 	}
 
 	// Bypass billing guard when trial_me is active.
+	// O limite vem da linha do mês: empresa foi lida antes de a linha existir e, na
+	// primeira nota do mês, ainda traz o limite do Trial.
 	if !empresa.TrialMe {
-		allowed, guardErr := h.billingGrd.Allow(ctx, empresa.ID, empresa.PlanoLimite)
+		allowed, guardErr := h.billingGrd.Allow(ctx, empresa.ID, em.PlanoLimite)
 		if guardErr != nil {
 			log.Ctx(ctx).Error().Err(guardErr).Str("empresa_id", empresa.ID.String()).Msg("billing guard error")
 			return internalError(c, "erro ao verificar limite de emissões")
@@ -305,7 +307,7 @@ func (h *NFSeHandler) emitirNotaME(c *fiber.Ctx, req document.EmissaoRequest, em
 		if !allowed {
 			return c.Status(fiber.StatusPaymentRequired).JSON(fiber.Map{
 				"error":      "PLAN_LIMIT_REACHED",
-				"message":    fmt.Sprintf("limite de %d notas mensais atingido", empresa.PlanoLimite),
+				"message":    fmt.Sprintf("limite de %d notas mensais atingido", em.PlanoLimite),
 				"request_id": c.Locals("request_id"),
 			})
 		}
@@ -541,7 +543,7 @@ func (h *NFSeHandler) emitirNotaME(c *fiber.Ctx, req document.EmissaoRequest, em
 			Str("id_dps", success.IDDps).
 			Msg("nota autorizada pela SEFIN Nacional")
 		h.publishEvent(ctx, nota, webhook.EventAutorizada, success.ChaveAcesso, "", "", "")
-		h.reportOverageIfNeeded(ctx, nota.ID.String(), total, empresa.PlanoLimite, em)
+		h.reportOverageIfNeeded(ctx, nota.ID.String(), total, em.PlanoLimite, em)
 
 		resp := fiber.Map{
 			"nota_id":           nota.ID,
