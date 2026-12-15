@@ -666,7 +666,7 @@ func (h *NFSeHandler) ConsultarNota(c *fiber.Ctx) error {
 // ME-31: validates 90-day cancellation window for ME/EPP (365 days for public sector).
 //
 // Query opcional (#339): codigo_motivo (1, 2 ou 9) e descricao_motivo (15 a 255
-// caracteres), que vão no evento enviado à Receita. Sem eles, vale o padrão.
+// caracteres), que vão no evento enviado à Receita. Omitidos, vale o padrão.
 func (h *NFSeHandler) CancelarNota(c *fiber.Ctx) error {
 	mei := auth.GetMEI(c)
 	empresa := auth.GetEmpresa(c)
