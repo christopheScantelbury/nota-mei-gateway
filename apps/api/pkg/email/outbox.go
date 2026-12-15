@@ -134,21 +134,38 @@ func dominio(email string) string {
 	return ""
 }
 
+// Gravador é quem executa a gravação na fila: o pool ou uma transação aberta.
+type Gravador interface {
+	Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error)
+}
+
+// Enfileirar grava a mensagem na fila por db, que pode ser a transação de quem chama,
+// e devolve a função que tenta entregar na hora (true = entregue). Em transação, chame
+// a função só depois do commit. Se ela não rodar, a fila entrega depois de 10 min.
+func (o *Outbox) Enfileirar(ctx context.Context, db Gravador, m Mensagem) (entregarAgora func(context.Context) bool, err error) {
+	id := uuid.New()
+	c := conteudo{Para: m.Para, Assunto: m.Assunto, HTML: m.HTML}
+	sealed, err := o.selar(id, c)
+	if err != nil {
+		return nil, err
+	}
+	// Reserva de 10 min: a fila não pega esta linha enquanto tentamos agora.
+	if _, err = db.Exec(ctx, `
+		INSERT INTO email_outbox (id, tipo, destino_dominio, conteudo, status, tentativas,
+		                          proxima_tentativa_em, nota_id, empresa_id)
+		VALUES ($1, $2, $3, $4, 'pendente', 1, now() + interval '10 minutes', $5, $6)
+	`, id, m.Tipo, dominio(m.Para), sealed, m.NotaID, m.EmpresaID); err != nil {
+		return nil, err
+	}
+	return func(ctx context.Context) bool { return o.entregar(ctx, id, 1, m.Tipo, c) }, nil
+}
+
 // Enviar grava a mensagem na fila e tenta entregar na hora.
 //   - nil            → entregue agora
 //   - ErrEnfileirado → não saiu, mas está na fila e será reenviada
 //   - outro erro     → nem gravou nem entregou (banco e provedor fora)
 func (o *Outbox) Enviar(ctx context.Context, m Mensagem) error {
-	id := uuid.New()
-	sealed, err := o.selar(id, conteudo{Para: m.Para, Assunto: m.Assunto, HTML: m.HTML})
-	if err == nil {
-		// Reserva de 10 min: a fila não pega esta linha enquanto tentamos agora.
-		_, err = o.db.Exec(ctx, `
-			INSERT INTO email_outbox (id, tipo, destino_dominio, conteudo, status, tentativas,
-			                          proxima_tentativa_em, nota_id, empresa_id)
-			VALUES ($1, $2, $3, $4, 'pendente', 1, now() + interval '10 minutes', $5, $6)
-		`, id, m.Tipo, dominio(m.Para), sealed, m.NotaID, m.EmpresaID)
-	}
+	entregarAgora, err := o.Enfileirar(ctx, o.db, m)
 	if err != nil {
 		// Sem fila: ainda tenta entregar direto para não perder o e-mail.
 		err = erroBanco(err)
@@ -158,7 +175,7 @@ func (o *Outbox) Enviar(ctx context.Context, m Mensagem) error {
 		}
 		return nil
 	}
-	if o.entregar(ctx, id, 1, m.Tipo, conteudo{Para: m.Para, Assunto: m.Assunto, HTML: m.HTML}) {
+	if entregarAgora(ctx) {
 		return nil
 	}
 	return ErrEnfileirado
