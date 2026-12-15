@@ -38,8 +38,8 @@ export default function NotaStatusPoller({ notaId, status }: Props) {
       }
 
       try {
-        const apiBase = process.env.NEXT_PUBLIC_API_URL ?? ''
-        const res = await fetch(`${apiBase}/v1/nfse/${notaId}`, { cache: 'no-store' })
+        // Pela rota do painel: a API exige o token da sessão (#339).
+        const res = await fetch(`/api/notas/${notaId}/status`, { cache: 'no-store' })
 
         if (!res.ok) {
           const err = await res.json().catch(() => ({}))

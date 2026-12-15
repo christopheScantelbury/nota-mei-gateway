@@ -22,6 +22,14 @@ const nextConfig = {
       { source: '/registrar',         destination: '/cadastro', permanent: true },
       // Cadastro aliases (manter compatibilidade com links antigos)
       { source: '/mei/cadastro',      destination: '/cadastro?produto=mei', permanent: false },
+      // Link antigo de "Substituir" (#339): abria um formulário em branco que emitia
+      // uma segunda nota válida. A página da nota explica como corrigir.
+      {
+        source: '/notas/nova',
+        has: [{ type: 'query', key: 'substituir', value: '(?<nota>[\\w-]+)' }],
+        destination: '/notas/:nota?acao=substituir',
+        permanent: false,
+      },
     ]
   },
   images: {

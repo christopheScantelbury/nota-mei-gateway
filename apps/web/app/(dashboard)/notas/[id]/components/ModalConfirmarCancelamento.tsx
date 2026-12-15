@@ -3,42 +3,47 @@
 import { useState } from 'react'
 import { useRouter } from 'next/navigation'
 import { Button } from '@/components/ui/Button'
-
-const MOTIVOS = [
-  { valor: 1, label: 'Erro na emissão' },
-  { valor: 2, label: 'Serviço não prestado' },
-  { valor: 3, label: 'Duplicidade de nota' },
-  { valor: 4, label: 'Erro na discriminação do serviço' },
-]
+import { CANCELAMENTO_SEM_CONFIRMACAO, MOTIVOS_CANCELAMENTO } from '@/lib/notas/cancelamento'
+import { notify } from '@/lib/notify'
 
 type Props = {
   nota: { id: string; numero_rps: number }
+  /** ME/EPP: cancelar a nota não suspende o ISS já apurado. */
+  avisoISS?: boolean
   onClose: () => void
 }
 
-export function ModalConfirmarCancelamento({ nota, onClose }: Props) {
+export function ModalConfirmarCancelamento({ nota, avisoISS, onClose }: Props) {
   const [motivo,  setMotivo]  = useState(1)
   const [loading, setLoading] = useState(false)
   const [erro,    setErro]    = useState('')
   const router = useRouter()
 
+  // O toast some em 6 s; o texto fica na janela, ao lado do botão.
+  const falhou = (mensagem: string) => {
+    setErro(mensagem)
+    setLoading(false)
+    notify.error('Cancelamento não confirmado', mensagem, { skipScroll: true })
+  }
+
   const confirmar = async () => {
     setLoading(true)
     setErro('')
 
-    const apiBase = process.env.NEXT_PUBLIC_API_URL ?? ''
-    const res = await fetch(
-      `${apiBase}/v1/nfse/${nota.id}?codigo=${motivo}`,
-      { method: 'DELETE', credentials: 'include' }
-    )
+    // Pela rota do painel, que põe o token da sessão: a API recusa sem ele (#339).
+    const res = await fetch(`/api/notas/${nota.id}/cancelar`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ motivo }),
+    }).catch(() => null)
 
-    if (!res.ok) {
-      const err = await res.json().catch(() => ({}))
-      setErro(err.message || 'Erro ao cancelar. Tente novamente.')
-      setLoading(false)
+    if (!res?.ok) {
+      const corpo = await res?.json().catch(() => null)
+      falhou(corpo?.message ?? CANCELAMENTO_SEM_CONFIRMACAO)
       return
     }
 
+    notify.success('Nota cancelada', 'A Receita confirmou o cancelamento.')
     router.refresh()
     onClose()
   }
@@ -47,26 +52,29 @@ export function ModalConfirmarCancelamento({ nota, onClose }: Props) {
     <div
       className="fixed inset-0 z-50 flex items-center justify-center
                   bg-navy-900/80 backdrop-blur-sm px-4"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="cancelar-nota-titulo"
       onClick={(e) => { if (!loading && e.target === e.currentTarget) onClose() }}
     >
       <div className="w-full max-w-md rounded-2xl border border-navy-600
                       bg-navy-700 p-6 shadow-2xl">
-        <h3 className="font-medium text-text-1 text-lg mb-2">
+        <h3 id="cancelar-nota-titulo" className="font-medium text-text-1 text-lg mb-2">
           Cancelar nota #{nota.numero_rps}
         </h3>
 
         <div className="rounded-lg border border-nota-processando/20 bg-nota-processando/5
                         p-3 text-xs text-nota-processando mb-5">
-          ⚠️ Esta ação é irreversível. O cancelamento não suspende
-          automaticamente o débito de ISS.
+          ⚠️ Esta ação é irreversível: a nota é cancelada na Receita Federal.
+          {avisoISS && ' O cancelamento não suspende automaticamente o débito de ISS.'}
         </div>
 
         <div className="mb-5">
-          <label className="text-xs font-medium text-text-2 mb-2 block">
+          <p className="text-xs font-medium text-text-2 mb-2">
             Motivo do cancelamento
-          </label>
+          </p>
           <div className="space-y-2">
-            {MOTIVOS.map((m) => (
+            {MOTIVOS_CANCELAMENTO.map((m) => (
               <label key={m.valor} className="flex items-center gap-3 cursor-pointer">
                 <input
                   type="radio"
