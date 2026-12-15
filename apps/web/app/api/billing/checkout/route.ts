@@ -1,5 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
+import type { SupabaseClient } from '@supabase/supabase-js'
 import { createClient } from '@/lib/supabase/server'
+import { empresaDaAcao, FORA_DA_CONTA, responderRecusa } from '@/lib/empresa-da-acao'
 
 // Mapeia o slug enviado pelo frontend → nome canônico armazenado em planos.nome.
 // Mantido em sync com apps/api/internal/billing/repository.go::slugToPlanoNome.
@@ -94,13 +96,88 @@ async function createStripeCheckoutSession(opts: {
   return data.url
 }
 
+interface Contratante {
+  kind:             'mei' | 'empresa'
+  id:               string
+  email:            string
+  stripeCustomerId: string | null
+  tipo:             string
+}
+
+/**
+ * Empresa que vai receber o plano: a que a tela mostrou (#378). Com uma empresa só,
+ * é ela; sem linha em `empresas`, é o MEI antigo, que usa o próprio id do usuário.
+ *
+ * O `kind` decide onde o webhook grava a assinatura (handleCheckoutCompleted e
+ * handleSubscription, em apps/api/internal/handler/stripe_webhook.go). O MEI da
+ * conta tem o id do usuário e linha em `meis`.
+ */
+async function contratanteDaTela(
+  supabase: SupabaseClient,
+  userId: string,
+  informada: unknown,
+): Promise<Contratante | NextResponse> {
+  const escolha = await empresaDaAcao(supabase, userId, informada)
+  if ('recusa' in escolha) return responderRecusa(escolha.recusa)
+
+  const daConta = supabase
+    .from('empresas')
+    .select('id, email, tipo, stripe_customer_id')
+    .eq('user_id', userId)
+  const { data: empresa, error } = await (escolha.empresaId ? daConta.eq('id', escolha.empresaId) : daConta)
+    .maybeSingle<{ id: string; email: string; tipo: string; stripe_customer_id: string | null }>()
+  if (error) return naoDeuParaConferir('a empresa', error.code)
+  if (!empresa && escolha.empresaId) return responderRecusa(FORA_DA_CONTA)
+
+  if (empresa && !(empresa.tipo === 'MEI' && empresa.id === userId)) {
+    return {
+      kind:             'empresa',
+      id:               empresa.id,
+      email:            empresa.email,
+      stripeCustomerId: empresa.stripe_customer_id,
+      tipo:             empresa.tipo,
+    }
+  }
+
+  const { data: mei, error: erroMei } = await supabase
+    .from('meis')
+    .select('id, email, stripe_customer_id')
+    .eq('id', userId)
+    .maybeSingle<{ id: string; email: string; stripe_customer_id: string | null }>()
+  if (erroMei) return naoDeuParaConferir('o MEI', erroMei.code)
+  if (!mei && !empresa) {
+    return NextResponse.json(
+      { error: 'NO_ACCOUNT', message: 'Conta não encontrada — refaça login.' },
+      { status: 404 },
+    )
+  }
+  return {
+    kind:             'mei',
+    id:               userId,
+    email:            mei?.email ?? empresa?.email ?? '',
+    stripeCustomerId: mei?.stripe_customer_id ?? empresa?.stripe_customer_id ?? null,
+    tipo:             'MEI',
+  }
+}
+
+function naoDeuParaConferir(consulta: string, codigo?: string): NextResponse {
+  console.error(`[checkout] falha ao consultar ${consulta}`, { code: codigo || 'sem código' })
+  return NextResponse.json(
+    {
+      error:   'INTERNAL_ERROR',
+      message: 'Não foi possível conferir a empresa agora. Nada foi enviado. Tente de novo em instantes.',
+    },
+    { status: 503 },
+  )
+}
+
 // POST /api/billing/checkout — cria uma sessão de checkout Stripe e retorna a URL
 export async function POST(request: NextRequest): Promise<NextResponse> {
   const supabase = await createClient()
   const { data: { session } } = await supabase.auth.getSession()
   if (!session) return NextResponse.json({ error: 'UNAUTHORIZED' }, { status: 401 })
 
-  let body: { plano?: string }
+  let body: { plano?: string; empresa_id?: unknown }
   try { body = await request.json() } catch { body = {} }
 
   const plano = (body.plano ?? '').toLowerCase()
@@ -136,47 +213,8 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
     )
   }
 
-  // Resolve dono da conta — MEI legacy OU empresa ME/EPP.
-  // Buscamos em paralelo; um dos dois resolve, o outro fica null.
-  // ARCH-03 invariant: pra MEI legacy, mei.id == empresa.id (a empresa
-  // existe em empresas com tipo='MEI' apontando pra mesma row).
-  const [{ data: meiRow }, { data: empresaRow }] = await Promise.all([
-    supabase.from('meis')
-      .select('id, email, stripe_customer_id')
-      .eq('id', session.user.id)
-      .maybeSingle<{ id: string; email: string; stripe_customer_id: string | null }>(),
-    supabase.from('empresas')
-      .select('id, email, tipo, stripe_customer_id')
-      .eq('user_id', session.user.id)
-      .maybeSingle<{ id: string; email: string; tipo: string; stripe_customer_id: string | null }>(),
-  ])
-
-  if (!meiRow && !empresaRow) {
-    return NextResponse.json(
-      { error: 'NO_ACCOUNT', message: 'Conta não encontrada — refaça login.' },
-      { status: 404 },
-    )
-  }
-
-  // Preferência: empresa ME/EPP (rota nova) → MEI legacy.
-  // Para MEI legacy, ambos vão existir com o mesmo ID; usamos empresa pra ME/EPP
-  // e MEI pra MEI puro.
-  const isEmpresa = !!empresaRow && empresaRow.tipo !== 'MEI'
-  const owner = isEmpresa
-    ? {
-        kind:             'empresa' as const,
-        id:               empresaRow!.id,
-        email:            empresaRow!.email,
-        stripeCustomerId: empresaRow!.stripe_customer_id,
-        tipo:             empresaRow!.tipo,
-      }
-    : {
-        kind:             'mei' as const,
-        id:               meiRow?.id ?? empresaRow?.id ?? session.user.id,
-        email:            meiRow?.email ?? empresaRow?.email ?? session.user.email ?? '',
-        stripeCustomerId: meiRow?.stripe_customer_id ?? empresaRow?.stripe_customer_id ?? null,
-        tipo:             'MEI',
-      }
+  const owner = await contratanteDaTela(supabase, session.user.id, body.empresa_id)
+  if (owner instanceof NextResponse) return owner
 
   const baseUrl = process.env.NEXT_PUBLIC_API_URL
     ?.replace(/^https:\/\/api\./, 'https://www.')  // api.emitirnotafacil.com.br → www.
