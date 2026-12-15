@@ -249,7 +249,8 @@ func TestValidate_ReceitaForaDoArNaoPoeCNPJNoLog(t *testing.T) {
 	if err := v.Validate(logger.WithContext(context.Background()), cnpj); err != nil {
 		t.Errorf("Validate = %v, quero nil (cadastro segue)", err)
 	}
-	if !strings.Contains(registro.String(), "connection refused") {
+	// "dial tcp" vale em todo sistema; o texto que vem depois muda no Windows.
+	if !strings.Contains(registro.String(), "consulta de CNPJ: dial tcp") {
 		t.Errorf("o log não diz o motivo: %s", registro.String())
 	}
 	if strings.Contains(registro.String(), cnpj) {
