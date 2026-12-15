@@ -652,3 +652,53 @@ describe('#308 — nova nota calculada por horas', () => {
     })
   })
 })
+
+describe('#313 — o valor colado é o que aparece na tela e o que vai no envio', () => {
+  // Formulário completo via nota copiada (?de=), com centavo final zero
+  async function abrirPreenchido() {
+    params = new URLSearchParams('de=nota-anterior')
+    rotas['/api/nfse/nota-anterior/rascunho'] = () => json({
+      servico: { codigo_nbs: '01.01.01.10', discriminacao: 'Suporte mensal', valor: 999.9, aliquota_iss: null },
+      tomador: TOMADOR, competencia: '2026-12', iss_retido: null, completo: true,
+    })
+    const user = userEvent.setup()
+    render(<NovaNota />)
+    await waitFor(() => expect(descricao().value).toBe('Suporte mensal'))
+    return user
+  }
+  async function emitir(user: ReturnType<typeof userEvent.setup>) {
+    await user.click(screen.getByRole('button', { name: 'Emitir nota' }))
+    await waitFor(() => expect(enviados).toHaveLength(1))
+    return (enviados[0].body.servico as { valor: number }).valor
+  }
+
+  it('valor do serviço: cola por cima do valor preenchido', async () => {
+    const user = await abrirPreenchido()
+    await user.tripleClick(screen.getByLabelText('Valor do serviço'))
+    await user.paste('R$ 1.234,56')
+    await user.click(descricao())
+    expect(valorServico()).toBe('1.234,56')
+    expect(await emitir(user)).toBe(1234.56)
+  })
+
+  it('valor do serviço: texto inválido mantém o valor, e 999,90 aparece com duas casas', async () => {
+    const user = await abrirPreenchido()
+    expect(valorServico()).toBe('999,90')
+    await user.tripleClick(screen.getByLabelText('Valor do serviço'))
+    await user.paste('-1.234,56')
+    await user.click(descricao())
+    expect(valorServico()).toBe('999,90')
+    expect(await emitir(user)).toBe(999.9)
+  })
+
+  it('valor da hora: colar "1.234,56" com 2 horas emite 2.469,12', async () => {
+    const user = await abrirPreenchido()
+    await user.click(screen.getByRole('radio', { name: 'Calcular por horas' }))
+    await user.type(screen.getByPlaceholderText('37,5'), '2')
+    await user.click(screen.getByLabelText('Valor da hora'))
+    await user.paste('1.234,56')
+    expect(valorServico()).toBe('2.469,12')
+    expect(descricao().value).toContain('VALOR DA HORA: R$ 1.234,56.')
+    expect(await emitir(user)).toBe(2469.12)
+  })
+})

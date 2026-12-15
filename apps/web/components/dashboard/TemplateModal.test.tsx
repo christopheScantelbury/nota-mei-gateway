@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { render, screen, waitFor, act, fireEvent } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
 import type { NotaTemplate } from '@/app/api/templates/route'
 
 vi.mock('next/navigation', () => ({
@@ -102,5 +103,20 @@ describe('TemplateModal — persona da empresa (#308)', () => {
     fireEvent.click(salvar)
     await waitFor(() => expect(gravacoes).toHaveLength(1))
     expect((gravacoes[0].body.servico as { aliquota_iss: number }).aliquota_iss).toBe(3)
+  })
+})
+
+describe('TemplateModal — valor padrão (#313)', () => {
+  it('999,90 aparece com duas casas, e o valor colado é o que é salvo', async () => {
+    respostaEmpresa = () => json({ isMei: true, isSimplesNacional: true })
+    await abrir({ ...TEMPLATE, servico: { ...TEMPLATE.servico, valor: 999.9 } })
+    const campo = screen.getByDisplayValue('999,90') as HTMLInputElement
+    const user = userEvent.setup()
+    await user.tripleClick(campo)
+    await user.paste('1.234,56')
+    await user.click(screen.getByRole('button', { name: 'Salvar alterações' }))
+    await waitFor(() => expect(gravacoes).toHaveLength(1))
+    expect(campo.value).toBe('1.234,56')
+    expect((gravacoes[0].body.servico as { valor: number }).valor).toBe(1234.56)
   })
 })
