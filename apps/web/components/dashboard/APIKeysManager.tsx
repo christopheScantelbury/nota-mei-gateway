@@ -3,6 +3,8 @@
 import { useState } from 'react'
 import type { APIKey } from '@/app/(dashboard)/api-keys/page'
 import { Button } from '@/components/ui/Button'
+import FraseDaEmpresa from '@/components/dashboard/FraseDaEmpresa'
+import type { EmpresaDaTela } from '@/lib/empresa-da-tela'
 
 type Env = 'live' | 'test'
 
@@ -10,6 +12,8 @@ interface Props {
   initialKeys: APIKey[]
   planName: string
   maxKeys: number
+  /** de quem são as chaves, e onde a nova é criada (#372) */
+  empresa?: EmpresaDaTela
   /** Conta de desenvolvedor (/cadastro/dev, sem empresa): só chaves sk_test_ (sandbox). */
   devMode?: boolean
 }
@@ -70,11 +74,13 @@ function CreateModal({
   onCancel,
   loading,
   devMode = false,
+  empresa,
 }: {
   onConfirm: (label: string, env: Env) => void
   onCancel: () => void
   loading: boolean
   devMode?: boolean
+  empresa?: EmpresaDaTela
 }) {
   const [label, setLabel] = useState('')
   const [env, setEnv]     = useState<Env>(devMode ? 'test' : 'live')
@@ -83,6 +89,7 @@ function CreateModal({
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm p-4">
       <div className="bg-navy-700 border border-navy-600 rounded-2xl p-6 w-full max-w-sm">
         <h3 className="font-display font-bold text-lg text-text-1 mb-4">Nova API Key</h3>
+        <FraseDaEmpresa empresa={empresa} className="-mt-2 mb-4">A chave será de</FraseDaEmpresa>
 
         <div className="flex flex-col gap-4">
           <div>
@@ -249,7 +256,7 @@ function KeySection({
 }
 
 // ── Main ──────────────────────────────────────────────────────────────────────
-export default function APIKeysManager({ initialKeys, planName, maxKeys, devMode = false }: Props) {
+export default function APIKeysManager({ initialKeys, planName, maxKeys, devMode = false, empresa }: Props) {
   const [keys, setKeys]           = useState(initialKeys)
   const [showCreate, setShowCreate] = useState(false)
   const [creating, setCreating]   = useState(false)
@@ -272,7 +279,7 @@ export default function APIKeysManager({ initialKeys, planName, maxKeys, devMode
       const res = await fetch('/api/keys', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ label, env }),
+        body: JSON.stringify({ label, env, empresa_id: empresa?.id }),
       })
       const d = await res.json()
       if (res.ok) {
@@ -331,6 +338,8 @@ export default function APIKeysManager({ initialKeys, planName, maxKeys, devMode
 
   return (
     <div className="flex flex-col gap-6">
+      <FraseDaEmpresa empresa={empresa}>Chaves de</FraseDaEmpresa>
+
       {/* Plan + quota bar */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 rounded-xl border border-navy-600 bg-navy-700 px-4 sm:px-5 py-4">
         <div className="min-w-0">
@@ -421,6 +430,7 @@ export default function APIKeysManager({ initialKeys, planName, maxKeys, devMode
           onCancel={() => setShowCreate(false)}
           loading={creating}
           devMode={devMode}
+          empresa={empresa}
         />
       )}
       {revoking && (

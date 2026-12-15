@@ -8,6 +8,8 @@ interface Props {
   onSelect: (c: ClienteAutocomplete) => void
   /** Mostrado em vez do combobox quando o plano não tem clientesRead */
   locked?: boolean
+  /** empresa mostrada na tela: a busca traz só os clientes dela (#372) */
+  empresaId?: string | null
 }
 
 function formatDoc(c: Pick<ClienteAutocomplete, 'tipo' | 'documento'>): string {
@@ -22,7 +24,7 @@ function formatDoc(c: Pick<ClienteAutocomplete, 'tipo' | 'documento'>): string {
  * delegation está no __next root, portal vai pra body). Absolute funciona
  * em todos os contextos — modal scrolla junto com o dropdown.
  */
-export default function ClienteCombobox({ onSelect, locked }: Props) {
+export default function ClienteCombobox({ onSelect, locked, empresaId }: Props) {
   const [query, setQuery]   = useState('')
   const [results, setResults] = useState<ClienteAutocomplete[]>([])
   const [open, setOpen]     = useState(false)
@@ -36,7 +38,8 @@ export default function ClienteCombobox({ onSelect, locked }: Props) {
     const t = setTimeout(async () => {
       setLoading(true)
       try {
-        const res = await fetch(`/api/clientes/autocomplete?q=${encodeURIComponent(query)}`)
+        const daEmpresa = empresaId ? `&empresa_id=${encodeURIComponent(empresaId)}` : ''
+        const res = await fetch(`/api/clientes/autocomplete?q=${encodeURIComponent(query)}${daEmpresa}`)
         if (!res.ok) throw new Error('fail')
         const data = await res.json() as { clientes: ClienteAutocomplete[] }
         if (!aborted) setResults(data.clientes ?? [])
@@ -47,7 +50,7 @@ export default function ClienteCombobox({ onSelect, locked }: Props) {
       }
     }, 200)
     return () => { aborted = true; clearTimeout(t) }
-  }, [query, locked])
+  }, [query, locked, empresaId])
 
   // Fechar ao clicar fora
   useEffect(() => {

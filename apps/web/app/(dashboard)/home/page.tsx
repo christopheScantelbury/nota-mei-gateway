@@ -6,6 +6,7 @@ import { createClient } from '@/lib/supabase/server'
 import { empresaDaTela } from '@/lib/empresa-da-tela'
 import { planoDaEmpresa } from '@/lib/plano-da-empresa'
 import PlanoIndisponivel from '@/components/dashboard/PlanoIndisponivel'
+import FraseDaEmpresa from '@/components/dashboard/FraseDaEmpresa'
 import { firstWord } from '@/lib/strings'
 import StatusBadge from '@/components/ui/StatusBadge'
 import OnboardingChecklist from '@/components/dashboard/OnboardingChecklist'
@@ -127,40 +128,45 @@ export default async function DashboardHome() {
   const empresaTipo: 'MEI' | 'ME' | 'EPP' =
     (empresaProfile.data?.tipo as 'MEI' | 'ME' | 'EPP') ?? 'MEI'
 
-  // Parallel fetches — RLS enforces isolation for both MEI and ME/EPP
+  // A RLS limita à conta; estes filtros, à empresa ativa (#372). O MEI antigo, sem
+  // linha em empresas, não tem o que separar.
+  let ultimasNotas = supabase
+    .from('notas_fiscais')
+    .select('id, numero_rps, status, erro_codigo, tomador_nome, valor_servico, competencia, emitida_em, created_at')
+    .order('created_at', { ascending: false })
+    .limit(5)
+  let umaChave = supabase
+    .from('api_keys')
+    .select('key_prefix, label, created_at')
+    .is('revoked_at', null)
+    .limit(1)
+  // Uma nota CANCELADA precisou ser AUTORIZADA antes de ser cancelada — então
+  // marca o passo "Primeira nota autorizada" como concluído nos dois casos.
+  let umaAutorizada = supabase
+    .from('notas_fiscais')
+    .select('id')
+    .in('status', ['AUTORIZADA', 'CANCELADA'])
+    .order('emitida_em', { ascending: false, nullsFirst: false })
+    .limit(1)
+  // Breakdown por status (mês atual) para mostrar no card de uso.
+  let statusDoMes = supabase
+    .from('notas_fiscais')
+    .select('status')
+    .eq('competencia', competencia)
+  if (empresa.id) {
+    ultimasNotas = ultimasNotas.eq('empresa_id', empresa.id)
+    umaChave = umaChave.eq('empresa_id', empresa.id)
+    umaAutorizada = umaAutorizada.eq('empresa_id', empresa.id)
+    statusDoMes = statusDoMes.eq('empresa_id', empresa.id)
+  }
+
   const [plano, notasResult, keyResult, firstAutorizadaResult, statusBreakdownResult] = await Promise.all([
     planoDaEmpresa(supabase, { id: empresa.id, userId: user.id }),
 
-    supabase
-      .from('notas_fiscais')
-      .select('id, numero_rps, status, erro_codigo, tomador_nome, valor_servico, competencia, emitida_em, created_at')
-      .order('created_at', { ascending: false })
-      .limit(5)
-      .overrideTypes<Pick<Nota, 'id' | 'numero_rps' | 'status' | 'tomador_nome' | 'valor_servico' | 'competencia' | 'emitida_em' | 'created_at'>[]>(),
-
-    supabase
-      .from('api_keys')
-      .select('key_prefix, label, created_at')
-      .is('revoked_at', null)
-      .limit(1)
-      .maybeSingle<{ key_prefix: string; label: string | null; created_at: string }>(),
-
-    // Uma nota CANCELADA precisou ser AUTORIZADA antes de ser cancelada — então
-    // marca o passo "Primeira nota autorizada" como concluído nos dois casos.
-    supabase
-      .from('notas_fiscais')
-      .select('id')
-      .in('status', ['AUTORIZADA', 'CANCELADA'])
-      .order('emitida_em', { ascending: false, nullsFirst: false })
-      .limit(1)
-      .maybeSingle<{ id: string }>(),
-
-    // Breakdown por status (mês atual) para mostrar no card de uso.
-    supabase
-      .from('notas_fiscais')
-      .select('status')
-      .eq('competencia', competencia)
-      .overrideTypes<{ status: NotaStatus }[]>(),
+    ultimasNotas.overrideTypes<Pick<Nota, 'id' | 'numero_rps' | 'status' | 'tomador_nome' | 'valor_servico' | 'competencia' | 'emitida_em' | 'created_at'>[]>(),
+    umaChave.maybeSingle<{ key_prefix: string; label: string | null; created_at: string }>(),
+    umaAutorizada.maybeSingle<{ id: string }>(),
+    statusDoMes.overrideTypes<{ status: NotaStatus }[]>(),
   ])
 
   const mei = profileData
@@ -208,6 +214,7 @@ export default async function DashboardHome() {
           {formatCompetencia(competencia)}
           {plano && <> · Plano <span className="text-text-1 font-medium">{plano.nome}</span></>}
         </p>
+        <FraseDaEmpresa empresa={empresa} className="mt-1">Resumo de</FraseDaEmpresa>
       </div>
 
       {/* Onboarding checklist — hidden once all steps are complete */}

@@ -4,12 +4,15 @@ import { useState, useCallback } from 'react'
 import { toast } from 'sonner'
 import { Badge } from '@/components/ui/Badge'
 import RecorrenciaModal from '@/components/dashboard/RecorrenciaModal'
+import FraseDaEmpresa from '@/components/dashboard/FraseDaEmpresa'
 import { formatBRL } from '@/lib/format'
 import type { EmpresaDaTela } from '@/lib/empresa-da-tela'
 import { Button } from '@/components/ui/Button'
 
 interface Recorrencia {
   id:                     string
+  /** null: automação antiga, da conta toda */
+  empresa_id?:            string | null
   nome:                   string
   ativo:                  boolean
   dia_vencimento:         number
@@ -88,6 +91,9 @@ export default function RecorrenciasList({ initialData, empresa }: Props) {
     }
   }, [])
 
+  // Com uma empresa só, "da conta toda" não esclarece nada.
+  const daContaToda = (rec: Recorrencia) => Boolean(empresa.nome) && !rec.empresa_id
+
   return (
     <>
       {/* Header */}
@@ -97,6 +103,7 @@ export default function RecorrenciasList({ initialData, empresa }: Props) {
           <p className="text-text-2 text-sm mt-1">
             Emita notas automaticamente todo mês, sem precisar abrir o sistema.
           </p>
+          <FraseDaEmpresa empresa={empresa} className="mt-1">Automações de</FraseDaEmpresa>
         </div>
         <Button variant="primary" size="sm" onClick={() => setModal('new')} className="shrink-0 sm:w-auto">
           + Nova automação
@@ -140,6 +147,7 @@ export default function RecorrenciasList({ initialData, empresa }: Props) {
                   </div>
 
                   <div className="flex flex-wrap items-center gap-1.5 text-xs text-text-2 mb-3">
+                    {daContaToda(rec) && <Badge variant="secondary">Da conta toda</Badge>}
                     <span className="inline-flex items-center gap-1 bg-navy-900 border border-navy-600 rounded-full px-2 py-0.5">
                       📅 {formatDate(rec.proxima_emissao)}
                       {rec.ativo && dias >= 0 && dias <= 7 && (
@@ -209,6 +217,9 @@ export default function RecorrenciasList({ initialData, empresa }: Props) {
                         <Badge variant={rec.ativo ? 'success' : 'neutral'}>
                           {rec.ativo ? 'Ativa' : 'Pausada'}
                         </Badge>
+                        {daContaToda(rec) && (
+                          <Badge variant="secondary" className="whitespace-nowrap">Da conta toda</Badge>
+                        )}
                         {rec.enviar_email_tomador && (
                           <span className="text-[10px] text-brand-cyan bg-brand-cyan/10 border border-brand-cyan/30 rounded-full px-2 py-0.5 whitespace-nowrap">
                             ✉️ auto

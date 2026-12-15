@@ -6,6 +6,8 @@ import { formatCNPJ } from '@/lib/format'
 import { Button } from '@/components/ui/Button'
 import { features, type PlanTier } from '@/lib/plan-tier'
 import PlanoIndisponivel from '@/components/dashboard/PlanoIndisponivel'
+import FraseDaEmpresa from '@/components/dashboard/FraseDaEmpresa'
+import type { EmpresaDaTela } from '@/lib/empresa-da-tela'
 
 // ── Types ─────────────────────────────────────────────────────────────────────
 type Aba = 'perfil' | 'certificado' | 'api-keys' | 'webhook'
@@ -42,6 +44,8 @@ interface APIKey {
 interface Props {
   mei: MEIData
   apiKeys: APIKey[]
+  /** de quem são as chaves; nome e CNPJ só com várias empresas (#372) */
+  empresa?: EmpresaDaTela
   empresaTipo?: 'MEI' | 'ME' | 'EPP'
   /** Plan tier — trial/starter esconde abas API Keys + Webhook (feature Pro+). null: não deu para conferir. */
   planTier?: PlanTier | null
@@ -356,7 +360,11 @@ function CertificadoTab({ mei }: { mei: MEIData }) {
 }
 
 // ── Tab: API Keys ─────────────────────────────────────────────────────────────
-function APIKeysTab({ initialKeys }: { initialKeys: APIKey[] }) {
+function APIKeysTab({ initialKeys, empresaId, empresa }: {
+  initialKeys: APIKey[]
+  empresaId: string
+  empresa?: EmpresaDaTela
+}) {
   const [keys, setKeys] = useState(initialKeys)
   const [showModal, setShowModal] = useState(false)
   const [label, setLabel] = useState('')
@@ -371,7 +379,7 @@ function APIKeysTab({ initialKeys }: { initialKeys: APIKey[] }) {
       const res = await fetch('/api/keys', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ label }),
+        body: JSON.stringify({ label, empresa_id: empresaId }),
       })
       if (res.ok) {
         const d = await res.json()
@@ -414,6 +422,7 @@ function APIKeysTab({ initialKeys }: { initialKeys: APIKey[] }) {
   return (
     <div className="flex flex-col gap-5 max-w-2xl">
       {toast && <Toast {...toast} />}
+      <FraseDaEmpresa empresa={empresa}>Chaves de</FraseDaEmpresa>
 
       {/* New key display */}
       {newKey && (
@@ -466,6 +475,7 @@ function APIKeysTab({ initialKeys }: { initialKeys: APIKey[] }) {
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm">
           <div className="bg-navy-700 border border-navy-600 rounded-2xl p-6 w-full max-w-sm mx-4">
             <h3 className="font-display font-bold text-lg mb-4">Nova API Key</h3>
+            <FraseDaEmpresa empresa={empresa} className="-mt-2 mb-4">A chave será de</FraseDaEmpresa>
             <label className="text-sm font-medium text-text-1 block mb-1">Label (opcional)</label>
             <input
               className={inputCls}
@@ -579,7 +589,7 @@ const ALL_ABAS: { value: Aba; label: string; apiOnly?: boolean }[] = [
   { value: 'webhook',     label: 'Notificações automáticas', apiOnly: true },
 ]
 
-export default function ConfiguracoesTabs({ mei, apiKeys, empresaTipo, planTier = 'trial' }: Props) {
+export default function ConfiguracoesTabs({ mei, apiKeys, empresa, empresaTipo, planTier = 'trial' }: Props) {
   const router    = useRouter()
   const pathname  = usePathname()
   const params    = useSearchParams()
@@ -645,7 +655,7 @@ export default function ConfiguracoesTabs({ mei, apiKeys, empresaTipo, planTier 
       {aba === 'perfil'      && <PerfilTab mei={mei} />}
       {aba === 'certificado' && <CertificadoTab mei={mei} />}
       {aba === 'api-keys'    && !isMei && (apiUnlocked
-        ? <APIKeysTab initialKeys={apiKeys} />
+        ? <APIKeysTab initialKeys={apiKeys} empresaId={mei.id} empresa={empresa} />
         : !planTier ? <PlanoIndisponivel className="max-w-2xl" />
         : <PaywallPanel feature="Chaves de API" tierRequired="Pro" />)}
       {aba === 'webhook'     && !isMei && (apiUnlocked

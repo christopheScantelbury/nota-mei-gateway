@@ -45,12 +45,13 @@ export default async function APIKeysPage() {
   // paywall no lugar da própria chave sk_test_.
   const isDevAccount = !empresaRow && user.user_metadata?.is_dev_account === true
 
-  // RLS enforces isolation for both MEI and ME/EPP — no explicit user filter needed
-  const { data: keys } = await supabase
+  // A RLS limita às chaves da conta; o filtro, às da empresa ativa (#372).
+  let query = supabase
     .from('api_keys')
     .select('id, key_prefix, label, created_at, revoked_at')
     .order('created_at', { ascending: false })
-    .returns<APIKey[]>()
+  if (empresa.id) query = query.eq('empresa_id', empresa.id)
+  const { data: keys } = await query.returns<APIKey[]>()
 
   if (isDevAccount) {
     return (
@@ -91,6 +92,7 @@ export default async function APIKeysPage() {
           initialKeys={keys ?? []}
           planName={plano.nome}
           maxKeys={maxKeys}
+          empresa={empresa}
         />
       </div>
     </PlanGate>
