@@ -22,6 +22,8 @@ import type {
   BetaToolUnion,
 } from '@anthropic-ai/sdk/resources/beta/messages/messages'
 import type { SupabaseClient } from '@supabase/supabase-js'
+import { empresasDaConta } from '@/lib/empresa'
+import { planoDaEmpresa } from '@/lib/plano-da-empresa'
 import type { TicketPrioridade } from './types'
 
 export const SUPORTE_MODEL = 'claude-opus-5-5'
@@ -38,6 +40,7 @@ Seu trabalho: tirar dúvidas e resolver problemas do cliente no chat, em portugu
 
 Como trabalhar:
 - Antes de afirmar algo sobre a conta, as notas, o plano ou o certificado do cliente, consulte as ferramentas. Nunca invente status, números, prazos ou valores.
+- Se a ferramenta avisar que não foi possível consultar algo, diga ao cliente que essa consulta falhou agora. Não conclua daí que falta plano, assinatura, cadastro ou certificado, e não afirme plano, limite nem situação da assinatura. Ofereça tentar de novo em instantes ou falar com um atendente. O que a ferramenta trouxe continua valendo.
 - Para entender uma nota rejeitada, use consultar_notas e explique em linguagem simples o motivo que a Receita retornou (erro_codigo e erro_descricao) e o que o cliente pode fazer.
 - A "Base de conhecimento" abaixo descreve o estado atual do produto: correções recentes, instabilidades e limitações. Ela prevalece sobre o que você supõe. Se o problema do cliente bate com uma entrada, siga a orientação dela.
 - Você só pode CONSULTAR. Não consegue alterar notas, planos, cobranças, cadastro, certificado nem nada do sistema. Se o cliente pedir uma alteração, explique como ele faz pelo painel ou transfira para humano.
@@ -143,7 +146,17 @@ export interface AgentResult {
 
 interface ToolCtx {
   admin: SupabaseClient
+  userId: string
   empresaId: string | null
+}
+
+const EMPRESA_INDISPONIVEL = {
+  indisponivel: true,
+  aviso: 'Não foi possível consultar o cadastro da empresa agora. Não diga que falta cadastro ou certificado.',
+}
+const PLANO_INDISPONIVEL = {
+  indisponivel: true,
+  aviso: 'Não foi possível consultar o plano agora. Não diga que falta plano, nem afirme plano, limite, uso ou situação da assinatura.',
 }
 
 function competenciaAtual(): string {
@@ -155,25 +168,55 @@ function agoraBrasilia(): string {
   return new Date().toLocaleString('pt-BR', { timeZone: 'America/Sao_Paulo' })
 }
 
-async function consultarConta({ admin, empresaId }: ToolCtx): Promise<unknown> {
-  if (!empresaId) return { erro: 'Conta sem empresa cadastrada (ex.: conta de desenvolvedor no sandbox).', agora: agoraBrasilia() }
+/**
+ * Empresa do chamado. O chamado pode ter sido aberto sem empresa porque a lista não
+ * pôde ser lida naquela hora: antes de dizer que a conta não tem empresa, confere de
+ * novo. `id` null: a conta não tem mesmo.
+ */
+async function empresaDoChamado({ admin, userId, empresaId }: ToolCtx): Promise<{ id: string | null } | { aviso: string }> {
+  if (empresaId) return { id: empresaId }
+  const { ids, ativaId, falhou } = await empresasDaConta(admin, userId)
+  if (falhou) {
+    console.error('[suporte] falha ao consultar as empresas da conta')
+    return { aviso: EMPRESA_INDISPONIVEL.aviso }
+  }
+  if (ids.length && !ativaId) {
+    return { aviso: 'A conta tem mais de uma empresa e não foi possível saber de qual é o atendimento. Peça ao cliente para conferir a empresa escolhida no menu do painel.' }
+  }
+  return { id: ativaId }
+}
 
-  const { data: e } = await admin
-    .from('empresas')
-    .select('razao_social, tipo, regime_tributario, municipio_ibge, inscricao_municipal, cert_secret_arn, cert_valid_until, trial_me, trial_fim, tipo_usuario')
-    .eq('id', empresaId)
-    .maybeSingle()
+async function consultarConta(ctx: ToolCtx): Promise<unknown> {
+  const { admin, userId } = ctx
+  const doChamado = await empresaDoChamado(ctx)
+  if ('aviso' in doChamado) {
+    return { agora: agoraBrasilia(), empresa: { indisponivel: true, aviso: doChamado.aviso }, mes_atual: PLANO_INDISPONIVEL }
+  }
 
-  const { data: em } = await admin
-    .from('emissoes_mensais')
-    .select('total_emitidas, stripe_subscription_status, planos(nome, emissoes_limite)')
-    .eq('empresa_id', empresaId)
-    .eq('competencia', competenciaAtual())
-    .maybeSingle<{ total_emitidas: number; stripe_subscription_status: string | null; planos: { nome: string; emissoes_limite: number } | null }>()
+  const { id } = doChamado
+  const [cadastro, plano] = await Promise.all([
+    id
+      ? admin
+          .from('empresas')
+          .select('razao_social, tipo, regime_tributario, municipio_ibge, inscricao_municipal, cert_secret_arn, cert_valid_until, trial_me, trial_fim, tipo_usuario')
+          .eq('id', id)
+          .maybeSingle()
+      : null,
+    planoDaEmpresa(admin, { id, userId }),
+  ])
+  if (!id && plano?.semRegistro) {
+    return { erro: 'Conta sem empresa cadastrada (ex.: conta de desenvolvedor no sandbox).', agora: agoraBrasilia() }
+  }
+
+  // Só o código: a mensagem do banco pode trazer dados da linha.
+  if (cadastro?.error) console.error('[suporte] falha ao consultar a empresa', { code: cadastro.error.code || 'sem código' })
+  const e = cadastro?.data
 
   return {
     agora: agoraBrasilia(),
-    empresa: e
+    empresa: cadastro?.error
+      ? EMPRESA_INDISPONIVEL
+      : e
       ? {
           razao_social: e.razao_social,
           tipo: e.tipo,
@@ -187,19 +230,25 @@ async function consultarConta({ admin, empresaId }: ToolCtx): Promise<unknown> {
           trial_fim: e.trial_fim,
         }
       : null,
-    mes_atual: em
-      ? {
+    mes_atual: !plano
+      ? PLANO_INDISPONIVEL
+      : plano.semRegistro
+      ? { competencia: competenciaAtual(), plano: null, observacao: 'sem registro de uso neste mês' }
+      : {
           competencia: competenciaAtual(),
-          plano: em.planos?.nome ?? null,
-          limite_notas: em.planos?.emissoes_limite ?? null,
-          notas_contabilizadas: em.total_emitidas,
-          assinatura_status: em.stripe_subscription_status ?? 'sem assinatura paga',
-        }
-      : { competencia: competenciaAtual(), plano: null, observacao: 'sem registro de uso neste mês' },
+          plano: plano.nome,
+          limite_notas: plano.limite,
+          notas_contabilizadas: plano.emitidas,
+          assinatura_status: plano.assinaturaStatus ?? 'sem assinatura paga',
+        },
   }
 }
 
-async function consultarNotas({ admin, empresaId }: ToolCtx, input: { status?: string; limite?: number }): Promise<unknown> {
+async function consultarNotas(ctx: ToolCtx, input: { status?: string; limite?: number }): Promise<unknown> {
+  const { admin } = ctx
+  const doChamado = await empresaDoChamado(ctx)
+  if ('aviso' in doChamado) return { erro: `Não foi possível consultar as notas agora. ${doChamado.aviso}` }
+  const empresaId = doChamado.id
   if (!empresaId) return { erro: 'Conta sem empresa cadastrada.' }
   const limite = [5, 10, 20].includes(Number(input.limite)) ? Number(input.limite) : 10
 
@@ -259,6 +308,8 @@ function custo(u: Omit<AgentUsage, 'custoUsd'>): number {
  */
 export async function responderCliente(opts: {
   admin: SupabaseClient
+  /** dono do chamado */
+  userId: string
   empresaId: string | null
   transcript: BetaMessageParam[]
   mensagem: string
@@ -278,7 +329,7 @@ export async function responderCliente(opts: {
   }
 
   const client = new Anthropic()
-  const ctx: ToolCtx = { admin: opts.admin, empresaId: opts.empresaId }
+  const ctx: ToolCtx = { admin: opts.admin, userId: opts.userId, empresaId: opts.empresaId }
   const conhecimento = await carregarConhecimento(opts.admin)
   let texto = ''
 
