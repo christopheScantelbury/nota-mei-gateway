@@ -7,7 +7,7 @@ import PlanGate from '@/components/dashboard/PlanGate'
 import ClienteForm from '@/components/dashboard/ClienteForm'
 
 export default async function NovoClientePage() {
-  const supabase = createClient()
+  const supabase = await createClient()
   const { data: { user } } = await supabase.auth.getUser()
   if (!user) redirect('/login')
 

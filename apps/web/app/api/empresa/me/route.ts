@@ -32,7 +32,7 @@ interface EmpresaInfo {
   plano: string  // nome do plano atual (Trial, Starter, Basic, Pro, Business)
 }
 
-async function getPlano(supabase: ReturnType<typeof createClient>): Promise<string> {
+async function getPlano(supabase: Awaited<ReturnType<typeof createClient>>): Promise<string> {
   const competencia = new Date().toISOString().slice(0, 7)
   const { data } = await supabase
     .from('emissoes_mensais')
@@ -43,7 +43,7 @@ async function getPlano(supabase: ReturnType<typeof createClient>): Promise<stri
 }
 
 export async function GET(): Promise<NextResponse> {
-  const supabase = createClient()
+  const supabase = await createClient()
   const { data: { user } } = await supabase.auth.getUser()
   if (!user) return NextResponse.json({ error: 'UNAUTHORIZED' }, { status: 401 })
 

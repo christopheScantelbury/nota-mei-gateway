@@ -96,7 +96,7 @@ async function createStripeCheckoutSession(opts: {
 
 // POST /api/billing/checkout — cria uma sessão de checkout Stripe e retorna a URL
 export async function POST(request: NextRequest): Promise<NextResponse> {
-  const supabase = createClient()
+  const supabase = await createClient()
   const { data: { session } } = await supabase.auth.getSession()
   if (!session) return NextResponse.json({ error: 'UNAUTHORIZED' }, { status: 401 })
 

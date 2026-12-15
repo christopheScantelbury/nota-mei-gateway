@@ -7,12 +7,13 @@ export const metadata: Metadata = {
   title: 'Assinatura confirmada',
 }
 
-export default async function BillingSuccessPage({
-  searchParams,
-}: {
-  searchParams: { session_id?: string }
-}) {
-  const supabase = createClient()
+export default async function BillingSuccessPage(
+  props: {
+    searchParams: Promise<{ session_id?: string }>
+  }
+) {
+  const searchParams = await props.searchParams
+  const supabase = await createClient()
   const {
     data: { user },
   } = await supabase.auth.getUser()

@@ -18,7 +18,7 @@ type WebhookRow = {
 }
 
 export default async function WebhooksPage() {
-  const supabase = createClient()
+  const supabase = await createClient()
   const { data: { user } } = await supabase.auth.getUser()
   if (!user) redirect('/login')
 

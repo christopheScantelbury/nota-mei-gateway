@@ -22,10 +22,9 @@ interface Row {
   user_email?: string | null
 }
 
-export default async function FeedbackPage({
-  searchParams,
-}: { searchParams: { status?: string; tipo?: string } }) {
-  const sb = createClient()
+export default async function FeedbackPage(props: { searchParams: Promise<{ status?: string; tipo?: string }> }) {
+  const searchParams = await props.searchParams
+  const sb = await createClient()
   const { data: { user } } = await sb.auth.getUser()
   if (!user) redirect('/login')
 

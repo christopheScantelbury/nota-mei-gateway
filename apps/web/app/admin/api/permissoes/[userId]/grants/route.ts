@@ -7,7 +7,7 @@ import { createAdminClient } from '@/lib/supabase/admin'
 import { getAdminContext, invalidateAdminCache } from '@/lib/admin/permissions'
 import { logAdminAction } from '@/lib/admin/audit'
 
-interface Ctx { params: { userId: string } }
+interface Ctx { params: Promise<{ userId: string }> }
 
 interface GrantInput {
   page_path: string
@@ -22,8 +22,9 @@ const ALLOWED_PATHS = [
   '/admin/landing',
 ]
 
-export async function PUT(request: NextRequest, { params }: Ctx) {
-  const sb = createClient()
+export async function PUT(request: NextRequest, props: Ctx) {
+  const params = await props.params
+  const sb = await createClient()
   const { data: { user } } = await sb.auth.getUser()
   if (!user) return NextResponse.json({ error: 'UNAUTHORIZED' }, { status: 401 })
 

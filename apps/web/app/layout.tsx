@@ -6,6 +6,7 @@ import { ThemeProvider } from 'next-themes'
 import { OrgStructuredData } from '@/components/seo/StructuredData'
 import PWAProvider from '@/components/pwa/PWAProvider'
 import NavigationProgress from '@/components/ui/NavigationProgress'
+import DestravaNavegacao from '@/components/ui/DestravaNavegacao'
 import CookieBanner from '@/components/consent/CookieBanner'
 import AttributionCapture from '@/components/analytics/AttributionCapture'
 import ErrorTrackingSetup from '@/components/ErrorTrackingSetup'
@@ -177,6 +178,9 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
 
           {/* Top-bar de progresso pra feedback imediato em qualquer navegação SPA */}
           <NavigationProgress />
+
+          {/* Contorno do travamento de navegação do Next 15.5 */}
+          <DestravaNavegacao />
 
           {children}
 

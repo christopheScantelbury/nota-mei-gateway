@@ -67,7 +67,7 @@ export interface LogAdminActionInput {
  */
 export async function logAdminAction(input: LogAdminActionInput): Promise<void> {
   try {
-    const sb = createServerClient()
+    const sb = await createServerClient()
     const {
       data: { user },
     } = await sb.auth.getUser()
@@ -77,7 +77,7 @@ export async function logAdminAction(input: LogAdminActionInput): Promise<void> 
     }
 
     // IP + user_agent vêm dos headers de request.
-    const h = headers()
+    const h = await headers()
     const ip =
       h.get('x-forwarded-for')?.split(',')[0].trim() ||
       h.get('x-real-ip') ||

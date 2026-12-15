@@ -21,8 +21,9 @@ const FILTROS: { key: string; label: string; status: TicketStatus[] | null }[] =
   { key: 'todos',              label: 'Todos',                status: null },
 ]
 
-export default async function SuportePage({ searchParams }: { searchParams: { f?: string } }) {
-  const sb = createClient()
+export default async function SuportePage(props: { searchParams: Promise<{ f?: string }> }) {
+  const searchParams = await props.searchParams
+  const sb = await createClient()
   const { data: { user } } = await sb.auth.getUser()
   if (!user) redirect('/login')
   const ctx = await getAdminContext(user.id, sb)

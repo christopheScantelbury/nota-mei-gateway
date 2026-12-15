@@ -24,8 +24,9 @@ interface NotaSummary {
   created_at: string
 }
 
-export default async function ClienteDetailPage({ params }: { params: { id: string } }) {
-  const supabase = createClient()
+export default async function ClienteDetailPage(props: { params: Promise<{ id: string }> }) {
+  const params = await props.params
+  const supabase = await createClient()
   const { data: { user } } = await supabase.auth.getUser()
   if (!user) redirect('/login')
 

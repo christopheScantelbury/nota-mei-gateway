@@ -6,10 +6,11 @@ import { createClient } from '@/lib/supabase/server'
 import { createAdminClient } from '@/lib/supabase/admin'
 import { canWrite, getAdminContext } from '@/lib/admin/permissions'
 
-interface Ctx { params: { id: string } }
+interface Ctx { params: Promise<{ id: string }> }
 
-export async function PATCH(request: NextRequest, { params }: Ctx) {
-  const sb = createClient()
+export async function PATCH(request: NextRequest, props: Ctx) {
+  const params = await props.params
+  const sb = await createClient()
   const { data: { user } } = await sb.auth.getUser()
   if (!user) return NextResponse.json({ error: 'UNAUTHORIZED' }, { status: 401 })
 

@@ -11,10 +11,11 @@ import type { TicketPrioridade, TicketStatus } from '@/lib/suporte/types'
 const STATUS: TicketStatus[] = ['ia', 'aguardando_humano', 'aguardando_cliente', 'resolvido']
 const PRIORIDADES: TicketPrioridade[] = ['baixa', 'normal', 'alta', 'urgente']
 
-interface Ctx { params: { id: string } }
+interface Ctx { params: Promise<{ id: string }> }
 
-export async function PATCH(request: NextRequest, { params }: Ctx) {
-  const sb = createClient()
+export async function PATCH(request: NextRequest, props: Ctx) {
+  const params = await props.params
+  const sb = await createClient()
   const { data: { user } } = await sb.auth.getUser()
   if (!user) return NextResponse.json({ error: 'UNAUTHORIZED' }, { status: 401 })
   const ctx = await getAdminContext(user.id, sb)

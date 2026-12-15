@@ -8,10 +8,11 @@ import { createAdminClient } from '@/lib/supabase/admin'
 import { canWrite, getAdminContext } from '@/lib/admin/permissions'
 import { logAdminAction } from '@/lib/admin/audit'
 
-interface Ctx { params: { slug: string } }
+interface Ctx { params: Promise<{ slug: string }> }
 
-export async function POST(_request: NextRequest, { params }: Ctx) {
-  const sb = createClient()
+export async function POST(_request: NextRequest, props: Ctx) {
+  const params = await props.params
+  const sb = await createClient()
   const { data: { user } } = await sb.auth.getUser()
   if (!user) return NextResponse.json({ error: 'UNAUTHORIZED' }, { status: 401 })
 

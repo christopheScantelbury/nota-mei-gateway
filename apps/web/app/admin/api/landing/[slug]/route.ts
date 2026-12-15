@@ -9,10 +9,11 @@ import { canRead, canWrite, getAdminContext } from '@/lib/admin/permissions'
 import { logAdminAction } from '@/lib/admin/audit'
 import { getPageWithDraft } from '@/lib/admin/landing'
 
-interface Ctx { params: { slug: string } }
+interface Ctx { params: Promise<{ slug: string }> }
 
-export async function GET(_request: NextRequest, { params }: Ctx) {
-  const sb = createClient()
+export async function GET(_request: NextRequest, props: Ctx) {
+  const params = await props.params
+  const sb = await createClient()
   const { data: { user } } = await sb.auth.getUser()
   if (!user) return NextResponse.json({ error: 'UNAUTHORIZED' }, { status: 401 })
 
@@ -24,8 +25,9 @@ export async function GET(_request: NextRequest, { params }: Ctx) {
   return NextResponse.json({ page })
 }
 
-export async function PATCH(request: NextRequest, { params }: Ctx) {
-  const sb = createClient()
+export async function PATCH(request: NextRequest, props: Ctx) {
+  const params = await props.params
+  const sb = await createClient()
   const { data: { user } } = await sb.auth.getUser()
   if (!user) return NextResponse.json({ error: 'UNAUTHORIZED' }, { status: 401 })
 

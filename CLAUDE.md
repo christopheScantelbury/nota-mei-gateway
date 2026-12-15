@@ -30,7 +30,7 @@
 ### Frontend (Dashboard + Landing)
 | Componente | Tecnologia |
 |---|---|
-| Framework | **Next.js 14** (App Router) |
+| Framework | **Next.js 15** (App Router) |
 | Deploy | **Vercel** (Hobby → Pro quando necessário) |
 | Auth (humanos) | **Supabase Auth** (Magic Link) |
 | Auth (máquinas) | **API Keys** sk_live_ / sk_test_ |
@@ -82,7 +82,7 @@ nota-mei-gateway/
 │   │   ├── go.sum
 │   │   ├── Dockerfile              # multi-stage: builder + runtime alpine
 │   │   └── railway.toml            # configuração Railway declarativa
-│   └── web/                        # Next.js 14 → Vercel
+│   └── web/                        # Next.js 15 → Vercel
 │       ├── app/
 │       │   ├── (landing)/          # Landing page pública (SSG)
 │       │   │   └── page.tsx

@@ -6,7 +6,7 @@ import PlanGate from '@/components/dashboard/PlanGate'
 import LinksList from './LinksList'
 
 export default async function LinksPage() {
-  const supabase = createClient()
+  const supabase = await createClient()
   const { data: { user } } = await supabase.auth.getUser()
   if (!user) redirect('/login')
 

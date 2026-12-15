@@ -15,7 +15,7 @@ interface PageRow {
 }
 
 export default async function LandingIndexPage() {
-  const sb = createClient()
+  const sb = await createClient()
   const { data: { user } } = await sb.auth.getUser()
   if (!user) redirect('/login')
 
