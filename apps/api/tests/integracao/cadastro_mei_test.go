@@ -85,6 +85,7 @@ func limpar(t *testing.T, db *supabase.Client) {
 	t.Helper()
 	for _, cnpj := range []string{cnpjTeste, auth.SeedCNPJ} {
 		executar(t, db, `DELETE FROM cert_secrets WHERE ref LIKE '%' || (SELECT id FROM empresas WHERE cnpj = $1) || '%'`, cnpj)
+		executar(t, db, `DELETE FROM notas_fiscais WHERE empresa_id IN (SELECT id FROM empresas WHERE cnpj = $1)`, cnpj)
 		executar(t, db, `DELETE FROM api_keys WHERE empresa_id IN (SELECT id FROM empresas WHERE cnpj = $1)`, cnpj)
 		executar(t, db, `DELETE FROM emissoes_mensais WHERE empresa_id IN (SELECT id FROM empresas WHERE cnpj = $1)`, cnpj)
 		executar(t, db, `DELETE FROM empresas WHERE cnpj = $1`, cnpj)

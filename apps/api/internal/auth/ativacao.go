@@ -124,22 +124,3 @@ func (r *Repository) RenovarCodigoAtivacao(
 	}
 	return tx.Commit(ctx)
 }
-
-// SavePrimeiroCertSecretARN grava a referência do certificado só se a conta ainda não
-// tem nenhuma, em meis ou em empresas. Devolve false, sem gravar, quando já tem.
-func (r *Repository) SavePrimeiroCertSecretARN(ctx context.Context, meiID uuid.UUID, arn string) (bool, error) {
-	tag, err := r.db.Pool().Exec(ctx, `
-		UPDATE meis
-		SET cert_secret_arn = $1, updated_at = NOW()
-		WHERE id = $2
-		  AND COALESCE(cert_secret_arn, '') = ''
-		  AND NOT EXISTS (
-			SELECT 1 FROM empresas e
-			WHERE e.id = $2 AND COALESCE(e.cert_secret_arn, '') <> ''
-		  )
-	`, arn, meiID)
-	if err != nil {
-		return false, err
-	}
-	return tag.RowsAffected() > 0, nil
-}

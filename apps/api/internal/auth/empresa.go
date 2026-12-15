@@ -244,25 +244,3 @@ func (r *Repository) RegisterEmpresa(ctx context.Context, p RegisterEmpresaParam
 	}
 	return &RegisterEmpresaResult{EmpresaID: empresaID, APIKey: rawKey}, nil
 }
-
-// SaveEmpresaCertARN persists the AWS Secrets Manager ARN for the empresa's A1 certificate.
-func (r *Repository) SaveEmpresaCertARN(ctx context.Context, empresaID uuid.UUID, arn string) error {
-	_, err := r.db.Pool().Exec(ctx, `
-		UPDATE empresas
-		SET cert_secret_arn = $1, updated_at = NOW()
-		WHERE id = $2
-	`, arn, empresaID)
-	return err
-}
-
-// SaveEmpresaCertValidUntil persists the certificate expiry date on the empresa row.
-// Called after a successful certificate upload/renewal so the dashboard can display
-// an alert 30 days before expiry.
-func (r *Repository) SaveEmpresaCertValidUntil(ctx context.Context, empresaID uuid.UUID, validUntil time.Time) error {
-	_, err := r.db.Pool().Exec(ctx, `
-		UPDATE empresas
-		SET cert_valid_until = $1, updated_at = NOW()
-		WHERE id = $2
-	`, validUntil, empresaID)
-	return err
-}

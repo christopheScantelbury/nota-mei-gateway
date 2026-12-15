@@ -42,13 +42,18 @@ const senhaPFX = "senha-de-teste"
 // ICP-Brasil ("NOME:CNPJ").
 func pfxDeTeste(t *testing.T, cnpj string, validade time.Duration) []byte {
 	t.Helper()
+	return pfxCom(t, "EMPRESA DE TESTE:"+cnpj, validade)
+}
+
+func pfxCom(t *testing.T, nome string, validade time.Duration) []byte {
+	t.Helper()
 	chave, err := rsa.GenerateKey(rand.Reader, 2048)
 	if err != nil {
 		t.Fatal(err)
 	}
 	modelo := &x509.Certificate{
 		SerialNumber: big.NewInt(time.Now().UnixNano()),
-		Subject:      pkix.Name{CommonName: "EMPRESA DE TESTE:" + cnpj},
+		Subject:      pkix.Name{CommonName: nome},
 		NotBefore:    time.Now().Add(-time.Hour),
 		NotAfter:     time.Now().Add(validade),
 	}
@@ -122,6 +127,7 @@ type cenarioChave struct {
 	repo    *auth.Repository
 	certs   *cert.DBProvider
 	correio *correio
+	sefin   *sefinFalsa
 	app     *fiber.App
 }
 
@@ -152,7 +158,7 @@ func novoCenarioChave(t *testing.T) *cenarioChave {
 	if err != nil {
 		t.Fatal(err)
 	}
-	s := &cenarioChave{db: db, repo: novoRepositorio(db, a), certs: certs, correio: novoCorreio(t), app: fiber.New()}
+	s := &cenarioChave{db: db, repo: novoRepositorio(db, a), certs: certs, correio: novoCorreio(t), sefin: novaSefinFalsa(t), app: fiber.New()}
 
 	ativacao := handler.NewAtivacaoHandler(s.repo, s.correio.svc)
 	s.app.Post("/v1/auth/register", handler.NewRegisterHandler(s.repo).WithEmailService(s.correio.svc).Register)
@@ -164,11 +170,11 @@ func novoCenarioChave(t *testing.T) *cenarioChave {
 		ServiceKey:  "chave-de-teste",
 		RateLimit:   func(c *fiber.Ctx) error { return c.Next() },
 		NFSe: handler.NewNFSeHandler(
-			nfse.NewNotaRepository(db), nfse.NewAdapter("http://127.0.0.1:1"),
-			document.NewBuilder(), document.NewDPSBuilder(), document.NoopSigner{}, certs,
+			nfse.NewNotaRepository(db), nfse.NewAdapter(s.sefin.url),
+			document.NewBuilder(), document.NewDPSBuilder(), s.sefin, certs,
 			billing.NewRepository(db), nil, nil, "http://localhost", "segredo-de-teste",
-		).WithAuthRepo(s.repo).WithDevMode(),
-		Certificado: handler.NewCertificateHandler(certs, s.repo, db),
+		).WithAuthRepo(s.repo),
+		Certificado: handler.NewCertificateHandler(certs, s.repo),
 	})
 	// Estas rotas são ligadas no main, no grupo devolvido acima.
 	for _, rota := range []string{"/recorrencias", "/templates", "/billing/usage", "/billing/checkout"} {

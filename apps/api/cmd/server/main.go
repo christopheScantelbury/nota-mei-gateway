@@ -248,7 +248,7 @@ func main() {
 
 	registerH := handler.NewRegisterHandler(authRepo).WithCNPJValidator(cnpjValidator).WithEmailService(emailSvc)
 	registerMEH := handler.NewRegisterMEHandler(authRepo).WithCNPJValidator(cnpjValidator).WithEmailService(emailSvc)
-	certH := handler.NewCertificateHandler(certProv, authRepo, db)
+	certH := handler.NewCertificateHandler(certProv, authRepo)
 	seedH := handler.NewSeedHandler(auth.NewSeeder(db))
 
 	nfseH := handler.NewNFSeHandler(
