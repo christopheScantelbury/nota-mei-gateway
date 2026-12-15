@@ -1,4 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
+import { StrictMode } from 'react'
 import { render, screen, waitFor, act, fireEvent } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { Toaster } from 'sonner'
@@ -35,8 +36,9 @@ function json(body: unknown, status = 200) {
 
 function adiado() {
   let resolver!: (r: Response) => void
-  const promessa = new Promise<Response>(r => { resolver = r })
-  return { promessa, resolver }
+  let rejeitar!: (e: unknown) => void
+  const promessa = new Promise<Response>((ok, erro) => { resolver = ok; rejeitar = erro })
+  return { promessa, resolver, rejeitar }
 }
 
 beforeEach(() => {
@@ -1000,5 +1002,89 @@ describe('#336 — dados pedidos pela URL: formulário bloqueado até chegarem',
     expect(botao()).toBeEnabled()
     expect(aviso('cliente')).toBeVisible()
     expect(valorServico()).toBe('999,90') // o que chegou continua
+  })
+
+  describe('sair da tela durante a carga: a resposta que chega depois não aparece na tela seguinte', () => {
+    const toasts = () => Array.from(document.querySelectorAll('[data-sonner-toast]')).map(t => t.textContent)
+
+    /** Troca a nova nota por outra tela, com o mesmo Toaster (ele fica no layout). */
+    function abrirESair(c: Caminho) {
+      params = new URLSearchParams(CAMINHOS[c].url)
+      const espera = adiado()
+      rotas[CAMINHOS[c].rota] = () => espera.promessa
+      const { rerender } = render(<><Toaster /><NovaNota key="A" /></>)
+      const irPara = (tela: React.ReactNode) => {
+        rerender(<><Toaster />{tela}</>)
+        vi.mocked(window.scrollTo).mockClear()
+      }
+      irPara(<p>Notas Fiscais</p>)
+      return { irPara, ...espera }
+    }
+    const assentar = () => act(async () => { await new Promise(r => setTimeout(r, 50)) })
+
+    it.each<[Caminho, string, (e: ReturnType<typeof adiado>) => void]>(TODOS.flatMap(c => [
+      [c, 'erro 504', e => e.resolver(json({}, 504))],
+      [c, 'corpo inválido', e => e.resolver(new Response('<html>', { status: 200 }))],
+      [c, 'resposta vazia', e => e.resolver(json({}))],
+      [c, 'queda de rede', e => e.rejeitar(new TypeError('Failed to fetch'))],
+      [c, 'sucesso', e => e.resolver(json(CAMINHOS[c].resposta))],
+    ] as [Caminho, string, (e: ReturnType<typeof adiado>) => void][]))('?%s= com %s: sem aviso e sem rolagem', async (c, _caso, responder) => {
+      const a = abrirESair(c)
+      responder(a)
+      await assentar()
+      expect(screen.getByText('Notas Fiscais')).toBeVisible()
+      expect(toasts()).toEqual([])
+      expect(window.scrollTo).not.toHaveBeenCalled()
+    })
+
+    it.each(TODOS)('?%s=: saiu com o corpo da resposta pela metade', async c => {
+      let falhar!: (e: unknown) => void
+      const a = abrirESair(c)
+      a.resolver({ ok: true, json: () => new Promise((_, r) => { falhar = r }) } as unknown as Response)
+      await assentar()
+      falhar(new SyntaxError('Unexpected end of JSON input'))
+      await assentar()
+      expect(toasts()).toEqual([])
+      expect(window.scrollTo).not.toHaveBeenCalled()
+    })
+
+    it.each(TODOS)('?%s=A pendente, sai, abre ?de=B, A falha: sem aviso e com os dados de B', async c => {
+      const a = abrirESair(c)
+      params = new URLSearchParams('de=nota-b')
+      rotas = { '/api/nfse/nota-b/rascunho': () => json({
+        ...CAMINHOS.de.resposta,
+        servico: { ...CAMINHOS.de.resposta.servico, discriminacao: 'Serviço de B', valor: 250 },
+        tomador: { ...TOMADOR, razao_social: 'Cliente B LTDA' },
+      }) }
+      a.irPara(<NovaNota key="B" />)
+      await waitFor(() => expect(descricao().value).toBe('Serviço de B'))
+
+      a.resolver(json({}, 504))
+      await assentar()
+      expect(toasts()).toEqual([])
+      expect(window.scrollTo).not.toHaveBeenCalled()
+      expect(screen.queryByText(/Não foi possível carregar/)).toBeNull()
+      expect(botao()).toBeEnabled()
+      expect(descricao().value).toBe('Serviço de B')
+      expect(valorServico()).toBe('250,00')
+      expect(nome().value).toBe('Cliente B LTDA')
+    })
+  })
+
+  // Em desenvolvimento o React monta, limpa e monta de novo: são dois pedidos,
+  // e só vale o segundo.
+  it.each(TODOS)('?%s= no StrictMode: o primeiro pedido falha, o segundo carrega e libera sem aviso', async c => {
+    params = new URLSearchParams(CAMINHOS[c].url)
+    const pedidos: ReturnType<typeof adiado>[] = []
+    rotas[CAMINHOS[c].rota] = () => { const p = adiado(); pedidos.push(p); return p.promessa }
+    render(<StrictMode><NovaNota /></StrictMode>)
+    expect(pedidos).toHaveLength(2)
+    await act(async () => { pedidos[0].rejeitar(new DOMException('Aborted', 'AbortError')) })
+    expect(botao()).toBeDisabled()
+    expect(aviso(c)).toBeNull()
+    await act(async () => { pedidos[1].resolver(json(CAMINHOS[c].resposta)) })
+    expect(botao()).toBeEnabled()
+    expect(aviso(c)).toBeNull()
+    expect(nome().value).toBe(TOMADOR.razao_social)
   })
 })

@@ -266,14 +266,18 @@ export default function NovaNota() {
       .catch(() => {/* silent — UI segue como LP padrão */})
   }, [])
 
+  // #336 — nos três carregamentos abaixo, sair da tela cancela o pedido. Sem isso,
+  // a falha que chegasse depois mostraria o aviso e rolaria a tela seguinte.
+
   // Preload cliente pelo ?cliente=ID (vem de /clientes/[id] "+ Emitir nota")
   useEffect(() => {
     const clienteId = searchParams.get('cliente')
     if (!clienteId) return
-    fetch(`/api/clientes/${clienteId}`)
+    const saida = new AbortController()
+    fetch(`/api/clientes/${clienteId}`, { signal: saida.signal })
       .then(r => r.ok ? r.json() : null)
       .then((d: { cliente?: Cliente } | null) => {
-        if (!esperandoRef.current.includes('cliente')) return
+        if (saida.signal.aborted || !esperandoRef.current.includes('cliente')) return
         if (d?.cliente) aplicarCliente({
           id: d.cliente.id,
           tipo: d.cliente.tipo,
@@ -286,7 +290,8 @@ export default function NovaNota() {
         })
         concluir(['cliente'], Boolean(d?.cliente))
       })
-      .catch(() => concluir(['cliente'], false))
+      .catch(() => { if (!saida.signal.aborted) concluir(['cliente'], false) })
+    return () => saida.abort()
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
@@ -294,10 +299,11 @@ export default function NovaNota() {
   useEffect(() => {
     const deId = searchParams.get('de')
     if (!deId) return
-    fetch(`/api/nfse/${deId}/rascunho`)
+    const saida = new AbortController()
+    fetch(`/api/nfse/${deId}/rascunho`, { signal: saida.signal })
       .then(r => r.ok ? r.json() : null)
       .then((r: RascunhoNota | null) => {
-        if (!esperandoRef.current.includes('de')) return
+        if (saida.signal.aborted || !esperandoRef.current.includes('de')) return
         if (!r?.servico || !r.tomador) return concluir(['de'], false)
         if (r.servico.codigo_nbs) setCodigoNbs(r.servico.codigo_nbs)
         // #308: no modo horas, o valor continua sendo horas × valor da hora
@@ -320,7 +326,8 @@ export default function NovaNota() {
         setCopiadaDe({ id: deId, completo: r.completo })
         concluir(['de'], true)
       })
-      .catch(() => concluir(['de'], false))
+      .catch(() => { if (!saida.signal.aborted) concluir(['de'], false) })
+    return () => saida.abort()
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
@@ -334,9 +341,11 @@ export default function NovaNota() {
 
   // Load templates (silently — feature only for Pro/Business)
   useEffect(() => {
-    fetch('/api/templates')
+    const saida = new AbortController()
+    fetch('/api/templates', { signal: saida.signal })
       .then(r => r.ok ? r.json() : null)
       .then((d: { templates?: NotaTemplate[] } | null) => {
+        if (saida.signal.aborted) return
         const lista = d?.templates ?? []
         setTemplates(lista)
         // If ?template=<id> was passed (from Templates page "Usar →" link), auto-apply
@@ -345,7 +354,8 @@ export default function NovaNota() {
         if (tpl) applyTemplate(tpl)
         concluir(['template'], Boolean(tpl))
       })
-      .catch(() => concluir(['template'], false))
+      .catch(() => { if (!saida.signal.aborted) concluir(['template'], false) })
+    return () => saida.abort()
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
