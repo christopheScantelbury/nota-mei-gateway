@@ -53,16 +53,18 @@ describe('cadastro pelo site', () => {
     expect(screen.queryByRole('alert')).toBeNull()
   })
 
-  it.each(['mei', 'outro'])('%s: conta criada com certificado recusado mostra o motivo', async (p) => {
+  it.each([
+    ['mei', 'CERTIFICADO_DE_OUTRO_CNPJ', 'Este certificado é de outro CNPJ. Envie o e-CNPJ A1 da empresa'],
+    ['outro', 'CERTIFICADO_VENCIDO', 'Este certificado venceu em 14/12/2026. Envie um e-CNPJ A1 dentro da validade'],
+  ])('%s: conta criada com %s mostra o motivo', async (p, error, message) => {
     produto = p
     certificado = {
       status: 422,
-      corpo: { error: 'CERTIFICADO_DE_OUTRO_CNPJ', message: 'este certificado é de outro CNPJ. Envie o e-CNPJ A1 da empresa' },
+      corpo: { error, message },
     }
     await preencherEEnviar()
     const aviso = screen.getByRole('alert').textContent
-    expect(aviso).toContain('este certificado é de outro CNPJ')
-    expect(aviso).toContain('Configurações')
+    expect(aviso).toBe(`Conta criada, mas o certificado não foi salvo. ${message}. Você pode enviar o certificado em Configurações.`)
   })
 
   it('API: mostra a chave e diz que falta ativar', async () => {

@@ -246,10 +246,8 @@ function CadastroPageInner() {
 
         if (!certRes.ok) {
           const certData = await certRes.json().catch(() => ({})) as { message?: string }
-          setError(
-            `MEI cadastrado, mas o upload do certificado falhou: ${certData.message ?? certRes.status}. ` +
-              'Faça o upload novamente em Configurações.',
-          )
+          const motivo = certData.message?.replace(/\.$/, '') ?? `Erro ${certRes.status}`
+          setError(`Conta criada, mas o certificado não foi salvo. ${motivo}. Você pode enviar o certificado em Configurações.`)
         }
       }
 
