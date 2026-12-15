@@ -104,7 +104,7 @@ func recusarUpdate(t *testing.T, db *supabase.Client, condicao string) (liberar 
 
 func TestFilaEmail_LeituraRecusadaVaiParaOLogEAFilaSegue(t *testing.T) {
 	db, o, e, registro := prepararFila(t)
-	// Só a segunda linha é recusada: a primeira já veio quando o erro aparece.
+	// Uma linha recusada derruba o lote inteiro, e o banco não devolve nenhuma.
 	liberar := recusarUpdate(t, db, `OLD.id = '`+idDaFila(t, db, 1).String()+`'`)
 
 	if n := o.Tick(context.Background()); n != 0 || e.saindo != 0 {
@@ -114,6 +114,28 @@ func TestFilaEmail_LeituraRecusadaVaiParaOLogEAFilaSegue(t *testing.T) {
 		if !strings.Contains(registro.String(), quero) {
 			t.Errorf("log sem %q: %s", quero, registro)
 		}
+	}
+	exigirFilaSemDestino(t, registro.String())
+
+	liberar()
+	if n := o.Tick(context.Background()); n != 3 {
+		t.Errorf("com o banco de volta saíram %d, quero 3; log=%s", n, registro)
+	}
+}
+
+// No commit a recusa chega depois de as linhas já terem sido lidas.
+func TestFilaEmail_LeituraRecusadaNoCommitNaoEnvia(t *testing.T) {
+	db, o, e, registro := prepararFila(t)
+	liberar := recusar(t, db, "email_outbox", "COMMIT", `NEW.id = '`+idDaFila(t, db, 1).String()+`'`)
+
+	for range 3 {
+		o.Tick(context.Background())
+	}
+	if e.saindo != 0 {
+		t.Errorf("a leitura foi desfeita pelo banco e saíram %d e-mails", e.saindo)
+	}
+	if !strings.Contains(registro.String(), `"error":"SQLSTATE 42501"`) {
+		t.Errorf("log sem o código do banco: %s", registro)
 	}
 	exigirFilaSemDestino(t, registro.String())
 
