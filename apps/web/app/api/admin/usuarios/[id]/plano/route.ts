@@ -1,77 +1,60 @@
 import { NextResponse, type NextRequest } from 'next/server'
 import { createClient } from '@/lib/supabase/server'
-import { createAdminClient } from '@/lib/supabase/admin'
-import { PLAN_ORDER, type PlanName } from '@/lib/plans'
+
+const API_BASE = process.env.NEXT_PUBLIC_API_URL ?? 'https://api.emitirnotafacil.com.br'
+
+const UUID = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i
+const ehUuid = (v: unknown): v is string => typeof v === 'string' && UUID.test(v)
+
+const SEM_CONFIRMACAO = 'Não deu para confirmar a troca. Recarregue a página e confira o plano atual.'
+
+const recusar = (status: number, error: string, message: string) =>
+  NextResponse.json({ error, message }, { status })
 
 /**
  * PATCH /api/admin/usuarios/[id]/plano
- * Body: { plano: PlanName }
+ * Body: { empresa_id, plano_id }
  *
- * Altera o plano de um usuário na tabela emissoes_mensais do mês atual.
- * Requer role === 'admin' no JWT do chamador.
+ * Dá um plano, sem cobrança, a uma empresa da conta [id]. Repassa à API com a sessão de
+ * quem pediu: é ela que confere a permissão e a assinatura, e que grava (#384).
  */
 export async function PATCH(request: NextRequest, props: { params: Promise<{ id: string }> }) {
-  const params = await props.params
-  // 1. Verifica se o chamador é admin
+  const { id: contaId } = await props.params
   const supabase = await createClient()
-  const { data: { user } } = await supabase.auth.getUser()
+  const { data: { session } } = await supabase.auth.getSession()
+  if (!session) return recusar(401, 'UNAUTHORIZED', 'Sua sessão acabou. Entre de novo.')
 
-  if (!user || user.app_metadata?.role !== 'admin') {
-    return NextResponse.json({ error: 'Unauthorized' }, { status: 403 })
+  const body = (await request.json().catch(() => null)) as { empresa_id?: unknown; plano_id?: unknown } | null
+  const empresaId = body?.empresa_id
+  const planoId = body?.plano_id
+  if (!ehUuid(contaId) || !ehUuid(empresaId) || !ehUuid(planoId)) {
+    return recusar(422, 'VALIDATION_ERROR', 'Informe a empresa e o plano.')
   }
 
-  // 2. Valida body
-  let body: { plano?: string }
+  let res: Response
   try {
-    body = await request.json()
+    res = await fetch(`${API_BASE}/v1/auth/admin/empresas/${empresaId}/plano`, {
+      method: 'PATCH',
+      headers: { Authorization: `Bearer ${session.access_token}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ conta_id: contaId, plano_id: planoId }),
+      cache: 'no-store',
+      signal: AbortSignal.timeout(30_000),
+    })
   } catch {
-    return NextResponse.json({ error: 'Invalid JSON' }, { status: 400 })
+    console.error('[admin/plano] a API não respondeu')
+    return recusar(503, 'SEM_CONFIRMACAO', SEM_CONFIRMACAO)
   }
 
-  const planName = body.plano as PlanName
-  if (!planName || !PLAN_ORDER.includes(planName)) {
-    return NextResponse.json(
-      { error: `Plano inválido. Valores aceitos: ${PLAN_ORDER.join(', ')}` },
-      { status: 422 },
-    )
+  const resposta = (await res.json().catch(() => null)) as
+    { plano?: string; vale_agora?: boolean; error?: string; message?: string } | null
+  if (res.status === 401) return recusar(401, 'UNAUTHORIZED', 'Sua sessão acabou. Entre de novo.')
+  if (res.ok && resposta?.plano) {
+    return NextResponse.json({ plano: resposta.plano, vale_agora: resposta.vale_agora === true })
   }
-
-  const targetUserId = params.id
-  const competencia = new Date().toISOString().slice(0, 7)
-
-  // 3. Usa admin client para buscar o plano_id pelo nome
-  const adminSupabase = createAdminClient()
-
-  const { data: plano, error: planoErr } = await adminSupabase
-    .from('planos')
-    .select('id')
-    .eq('nome', planName)
-    .single<{ id: string }>()
-
-  if (planoErr || !plano) {
-    return NextResponse.json(
-      { error: `Plano "${planName}" não encontrado na tabela planos` },
-      { status: 404 },
-    )
+  // INTERNAL_ERROR é o erro genérico da API, com texto que não é para a tela.
+  if (!res.ok && resposta?.error && resposta.message && resposta.error !== 'INTERNAL_ERROR') {
+    return recusar(res.status, resposta.error, resposta.message)
   }
-
-  // 4. Upsert emissoes_mensais do mês atual com o novo plano
-  const { error: upsertErr } = await adminSupabase
-    .from('emissoes_mensais')
-    .upsert(
-      {
-        mei_id: targetUserId,
-        plano_id: plano.id,
-        competencia,
-        total_emitidas: 0,
-      },
-      { onConflict: 'mei_id,competencia', ignoreDuplicates: false },
-    )
-
-  if (upsertErr) {
-    console.error('[admin/plano] upsert error:', upsertErr)
-    return NextResponse.json({ error: upsertErr.message }, { status: 500 })
-  }
-
-  return NextResponse.json({ ok: true, plano: planName, competencia })
+  console.error('[admin/plano] resposta inesperada da API', { status: res.status })
+  return recusar(502, 'SEM_CONFIRMACAO', SEM_CONFIRMACAO)
 }

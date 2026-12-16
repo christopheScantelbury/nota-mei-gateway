@@ -75,17 +75,12 @@ func idDPSDaNota(n NotaParaReconciliar) string {
 
 type reconcileRepo interface {
 	FindParaReconciliar(ctx context.Context, olderThan time.Duration, limit int) ([]NotaParaReconciliar, error)
-	Autorizar(ctx context.Context, notaID uuid.UUID, numeroNFSe, codVerificacao, xmlRetorno string) (bool, error)
+	AutorizarNaCota(ctx context.Context, notaID uuid.UUID, numeroNFSe, codVerificacao, xmlRetorno string) (Autorizacao, error)
 	MarcarErroTemporarioReconciliacao(ctx context.Context, notaID uuid.UUID, erroCodigo, erroDescricao string) (bool, error)
 }
 
 type dpsConsultor interface {
 	ConsultarDPSPorID(ctx context.Context, idDPS string, cert *tls.Certificate) (*NacionalSuccess, error)
-}
-
-// EmpresaEmissaoCounter incrementa o contador mensal de uma empresa ME/EPP.
-type EmpresaEmissaoCounter interface {
-	IncrementEmitidasEmpresa(ctx context.Context, empresaID uuid.UUID) (int, error)
 }
 
 // WebhookPublisher publica o evento de nota finalizada.
@@ -98,9 +93,8 @@ type DPSReconciler struct {
 	repo      reconcileRepo
 	consultor dpsConsultor
 	certs     CertLoader
-	counter   EmpresaEmissaoCounter // opcional
-	publisher WebhookPublisher      // opcional
-	locker    StuckLocker           // opcional
+	publisher WebhookPublisher // opcional
+	locker    StuckLocker      // opcional
 	age       time.Duration
 	interval  time.Duration
 	limit     int
@@ -110,9 +104,6 @@ type DPSReconciler struct {
 func NewDPSReconciler(repo reconcileRepo, consultor dpsConsultor, certs CertLoader, age, interval time.Duration, limit int) *DPSReconciler {
 	return &DPSReconciler{repo: repo, consultor: consultor, certs: certs, age: age, interval: interval, limit: limit}
 }
-
-// WithCounter define o contador de emissões (cota) usado ao autorizar.
-func (r *DPSReconciler) WithCounter(c EmpresaEmissaoCounter) *DPSReconciler { r.counter = c; return r }
 
 // WithPublisher define o publicador de webhooks.
 func (r *DPSReconciler) WithPublisher(p WebhookPublisher) *DPSReconciler { r.publisher = p; return r }
@@ -195,20 +186,15 @@ func (r *DPSReconciler) reconciliar(ctx context.Context, n NotaParaReconciliar) 
 	default:
 		// GET /dps/{id} não traz o XML da NFS-e: o XMLBackfill (API) busca em
 		// GET /nfse/{chave} e o download também, sob demanda (#275).
-		updated, aErr := r.repo.Autorizar(ctx, n.ID, res.ChaveAcesso, "", "")
+		autorizacao, aErr := r.repo.AutorizarNaCota(ctx, n.ID, res.ChaveAcesso, "", "")
 		if aErr != nil {
 			l.Error().Err(aErr).Msg("dps reconciler: falha ao autorizar nota")
 			return
 		}
-		if !updated {
+		if !autorizacao.Mudou {
 			return // finalizada por outro caminho
 		}
 		l.Info().Str("chave_acesso", res.ChaveAcesso).Msg("dps reconciler: nota AUTORIZADA pela Receita (resposta do envio tinha se perdido)")
-		if r.counter != nil {
-			if _, cErr := r.counter.IncrementEmitidasEmpresa(ctx, n.EmpresaID); cErr != nil {
-				l.Error().Err(cErr).Msg("dps reconciler: falha ao incrementar contador")
-			}
-		}
 		if r.publisher != nil && n.WebhookURL != nil && *n.WebhookURL != "" {
 			msg := webhook.DeliveryMessage{
 				NotaID:     n.ID.String(),

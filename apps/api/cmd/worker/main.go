@@ -104,7 +104,6 @@ func main() {
 	// WithLocker ensures that concurrent Worker instances never process the same
 	// nota in parallel (SCALE-01: per-nota Redis lock + DB status guard).
 	poller := nfse.NewPoller(notaRepo, adapter, certProv, publisher, 30*time.Second).
-		WithBillingCounter(billingRepo).
 		WithLocker(redisLocker)
 
 	// ── Reconciliação de DPS sem resposta (issue #273) ────────────────────
@@ -113,7 +112,6 @@ func main() {
 	// autoriza se a Receita gerou a NFS-e, libera reemissão se não gerou.
 	reconciler := nfse.NewDPSReconciler(notaRepo, adapter, certProv,
 		nfse.DefaultReconcileAge, nfse.DefaultReconcileInterval, 50).
-		WithCounter(billingRepo).
 		WithPublisher(publisher).
 		WithLocker(redisLocker)
 
