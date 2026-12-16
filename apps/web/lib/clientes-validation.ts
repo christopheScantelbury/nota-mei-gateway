@@ -5,6 +5,13 @@
  */
 import type { ClienteInput } from '@/lib/types-cliente'
 
+/** O que criar e editar cliente gravam. O resto do pedido (empresa, totais) fica de fora. */
+const CAMPOS: Record<keyof ClienteInput, true> = {
+  tipo: true, documento: true, razao_social: true, nome_fantasia: true, email: true, telefone: true,
+  municipio_ibge: true, uf: true, cep: true, logradouro: true, numero: true, complemento: true, bairro: true,
+  inscricao_estadual: true, inscricao_municipal: true, tags: true, observacoes: true,
+}
+
 export function validateClienteInput(input: Partial<ClienteInput>): string | null {
   if (input.tipo && !['PJ', 'PF'].includes(input.tipo)) return 'tipo inválido (use PJ ou PF)'
   if (input.documento != null) {
@@ -27,7 +34,8 @@ export function validateClienteInput(input: Partial<ClienteInput>): string | nul
 
 export function normalizeClienteInput(input: Partial<ClienteInput>) {
   const out: Record<string, unknown> = {}
-  for (const [k, v] of Object.entries(input)) {
+  for (const k of Object.keys(CAMPOS) as (keyof ClienteInput)[]) {
+    const v = input[k]
     if (v === undefined) continue
     if (k === 'documento' && typeof v === 'string') {
       out[k] = v.replace(/\D/g, '')

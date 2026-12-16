@@ -1,6 +1,6 @@
 import { NextResponse, type NextRequest } from 'next/server'
 import { createClient } from '@/lib/supabase/server'
-import { empresaDoCadastro, responderRecusa } from '@/lib/empresa-da-acao'
+import { empresaDaLista, empresaDoCadastro, responderRecusa } from '@/lib/empresa-da-acao'
 import { generateAPIKey, generateLinkToken } from '@/lib/api-key-utils'
 
 interface CreateLinkInput {
@@ -23,16 +23,21 @@ function camposFaltando(
   return faltam
 }
 
-// GET /api/emissao-links — lista links ativos da empresa
-export async function GET() {
+// GET /api/emissao-links?empresa_id= — links da empresa da tela; sem ela, da ativa (#372)
+export async function GET(request: NextRequest) {
   const supabase = await createClient()
   const { data: { session } } = await supabase.auth.getSession()
   if (!session) return NextResponse.json({ error: 'UNAUTHORIZED' }, { status: 401 })
 
-  const { data, error } = await supabase
+  const escolha = await empresaDaLista(supabase, session.user.id, new URL(request.url).searchParams.get('empresa_id'))
+  if ('recusa' in escolha) return responderRecusa(escolha.recusa)
+
+  let query = supabase
     .from('emissao_links')
     .select('id, token, nome, template_id, recorrencia_id, usos, ultima_emissao_em, ultima_nota_id, ativo, revogado_em, created_at')
     .order('created_at', { ascending: false })
+  if (escolha.empresaId) query = query.eq('empresa_id', escolha.empresaId)
+  const { data, error } = await query
 
   if (error) {
     console.error('[emissao-links GET]', error)

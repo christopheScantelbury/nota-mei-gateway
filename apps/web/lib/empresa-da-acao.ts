@@ -84,6 +84,42 @@ function conferirEmpresa(
   return { empresaId: null }
 }
 
+/**
+ * Empresa cujos itens uma lista ou busca do painel traz (#372).
+ *
+ * Vale a que a tela mostrou (`informada`), se for da conta; sem ela, a ativa.
+ * Devolve null só no MEI antigo, sem linha em empresas: não há o que separar.
+ */
+export async function empresaDaLista(
+  supabase: SupabaseClient,
+  userId: string,
+  informada: string | null,
+): Promise<{ empresaId: string | null } | { recusa: Recusa }> {
+  const { ids, ativaId, falhou } = await empresasDaConta(supabase, userId)
+  if (falhou) {
+    return { recusa: {
+      status: 503,
+      error: 'INTERNAL_ERROR',
+      message: 'Não foi possível conferir a empresa agora. Tente de novo em instantes.',
+    } }
+  }
+  if (ids.length === 0 && (!informada || informada === userId)) return { empresaId: null }
+  if (informada && !ids.includes(informada)) {
+    return { recusa: {
+      status: 409,
+      error: 'EMPRESA_NAO_AUTORIZADA',
+      message: 'A empresa mostrada na tela não está mais na sua conta. Recarregue a página.',
+    } }
+  }
+  const empresaId = informada || ativaId
+  if (empresaId) return { empresaId }
+  return { recusa: {
+    status: 409,
+    error: 'EMPRESA_NAO_SELECIONADA',
+    message: 'Escolha a empresa no menu do painel e tente de novo.',
+  } }
+}
+
 export function responderRecusa({ status, error, message }: Recusa): NextResponse {
   return NextResponse.json({ error, message }, { status })
 }

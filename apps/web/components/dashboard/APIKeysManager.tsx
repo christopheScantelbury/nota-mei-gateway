@@ -2,7 +2,11 @@
 
 import { useState } from 'react'
 import type { APIKey } from '@/app/(dashboard)/api-keys/page'
+import { Badge } from '@/components/ui/Badge'
 import { Button } from '@/components/ui/Button'
+import AvisoSemCriacao from '@/components/dashboard/AvisoSemCriacao'
+import FraseDaEmpresa from '@/components/dashboard/FraseDaEmpresa'
+import type { EmpresaDaTela } from '@/lib/empresa-da-tela'
 
 type Env = 'live' | 'test'
 
@@ -10,8 +14,12 @@ interface Props {
   initialKeys: APIKey[]
   planName: string
   maxKeys: number
+  /** de quem são as chaves, e onde a nova é criada (#372) */
+  empresa?: EmpresaDaTela
   /** Conta de desenvolvedor (/cadastro/dev, sem empresa): só chaves sk_test_ (sandbox). */
   devMode?: boolean
+  /** false: o plano não inclui a API; as chaves que já existem continuam visíveis e revogáveis (#395). */
+  podeCriar?: boolean
 }
 
 function formatDate(iso: string) {
@@ -70,11 +78,13 @@ function CreateModal({
   onCancel,
   loading,
   devMode = false,
+  empresa,
 }: {
   onConfirm: (label: string, env: Env) => void
   onCancel: () => void
   loading: boolean
   devMode?: boolean
+  empresa?: EmpresaDaTela
 }) {
   const [label, setLabel] = useState('')
   const [env, setEnv]     = useState<Env>(devMode ? 'test' : 'live')
@@ -83,6 +93,7 @@ function CreateModal({
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm p-4">
       <div className="bg-navy-700 border border-navy-600 rounded-2xl p-6 w-full max-w-sm">
         <h3 className="font-display font-bold text-lg text-text-1 mb-4">Nova API Key</h3>
+        <FraseDaEmpresa empresa={empresa} className="-mt-2 mb-4">A chave será de</FraseDaEmpresa>
 
         <div className="flex flex-col gap-4">
           <div>
@@ -150,9 +161,11 @@ function CreateModal({
 function KeyRow({
   k,
   onRevoke,
+  comSelo,
 }: {
   k: APIKey
   onRevoke: (k: APIKey) => void
+  comSelo: boolean
 }) {
   const revoked = Boolean(k.revoked_at)
   return (
@@ -169,6 +182,7 @@ function KeyRow({
       </div>
 
       <div className="flex items-center justify-between sm:justify-end gap-2 sm:gap-3 shrink-0">
+        {comSelo && k.empresa_id === null && <Badge variant="secondary" className="whitespace-nowrap">Conta de desenvolvedor</Badge>}
         <span className={`shrink-0 text-xs font-semibold px-2 py-0.5 rounded-full border ${
           revoked
             ? 'text-text-2 border-navy-600 bg-navy-700'
@@ -197,10 +211,13 @@ function KeySection({
   env,
   keys,
   onRevoke,
+  comSelo,
 }: {
   env: Env
   keys: APIKey[]
   onRevoke: (k: APIKey) => void
+  /** identifica as chaves da conta de desenvolvedor, quando a conta já tem empresa */
+  comSelo: boolean
 }) {
   const active  = keys.filter(k => !k.revoked_at)
   const revoked = keys.filter(k => k.revoked_at)
@@ -223,7 +240,7 @@ function KeySection({
       ) : (
         <div className="divide-y divide-navy-600">
           {active.map(k => (
-            <KeyRow key={k.id} k={k} onRevoke={onRevoke} />
+            <KeyRow key={k.id} k={k} onRevoke={onRevoke} comSelo={comSelo} />
           ))}
         </div>
       )}
@@ -239,7 +256,7 @@ function KeySection({
           </button>
           {showRevoked && (
             <div className="divide-y divide-navy-600 opacity-60">
-              {revoked.map(k => <KeyRow key={k.id} k={k} onRevoke={onRevoke} />)}
+              {revoked.map(k => <KeyRow key={k.id} k={k} onRevoke={onRevoke} comSelo={comSelo} />)}
             </div>
           )}
         </div>
@@ -249,7 +266,7 @@ function KeySection({
 }
 
 // ── Main ──────────────────────────────────────────────────────────────────────
-export default function APIKeysManager({ initialKeys, planName, maxKeys, devMode = false }: Props) {
+export default function APIKeysManager({ initialKeys, planName, maxKeys, devMode = false, empresa, podeCriar = true }: Props) {
   const [keys, setKeys]           = useState(initialKeys)
   const [showCreate, setShowCreate] = useState(false)
   const [creating, setCreating]   = useState(false)
@@ -272,13 +289,13 @@ export default function APIKeysManager({ initialKeys, planName, maxKeys, devMode
       const res = await fetch('/api/keys', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ label, env }),
+        body: JSON.stringify({ label, env, empresa_id: empresa?.id }),
       })
       const d = await res.json()
       if (res.ok) {
         setNewKey(d.key)
         setKeys(prev => [{
-          id: crypto.randomUUID(),
+          id: d.id,
           key_prefix: d.prefix,
           label: label.trim() || null,
           created_at: new Date().toISOString(),
@@ -308,7 +325,8 @@ export default function APIKeysManager({ initialKeys, planName, maxKeys, devMode
         ))
         showToast('API Key revogada com sucesso.', 'ok')
       } else {
-        showToast('Erro ao revogar chave.', 'err')
+        const d = await res.json().catch(() => ({}))
+        showToast(d.message ?? 'Erro ao revogar chave.', 'err')
       }
     } catch {
       showToast('Falha de conexão.', 'err')
@@ -331,8 +349,12 @@ export default function APIKeysManager({ initialKeys, planName, maxKeys, devMode
 
   return (
     <div className="flex flex-col gap-6">
+      <FraseDaEmpresa empresa={empresa}>Chaves de</FraseDaEmpresa>
+
+      {!podeCriar && <AvisoSemCriacao requiredPlan="Starter" />}
+
       {/* Plan + quota bar */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 rounded-xl border border-navy-600 bg-navy-700 px-4 sm:px-5 py-4">
+      {podeCriar && <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 rounded-xl border border-navy-600 bg-navy-700 px-4 sm:px-5 py-4">
         <div className="min-w-0">
           <p className="text-sm font-semibold text-text-1">Plano {planName}</p>
           <p className="text-xs text-text-2 mt-0.5">
@@ -348,7 +370,7 @@ export default function APIKeysManager({ initialKeys, planName, maxKeys, devMode
           </div>
           <p className="text-xs text-text-2 text-right">{activeCount}/{maxKeys}</p>
         </div>
-      </div>
+      </div>}
 
       {/* Toast */}
       {toast && (
@@ -388,11 +410,11 @@ export default function APIKeysManager({ initialKeys, planName, maxKeys, devMode
       )}
 
       {/* Sections */}
-      {!devMode && <KeySection env="live" keys={liveKeys} onRevoke={setRevoking} />}
-      <KeySection env="test" keys={testKeys} onRevoke={setRevoking} />
+      {!devMode && <KeySection env="live" keys={liveKeys} onRevoke={setRevoking} comSelo />}
+      <KeySection env="test" keys={testKeys} onRevoke={setRevoking} comSelo={!devMode} />
 
       {/* Create button */}
-      <div>
+      {podeCriar && <div>
         <Button
           variant="outline"
           onClick={() => setShowCreate(true)}
@@ -412,7 +434,7 @@ export default function APIKeysManager({ initialKeys, planName, maxKeys, devMode
             )}
           </p>
         )}
-      </div>
+      </div>}
 
       {/* Modals */}
       {showCreate && (
@@ -421,6 +443,7 @@ export default function APIKeysManager({ initialKeys, planName, maxKeys, devMode
           onCancel={() => setShowCreate(false)}
           loading={creating}
           devMode={devMode}
+          empresa={empresa}
         />
       )}
       {revoking && (
