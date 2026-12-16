@@ -10,6 +10,8 @@ import PlanGate from '@/components/dashboard/PlanGate'
 
 export type APIKey = {
   id: string
+  /** null: criada na conta de desenvolvedor, antes de haver empresa */
+  empresa_id?: string | null
   key_prefix: string
   label: string | null
   created_at: string
@@ -45,12 +47,13 @@ export default async function APIKeysPage() {
   // paywall no lugar da própria chave sk_test_.
   const isDevAccount = !empresaRow && user.user_metadata?.is_dev_account === true
 
-  // A RLS limita às chaves da conta; o filtro, às da empresa ativa (#372).
+  // A RLS limita às chaves da conta; o filtro, às da empresa ativa (#372). As da
+  // conta de desenvolvedor, sem empresa, continuam valendo e aparecem em todas.
   let query = supabase
     .from('api_keys')
-    .select('id, key_prefix, label, created_at, revoked_at')
+    .select('id, empresa_id, key_prefix, label, created_at, revoked_at')
     .order('created_at', { ascending: false })
-  if (empresa.id) query = query.eq('empresa_id', empresa.id)
+  if (empresa.id) query = query.or(`empresa_id.eq.${empresa.id},empresa_id.is.null`)
   const { data: keys } = await query.returns<APIKey[]>()
 
   if (isDevAccount) {

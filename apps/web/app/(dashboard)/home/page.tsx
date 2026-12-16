@@ -139,6 +139,7 @@ export default async function DashboardHome() {
     .from('api_keys')
     .select('key_prefix, label, created_at')
     .is('revoked_at', null)
+    .order('empresa_id', { ascending: true, nullsFirst: false })
     .limit(1)
   // Uma nota CANCELADA precisou ser AUTORIZADA antes de ser cancelada — então
   // marca o passo "Primeira nota autorizada" como concluído nos dois casos.
@@ -155,7 +156,8 @@ export default async function DashboardHome() {
     .eq('competencia', competencia)
   if (empresa.id) {
     ultimasNotas = ultimasNotas.eq('empresa_id', empresa.id)
-    umaChave = umaChave.eq('empresa_id', empresa.id)
+    // A da conta de desenvolvedor, sem empresa, também conta; a da empresa vem antes.
+    umaChave = umaChave.or(`empresa_id.eq.${empresa.id},empresa_id.is.null`)
     umaAutorizada = umaAutorizada.eq('empresa_id', empresa.id)
     statusDoMes = statusDoMes.eq('empresa_id', empresa.id)
   }

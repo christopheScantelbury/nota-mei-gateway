@@ -2,6 +2,7 @@
 
 import { useState } from 'react'
 import type { APIKey } from '@/app/(dashboard)/api-keys/page'
+import { Badge } from '@/components/ui/Badge'
 import { Button } from '@/components/ui/Button'
 import FraseDaEmpresa from '@/components/dashboard/FraseDaEmpresa'
 import type { EmpresaDaTela } from '@/lib/empresa-da-tela'
@@ -157,9 +158,11 @@ function CreateModal({
 function KeyRow({
   k,
   onRevoke,
+  comSelo,
 }: {
   k: APIKey
   onRevoke: (k: APIKey) => void
+  comSelo: boolean
 }) {
   const revoked = Boolean(k.revoked_at)
   return (
@@ -176,6 +179,7 @@ function KeyRow({
       </div>
 
       <div className="flex items-center justify-between sm:justify-end gap-2 sm:gap-3 shrink-0">
+        {comSelo && k.empresa_id === null && <Badge variant="secondary" className="whitespace-nowrap">Conta de desenvolvedor</Badge>}
         <span className={`shrink-0 text-xs font-semibold px-2 py-0.5 rounded-full border ${
           revoked
             ? 'text-text-2 border-navy-600 bg-navy-700'
@@ -204,10 +208,13 @@ function KeySection({
   env,
   keys,
   onRevoke,
+  comSelo,
 }: {
   env: Env
   keys: APIKey[]
   onRevoke: (k: APIKey) => void
+  /** identifica as chaves da conta de desenvolvedor, quando a conta já tem empresa */
+  comSelo: boolean
 }) {
   const active  = keys.filter(k => !k.revoked_at)
   const revoked = keys.filter(k => k.revoked_at)
@@ -230,7 +237,7 @@ function KeySection({
       ) : (
         <div className="divide-y divide-navy-600">
           {active.map(k => (
-            <KeyRow key={k.id} k={k} onRevoke={onRevoke} />
+            <KeyRow key={k.id} k={k} onRevoke={onRevoke} comSelo={comSelo} />
           ))}
         </div>
       )}
@@ -246,7 +253,7 @@ function KeySection({
           </button>
           {showRevoked && (
             <div className="divide-y divide-navy-600 opacity-60">
-              {revoked.map(k => <KeyRow key={k.id} k={k} onRevoke={onRevoke} />)}
+              {revoked.map(k => <KeyRow key={k.id} k={k} onRevoke={onRevoke} comSelo={comSelo} />)}
             </div>
           )}
         </div>
@@ -397,8 +404,8 @@ export default function APIKeysManager({ initialKeys, planName, maxKeys, devMode
       )}
 
       {/* Sections */}
-      {!devMode && <KeySection env="live" keys={liveKeys} onRevoke={setRevoking} />}
-      <KeySection env="test" keys={testKeys} onRevoke={setRevoking} />
+      {!devMode && <KeySection env="live" keys={liveKeys} onRevoke={setRevoking} comSelo />}
+      <KeySection env="test" keys={testKeys} onRevoke={setRevoking} comSelo={!devMode} />
 
       {/* Create button */}
       <div>

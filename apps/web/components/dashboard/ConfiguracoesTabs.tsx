@@ -3,6 +3,7 @@
 import { useRouter, useSearchParams, usePathname } from 'next/navigation'
 import { useState, useEffect } from 'react'
 import { formatCNPJ } from '@/lib/format'
+import { Badge } from '@/components/ui/Badge'
 import { Button } from '@/components/ui/Button'
 import { features, type PlanTier } from '@/lib/plan-tier'
 import PlanoIndisponivel from '@/components/dashboard/PlanoIndisponivel'
@@ -36,6 +37,8 @@ const REGIMES_APURACAO_SN = [
 
 interface APIKey {
   id: string
+  /** null: criada na conta de desenvolvedor, antes de haver empresa */
+  empresa_id?: string | null
   key_prefix: string
   label: string | null
   created_at: string
@@ -454,6 +457,7 @@ function APIKeysTab({ initialKeys, empresaId, empresa }: {
               <div className="flex-1 min-w-0">
                 <p className="font-mono text-sm text-brand-cyan">{k.key_prefix}••••••••</p>
                 {k.label && <p className="text-xs text-text-2">{k.label}</p>}
+                {k.empresa_id === null && <Badge variant="secondary" className="mt-1">Conta de desenvolvedor</Badge>}
               </div>
               <p className="text-xs text-text-2 shrink-0">Criada {formatDate(k.created_at)}</p>
               <Button variant="destructive" size="sm" className="shrink-0" onClick={() => revokeKey(k.id)}>

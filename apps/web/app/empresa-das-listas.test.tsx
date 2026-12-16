@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
-import { render, screen, cleanup } from '@testing-library/react'
+import { render, screen, cleanup, waitFor, within } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
 import type { ReactElement } from 'react'
 import { NextRequest } from 'next/server'
 
@@ -15,10 +16,14 @@ let foraDoAr: string[] = []
 function consulta(tabela: string) {
   const daConta = (db.empresas ?? []).filter(e => e.user_id === USER).map(e => e.id)
   let rs = (db[tabela] ?? []).filter(l =>
-    !('empresa_id' in l) || !l.empresa_id || daConta.includes(l.empresa_id) || l.mei_id === USER)
+    !('empresa_id' in l) || daConta.includes(l.empresa_id) || l.mei_id === USER
+    || (!l.empresa_id && (l.user_id ?? USER) === USER))
+  let gravar: Linha | null = null
   const ERRO = foraDoAr.includes(tabela) ? { code: '57014', message: 'fora do ar' } : null
+  let corte = Infinity
   const unica = (aceitaVazio: boolean) => async () => {
     if (ERRO) return { data: null, error: ERRO }
+    rs = rs.slice(0, corte)
     if (rs.length > 1 || (!aceitaVazio && !rs.length)) return { data: null, error: { code: 'PGRST116', message: 'linhas' } }
     return { data: rs[0] ?? null, error: null }
   }
@@ -45,16 +50,24 @@ function consulta(tabela: string) {
       rs = rs.filter(l => vals.every(v => (l[col] as string[]).includes(v)))
       return q
     },
-    order: () => q,
+    order: (col: string, opcoes?: { nullsFirst?: boolean }) => {
+      if (opcoes?.nullsFirst === false) rs = [...rs].sort((a, b) => Number((a[col] ?? null) === null) - Number((b[col] ?? null) === null))
+      return q
+    },
+    update: (linha: Linha) => { gravar = linha; return q },
     range: () => q,
-    limit: () => q,
+    limit: (n: number) => { corte = n; return q },
     returns: () => q,
     overrideTypes: () => q,
     maybeSingle: unica(true),
     single: unica(false),
-    then: (ok: (r: unknown) => unknown) => Promise.resolve(
-      ERRO ? { data: null, count: null, error: ERRO } : { data: rs, count: rs.length, error: null },
-    ).then(ok),
+    then: (ok: (r: unknown) => unknown) => {
+      rs = rs.slice(0, corte)
+      if (gravar && !ERRO) rs.forEach(l => Object.assign(l, gravar))
+      return Promise.resolve(
+        ERRO ? { data: null, count: null, error: ERRO } : { data: rs, count: rs.length, error: null },
+      ).then(ok)
+    },
   }
   return q
 }
@@ -80,6 +93,7 @@ import { GET as BUSCAR_CLIENTES } from './api/clientes/autocomplete/route'
 import { GET as LISTAR_LINKS } from './api/emissao-links/route'
 import { GET as LISTAR_AUTOMACOES } from './api/recorrencias/route'
 import { GET as AVISOS } from './api/notifications/route'
+import { DELETE as REVOGAR_CHAVE } from './api/keys/route'
 import ClientesPage from './(dashboard)/clientes/page'
 import LinksPage from './(dashboard)/links/page'
 import RecorrenciasPage from './(dashboard)/recorrencias/page'
@@ -309,6 +323,65 @@ it('conta de desenvolvedor continua vendo as chaves de teste', async () => {
   db.api_keys = [{ id: 'k', empresa_id: null, user_id: USER, key_prefix: 'sk_test_', label: 'Chave de teste', created_at: AGORA, revoked_at: null }]
   usuario = { id: USER, user_metadata: { is_dev_account: true } }
   expect(await abrir(ApiKeysPage)).toContain('Chave de teste')
+})
+
+describe('chave da conta de desenvolvedor que depois cadastrou empresa (#372)', () => {
+  const chaveDev = (id: string, user_id: string, label: string): Linha =>
+    ({ id, empresa_id: null, user_id, key_prefix: 'sk_test_', label, created_at: AGORA, revoked_at: null })
+  const SELO = 'Conta de desenvolvedor'
+  const TELAS: [string, Pagina][] = [['chaves de API', ApiKeysPage], ['minha empresa', ConfiguracoesPage]]
+
+  beforeEach(() => {
+    db.api_keys.push(chaveDev('k-dev', USER, 'Chave do sandbox'), chaveDev('k-dev-outra', 'u-2', 'Chave de outra conta'))
+    usuario = { id: USER, user_metadata: { is_dev_account: true } }
+    // os botões das telas falam com a rota de verdade, sobre o banco falso
+    global.fetch = vi.fn((url: RequestInfo | URL, init?: RequestInit) =>
+      REVOGAR_CHAVE(new NextRequest(`http://localhost${url}`, { method: init?.method })))
+    vi.spyOn(window, 'confirm').mockReturnValue(true)
+  })
+
+  it.each(TELAS)('%s, duas empresas: aparece nas duas, identificada; a da outra empresa não', async (_nome, pagina) => {
+    for (const [id, dela, deOutra] of [['e-a', 'Chave A', 'Chave B'], ['e-b', 'Chave B', 'Chave A']]) {
+      ativar(id)
+      const tela = await abrir(pagina)
+      expect(tela).toContain('Chave do sandbox')
+      expect(tela).toContain(dela)
+      expect(tela).not.toContain(deOutra)
+      expect(tela).not.toContain('Chave de outra conta')
+      expect(screen.getAllByText(SELO)).toHaveLength(1) // só na de desenvolvedor
+    }
+  })
+
+  it.each(TELAS)('%s, uma empresa: aparece identificada e dá para revogar', async (nome, pagina) => {
+    db.empresas = [empresa('e-a', 'ME')]
+    db.user_preferences = []
+    db.api_keys = db.api_keys.filter(k => k.id !== 'k-A')
+    expect(await abrir(pagina)).toContain('Chave do sandbox')
+    expect(screen.getAllByText(SELO)).toHaveLength(1)
+
+    await userEvent.click(screen.getByRole('button', { name: 'Revogar' }))
+    if (nome === 'chaves de API') {
+      const modal = screen.getByText('Revogar API Key').parentElement!
+      await userEvent.click(within(modal).getByRole('button', { name: 'Revogar' }))
+    }
+    await waitFor(() => expect(db.api_keys.find(k => k.id === 'k-dev')?.revoked_at).toBeTruthy())
+    expect(db.api_keys.filter(k => k.revoked_at).map(k => k.id)).toEqual(['k-dev'])
+  })
+
+  it('início: conta como chave criada, e a da empresa vem antes quando há as duas', async () => {
+    db.api_keys = db.api_keys.filter(k => k.id !== 'k-B').reverse()
+    expect(await abrir(HomePage)).toContain('Chave do sandbox')
+    ativar('e-a')
+    const tela = await abrir(HomePage)
+    expect(tela).toContain('Chave A')
+    expect(tela).not.toContain('Chave do sandbox')
+  })
+
+  it('sem empresa: a lista não precisa do selo', async () => {
+    db.empresas = []
+    expect(await abrir(ApiKeysPage)).toContain('Chave do sandbox')
+    expect(screen.queryByText(SELO)).toBeNull()
+  })
 })
 
 describe('sino de notificações (#372)', () => {
