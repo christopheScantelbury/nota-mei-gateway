@@ -15,8 +15,16 @@ function consulta(tabela: string) {
       if (col !== 'competencia') rs = rs.filter(l => l[col] === val)
       return q
     },
+    neq: (col: string, val: unknown) => {
+      rs = rs.filter(l => l[col] != null && l[col] !== val)
+      return q
+    },
     in: () => q,
     order: () => q,
+    limit: (n: number) => {
+      rs = rs.slice(0, n)
+      return q
+    },
     returns: () => q,
     maybeSingle: unica,
     single: unica,
