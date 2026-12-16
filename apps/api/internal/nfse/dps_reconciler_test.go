@@ -29,9 +29,9 @@ func newFakeReconcileRepo(n ...NotaParaReconciliar) *fakeReconcileRepo {
 func (r *fakeReconcileRepo) FindParaReconciliar(context.Context, time.Duration, int) ([]NotaParaReconciliar, error) {
 	return r.notas, nil
 }
-func (r *fakeReconcileRepo) Autorizar(_ context.Context, id uuid.UUID, chave, _, _ string) (bool, error) {
+func (r *fakeReconcileRepo) AutorizarNaCota(_ context.Context, id uuid.UUID, chave, _, _ string) (Autorizacao, error) {
 	r.autorizada[id] = chave
-	return true, nil
+	return Autorizacao{Mudou: true}, nil
 }
 func (r *fakeReconcileRepo) MarcarErroTemporarioReconciliacao(_ context.Context, id uuid.UUID, codigo, _ string) (bool, error) {
 	r.marcada[id] = codigo
@@ -58,13 +58,6 @@ func (f fakeCerts) GetCert(context.Context, string) (*tls.Certificate, error) {
 		return nil, f.err
 	}
 	return &tls.Certificate{}, nil
-}
-
-type fakeCounter struct{ n int }
-
-func (f *fakeCounter) IncrementEmitidasEmpresa(context.Context, uuid.UUID) (int, error) {
-	f.n++
-	return f.n, nil
 }
 
 type fakePublisher struct{ msgs []webhook.DeliveryMessage }
@@ -124,8 +117,8 @@ func TestDPSReconciler_DPSExiste_Autoriza(t *testing.T) {
 	n := notaTravada("ERRO_TEMPORARIO")
 	repo := newFakeReconcileRepo(n)
 	cons := &fakeConsultor{res: &NacionalSuccess{IDDps: idDPSTeste, ChaveAcesso: "CHAVE50"}}
-	cnt, pub := &fakeCounter{}, &fakePublisher{}
-	r := NewDPSReconciler(repo, cons, fakeCerts{}, DefaultReconcileAge, time.Minute, 50).WithCounter(cnt).WithPublisher(pub)
+	pub := &fakePublisher{}
+	r := NewDPSReconciler(repo, cons, fakeCerts{}, DefaultReconcileAge, time.Minute, 50).WithPublisher(pub)
 
 	r.sweep(context.Background())
 
@@ -134,9 +127,6 @@ func TestDPSReconciler_DPSExiste_Autoriza(t *testing.T) {
 	}
 	if repo.autorizada[n.ID] != "CHAVE50" {
 		t.Errorf("nota deveria ser autorizada com a chave, got %q", repo.autorizada[n.ID])
-	}
-	if cnt.n != 1 {
-		t.Errorf("contador = %d, want 1", cnt.n)
 	}
 	if len(pub.msgs) != 1 || pub.msgs[0].Event != webhook.EventAutorizada {
 		t.Errorf("webhook autorizada esperado, got %+v", pub.msgs)
@@ -149,16 +139,15 @@ func TestDPSReconciler_DPSExiste_Autoriza(t *testing.T) {
 func TestDPSReconciler_DPSNaoExiste_LiberaReemissao(t *testing.T) {
 	n := notaTravada("PROCESSANDO")
 	repo := newFakeReconcileRepo(n)
-	cnt := &fakeCounter{}
-	r := NewDPSReconciler(repo, &fakeConsultor{err: ErrDPSNaoEncontrada}, fakeCerts{}, DefaultReconcileAge, time.Minute, 50).WithCounter(cnt)
+	r := NewDPSReconciler(repo, &fakeConsultor{err: ErrDPSNaoEncontrada}, fakeCerts{}, DefaultReconcileAge, time.Minute, 50)
 
 	r.sweep(context.Background())
 
 	if repo.marcada[n.ID] != ErroCodigoNaoRecebida {
 		t.Errorf("erro_codigo = %q, want %q", repo.marcada[n.ID], ErroCodigoNaoRecebida)
 	}
-	if len(repo.autorizada) != 0 || cnt.n != 0 {
-		t.Error("DPS inexistente não pode autorizar nem contar na cota")
+	if len(repo.autorizada) != 0 {
+		t.Error("DPS inexistente não pode autorizar")
 	}
 }
 

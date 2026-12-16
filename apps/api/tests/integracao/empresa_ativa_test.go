@@ -42,6 +42,7 @@ func limparEmpresaAtiva(t *testing.T, db *supabase.Client) {
 	executar(t, db, `DELETE FROM emissoes_mensais WHERE empresa_id IN `+empresas, sufixoEmailEmpresaAtiva)
 	executar(t, db, `DELETE FROM empresas WHERE email LIKE '%' || $1`, sufixoEmailEmpresaAtiva)
 	executar(t, db, `DELETE FROM meis WHERE email LIKE '%' || $1`, sufixoEmailEmpresaAtiva)
+	executar(t, db, `DELETE FROM admin_audit_log WHERE user_id IN (SELECT id FROM auth.users WHERE email LIKE '%' || $1)`, sufixoEmailEmpresaAtiva)
 	executar(t, db, `DELETE FROM auth.users WHERE email LIKE '%' || $1`, sufixoEmailEmpresaAtiva)
 }
 
@@ -98,6 +99,7 @@ type cenario struct {
 	db    *supabase.Client
 	app   *fiber.App
 	cofre *cofreFalso
+	login string // endereço do Supabase Auth falso
 
 	mu       sync.Mutex
 	eventos  []string // chaves canceladas na Receita falsa
@@ -118,6 +120,11 @@ func sessaoDe(usuario uuid.UUID) string { return "sessao-" + usuario.String() }
 
 func novoCenario(t *testing.T) *cenario {
 	t.Helper()
+	return novoCenarioComGuard(t, nil)
+}
+
+func novoCenarioComGuard(t *testing.T, guard *billing.Guard) *cenario {
+	t.Helper()
 	db := abrirBanco(t)
 	limparEmpresaAtiva(t, db)
 	t.Cleanup(func() { limparEmpresaAtiva(t, db) })
@@ -132,7 +139,7 @@ func novoCenario(t *testing.T) *cenario {
 	}))
 	t.Cleanup(supabaseAuth.Close)
 
-	c := &cenario{t: t, db: db, app: fiber.New(), cofre: &cofreFalso{}}
+	c := &cenario{t: t, db: db, app: fiber.New(), cofre: &cofreFalso{}, login: supabaseAuth.URL}
 
 	receita := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
@@ -168,7 +175,7 @@ func novoCenario(t *testing.T) *cenario {
 	notas := handler.NewNFSeHandler(
 		nfse.NewNotaRepository(db), nfse.NewAdapter(receita.URL),
 		document.NewBuilder(), document.NewDPSBuilder(), document.NoopSigner{}, c.cofre,
-		billing.NewRepository(db), nil, nil, "http://localhost", "segredo-de-teste",
+		billing.NewRepository(db), guard, nil, "http://localhost", "segredo-de-teste",
 	).WithAuthRepo(authRepo).WithEmailService(emails).WithDevMode()
 
 	handler.RegistrarRotasNFSe(c.app, handler.RotasNFSe{

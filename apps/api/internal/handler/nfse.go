@@ -40,7 +40,7 @@ type NFSeHandler struct {
 	authRepo     *auth.Repository // required to look up MEI's mirror empresas row
 	billingRepo  *billing.Repository
 	billingGrd   *billing.Guard
-	publisher    *webhook.Publisher
+	publisher    nfse.WebhookPublisher
 	nbsValidator *document.NBSValidator
 	issLookup    *document.ISSLookup
 	sc           *stripeClient.Client // optional — nil disables metered billing
@@ -61,7 +61,7 @@ func NewNFSeHandler(
 	certProv CertProvider,
 	billingRepo *billing.Repository,
 	billingGrd *billing.Guard,
-	publisher *webhook.Publisher,
+	publisher nfse.WebhookPublisher,
 	apiBase, whSecret string,
 ) *NFSeHandler {
 	return &NFSeHandler{
@@ -279,35 +279,27 @@ func (h *NFSeHandler) emitirNotaME(c *fiber.Ctx, req document.EmissaoRequest, em
 	}
 
 	// ── IBS/CBS (#296) ────────────────────────────────────────────────────
-	// Antes da cota (o guard incrementa o contador) e do número da DPS.
+	// Antes da cota e do número da DPS.
 	if barrado, resp := ibscbsPreflight(c, req, empresa); barrado {
 		return resp
 	}
 
 	// ── 1. Billing check ──────────────────────────────────────────────────
+	if denied, resp := h.checkStripeSubscription(c, empresa.ID); denied {
+		return resp
+	}
+
 	em, err := h.billingRepo.GetOrCreateEmissaoMensalEmpresa(ctx, empresa.ID)
 	if err != nil {
 		log.Ctx(ctx).Error().Err(err).Str("empresa_id", empresa.ID.String()).Msg("billing getOrCreate failed")
 		return internalError(c, "erro ao verificar limite de emissões")
 	}
 
-	if denied, resp := h.checkStripeSubscription(c, empresa.ID, em); denied {
-		return resp
-	}
-
-	// Bypass billing guard when trial_me is active.
+	// trial_me libera a emissão sem limite. O limite vem da linha do mês: empresa foi
+	// lida antes de a linha existir.
 	if !empresa.TrialMe {
-		allowed, guardErr := h.billingGrd.Allow(ctx, empresa.ID, empresa.PlanoLimite)
-		if guardErr != nil {
-			log.Ctx(ctx).Error().Err(guardErr).Str("empresa_id", empresa.ID.String()).Msg("billing guard error")
-			return internalError(c, "erro ao verificar limite de emissões")
-		}
-		if !allowed {
-			return c.Status(fiber.StatusPaymentRequired).JSON(fiber.Map{
-				"error":      "PLAN_LIMIT_REACHED",
-				"message":    fmt.Sprintf("limite de %d notas mensais atingido", empresa.PlanoLimite),
-				"request_id": c.Locals("request_id"),
-			})
+		if err := h.notaRepo.ConferirCota(ctx, em.ID); err != nil {
+			return h.recusarPelaCota(c, err, empresa.ID, idemKey)
 		}
 	}
 
@@ -391,7 +383,7 @@ func (h *NFSeHandler) emitirNotaME(c *fiber.Ctx, req document.EmissaoRequest, em
 	if empresa.Tipo == "MEI" {
 		meiIDForRow = empresa.ID
 	}
-	nota, err := h.notaRepo.Create(ctx, nfse.CreateNotaInput{
+	nota, err := h.notaRepo.CreateNaCota(ctx, nfse.CreateNotaInput{
 		MeiID:            meiIDForRow,
 		EmpresaID:        empresa.ID,
 		NumeroRPS:        numeroDPS,
@@ -406,8 +398,12 @@ func (h *NFSeHandler) emitirNotaME(c *fiber.Ctx, req document.EmissaoRequest, em
 		ISSRetido:        issRetidoPtr(empresa.RegimeTributario, dpsResult.ISSRetido),
 		DadosEmissao:     req.DadosEmissaoJSON(),
 		AutoEmailDestino: req.AutoEmailDestino(),
-	})
+	}, em.ID, empresa.TrialMe)
 	if err != nil {
+		var esgotada nfse.CotaEsgotada
+		if errors.As(err, &esgotada) {
+			return h.recusarPelaCota(c, err, empresa.ID, idemKey)
+		}
 		var conflict nfse.ErrIdempotencyConflict
 		if errors.As(err, &conflict) {
 			// Retry concorrente com a mesma chave: o outro request gravou primeiro.
@@ -468,17 +464,8 @@ func (h *NFSeHandler) emitirNotaME(c *fiber.Ctx, req document.EmissaoRequest, em
 		warnings = append(warnings, "ISS forçado para retido: tomador é órgão público (Art. 6 LC 116/2003)")
 	}
 
-	// Regra de cota em trial: qualquer tentativa consome 1 — autorizada,
-	// rejeitada, erro transient ou PROCESSANDO. Evita que user trial fique
-	// tentando ajustar payload até autorizar de graça. Em planos pagos só
-	// AUTORIZADA conta (linha mais abaixo).
-	isTrial := billing.IsTrialPlanName(em.PlanoNome)
-
 	success, failure, envErr := h.adapter.EnviarNFSeNacional(ctx, signedXML, cert)
 	if envErr != nil && failure == nil {
-		if isTrial {
-			_, _ = h.billingRepo.IncrementEmitidasEmpresa(ctx, empresa.ID)
-		}
 		log.Ctx(ctx).Warn().Err(envErr).Str("nota_id", nota.ID.String()).Msg("envio DPS falhou (transient), mantendo PROCESSANDO")
 		resp := fiber.Map{
 			"nota_id":           nota.ID,
@@ -502,14 +489,10 @@ func (h *NFSeHandler) emitirNotaME(c *fiber.Ctx, req document.EmissaoRequest, em
 			descricao = nfse.DescricaoRejeicao(codigo)
 		}
 		_, _ = h.notaRepo.Rejeitar(ctx, nota.ID, codigo, descricao)
-		if isTrial {
-			_, _ = h.billingRepo.IncrementEmitidasEmpresa(ctx, empresa.ID)
-		}
 		log.Ctx(ctx).Warn().
 			Str("nota_id", nota.ID.String()).
 			Str("erro_codigo", codigo).
 			Str("erro_descricao", descricao).
-			Bool("trial_counted", isTrial).
 			Msg("nota rejeitada pela SEFIN Nacional")
 		h.publishEvent(ctx, nota, webhook.EventRejeitada, "", "", codigo, descricao)
 		// 422 RECEITA_REJECTION (contrato documentado): antes voltava 202, e
@@ -531,17 +514,24 @@ func (h *NFSeHandler) emitirNotaME(c *fiber.Ctx, req document.EmissaoRequest, em
 		// Store chaveAcesso (50-char NFS-e Nacional access key) in numero_nfse
 		// column for compatibility — the old "numero_nfse" semantic is replaced
 		// by chaveAcesso under the unified DPS model.
-		_, _ = h.notaRepo.Autorizar(ctx, nota.ID, success.ChaveAcesso, "", "")
+		autorizacao, autErr := h.notaRepo.AutorizarNaCota(ctx, nota.ID, success.ChaveAcesso, "", "")
+		if autErr != nil {
+			// A nota fica em PROCESSANDO, e o DPSReconciler a autoriza, conta e avisa depois.
+			log.Ctx(ctx).Error().Err(autErr).Str("nota_id", nota.ID.String()).Msg("falha ao gravar a autorização da nota")
+		}
 		// XML oficial da NFS-e (#275) — é ele que o "Download XML" entrega.
 		h.xmlArchiver().GuardarResposta(ctx, empresa.ID, nota.ID, success)
-		total, _ := h.billingRepo.IncrementEmitidasEmpresa(ctx, empresa.ID)
 		log.Ctx(ctx).Info().
 			Str("nota_id", nota.ID.String()).
 			Str("chave_acesso", success.ChaveAcesso).
 			Str("id_dps", success.IDDps).
 			Msg("nota autorizada pela SEFIN Nacional")
-		h.publishEvent(ctx, nota, webhook.EventAutorizada, success.ChaveAcesso, "", "", "")
-		h.reportOverageIfNeeded(ctx, nota.ID.String(), total, empresa.PlanoLimite, em)
+		if autorizacao.Mudou { // quem grava a autorização avisa o cliente, uma vez só
+			h.publishEvent(ctx, nota, webhook.EventAutorizada, success.ChaveAcesso, "", "", "")
+		}
+		if autorizacao.Contou {
+			h.reportOverageIfNeeded(ctx, nota.ID.String(), autorizacao.Total, em.PlanoLimite, em)
+		}
 
 		resp := fiber.Map{
 			"nota_id":           nota.ID,
@@ -559,12 +549,6 @@ func (h *NFSeHandler) emitirNotaME(c *fiber.Ctx, req document.EmissaoRequest, em
 		return c.Status(fiber.StatusCreated).JSON(resp)
 	}
 
-	// Trial: PROCESSANDO final também consome cota (não foi rejeitada nem
-	// autorizada — Receita pode autorizar depois via poller, mas o usuário
-	// já gastou uma tentativa).
-	if isTrial {
-		_, _ = h.billingRepo.IncrementEmitidasEmpresa(ctx, empresa.ID)
-	}
 	resp := fiber.Map{
 		"nota_id":           nota.ID,
 		"status":            "PROCESSANDO",
@@ -578,6 +562,30 @@ func (h *NFSeHandler) emitirNotaME(c *fiber.Ctx, req document.EmissaoRequest, em
 		resp["avisos"] = warnings
 	}
 	return c.Status(fiber.StatusAccepted).JSON(resp)
+}
+
+// recusarPelaCota responde a um erro de ConferirCota ou CreateNaCota. A repetição de
+// um pedido que ocupou a última vaga recebe a nota dele, e não a recusa.
+func (h *NFSeHandler) recusarPelaCota(c *fiber.Ctx, err error, empresaID uuid.UUID, idemKey string) error {
+	var esgotada nfse.CotaEsgotada
+	if !errors.As(err, &esgotada) {
+		log.Ctx(c.Context()).Error().Err(err).Str("empresa_id", empresaID.String()).Msg("falha ao conferir a cota")
+		return internalError(c, "erro ao verificar limite de emissões")
+	}
+	if idemKey != "" {
+		if existente, findErr := h.notaRepo.FindByIdempotencyKey(c.Context(), empresaID, idemKey); findErr == nil {
+			return replayNota(c, *existente)
+		}
+	}
+	mensagem := fmt.Sprintf("limite de %d notas mensais atingido", esgotada.Limite)
+	if esgotada.Aguardando > 0 {
+		mensagem += fmt.Sprintf(" (%d já contadas e %d aguardando resposta da Receita)", esgotada.Emitidas, esgotada.Aguardando)
+	}
+	return c.Status(fiber.StatusPaymentRequired).JSON(fiber.Map{
+		"error":      "PLAN_LIMIT_REACHED",
+		"message":    mensagem,
+		"request_id": c.Locals("request_id"),
+	})
 }
 
 // ─── GET /v1/nfse ──────────────────────────────────────────────────────────
@@ -952,6 +960,11 @@ func (h *NFSeHandler) SubstituirNota(c *fiber.Ctx) error {
 		return resp
 	}
 
+	// A substituta é uma nota nova: vale a mesma regra da assinatura da emissão.
+	if denied, resp := h.checkStripeSubscription(c, empresa.ID); denied {
+		return resp
+	}
+
 	ctx := c.Context()
 
 	cert, err := h.loadCertEmpresa(ctx, empresa)
@@ -1077,7 +1090,11 @@ func (h *NFSeHandler) SubstituirNota(c *fiber.Ctx) error {
 	}
 
 	// Persist the new chave on the substitute and authorize it.
-	_, _ = h.notaRepo.Autorizar(ctx, nova.ID, success.ChaveAcesso, "", "")
+	// Se não gravar, o DPSReconciler autoriza e avisa o cliente depois.
+	autorizou, autErr := h.notaRepo.Autorizar(ctx, nova.ID, success.ChaveAcesso, "", "")
+	if autErr != nil {
+		log.Ctx(ctx).Error().Err(autErr).Str("nota_id", nova.ID.String()).Msg("falha ao gravar a autorização da nota substituta")
+	}
 	h.xmlArchiver().GuardarResposta(ctx, empresa.ID, nova.ID, success)
 
 	// ── Step 3: Emit evento e105102 against the ORIGINAL chave ──────────────
@@ -1126,7 +1143,9 @@ func (h *NFSeHandler) SubstituirNota(c *fiber.Ctx) error {
 		log.Ctx(c.UserContext()).Warn().Err(err).Msg("erro ao atualizar status da original (non-fatal)")
 	}
 	h.publishEvent(ctx, original, webhook.EventCancelada, "", "", "", "")
-	h.publishEvent(ctx, nova, webhook.EventAutorizada, success.ChaveAcesso, "", "", "")
+	if autorizou {
+		h.publishEvent(ctx, nova, webhook.EventAutorizada, success.ChaveAcesso, "", "", "")
+	}
 
 	resp := fiber.Map{
 		"nota_original_id":   original.ID,
@@ -1633,43 +1652,26 @@ func (h *NFSeHandler) EnviarEmail(c *fiber.Ctx) error {
 
 // ─── helpers ───────────────────────────────────────────────────────────────
 
-// checkStripeSubscription verifies the MEI's Stripe subscription status.
-// It reads from the Redis cache (populated by the webhook handler); on a cache
-// miss it falls back to the value stored in em.StripeSubStatus and repopulates
-// the cache.
-//
-// Returns (true, errorResponse) when the request must be blocked, or
-// (false, nil) when the subscription is valid and the request may proceed.
-func (h *NFSeHandler) checkStripeSubscription(c *fiber.Ctx, meiID uuid.UUID, em *billing.EmissaoMensal) (bool, error) {
+// checkStripeSubscription aplica a regra da assinatura (billing.ConferirAssinatura)
+// ao pedido. Devolve true e a resposta já escrita quando a emissão não pode seguir:
+// 402 com a assinatura bloqueada, 500 se não deu para conferir.
+func (h *NFSeHandler) checkStripeSubscription(c *fiber.Ctx, empresaID uuid.UUID) (bool, error) {
 	ctx := c.Context()
-
-	// 1. Try the Redis cache.
-	status, hit := h.billingGrd.GetCachedSubscriptionStatus(ctx, meiID)
-	if !hit {
-		// 2. Cache miss — use DB value and backfill the cache.
-		if em.StripeSubStatus != nil {
-			status = *em.StripeSubStatus
-		}
-		// Repopulate the cache (best-effort; ignore errors).
-		_ = h.billingGrd.CacheSubscriptionStatus(ctx, meiID, status)
+	assinatura, err := h.billingRepo.ConferirAssinatura(ctx, h.billingGrd, empresaID)
+	if err != nil {
+		log.Ctx(ctx).Error().Err(err).Str("empresa_id", empresaID.String()).Msg("subscription check failed")
+		return true, internalError(c, "erro ao verificar assinatura")
 	}
-
-	// 3. No subscription (trial or new user) → allow.
-	if status == "" {
+	if !assinatura.Bloqueada {
 		return false, nil
 	}
 
-	// 4. Check against blocked statuses.
-	if !billing.BlockedSubscriptionStatuses[status] {
-		return false, nil
-	}
-
-	// 5. Blocked — return 402 with contextual action link.
+	// 402 com o link para resolver.
 	portalURL := h.apiBase + "/v1/billing/portal"
 	checkoutURL := h.apiBase + "/v1/billing/checkout"
 	actionURL := portalURL
 	message := "assinatura inativa: acesse o portal de pagamentos para resolver"
-	if status == "canceled" {
+	if assinatura.Status == "canceled" {
 		actionURL = checkoutURL
 		message = "assinatura cancelada: faça uma nova assinatura para continuar emitindo"
 	}
@@ -1677,7 +1679,7 @@ func (h *NFSeHandler) checkStripeSubscription(c *fiber.Ctx, meiID uuid.UUID, em 
 	return true, c.Status(fiber.StatusPaymentRequired).JSON(fiber.Map{
 		"error":      "SUBSCRIPTION_INACTIVE",
 		"message":    message,
-		"status":     status,
+		"status":     assinatura.Status,
 		"action_url": actionURL,
 		"request_id": c.Locals("request_id"),
 	})
