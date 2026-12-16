@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server'
 import { createClient } from '@/lib/supabase/server'
+import { clienteStripeDaEmpresa, erroDoStripe } from '@/lib/cliente-stripe'
 
 // Stripe billing portal session via REST (no SDK dependency needed).
 async function createStripePortalSession(
@@ -23,60 +24,38 @@ async function createStripePortalSession(
     body: body.toString(),
   })
 
-  if (!res.ok) {
-    const err = await res.json().catch(() => ({}))
-    throw new Error(
-      (err as { error?: { message?: string } }).error?.message ??
-        `Stripe respondeu ${res.status}`,
-    )
-  }
+  if (!res.ok) throw new Error(`Stripe respondeu ${await erroDoStripe(res)}`)
 
   const data = (await res.json()) as { url: string }
   return data.url
 }
 
+/**
+ * GET /api/billing/portal — leva ao portal do Stripe da empresa ativa.
+ *
+ * É aberto por um link da tela, então toda resposta é um redirecionamento: sem
+ * portal, a pessoa volta a Plano & Faturamento com um aviso (AvisoDoPortal). A
+ * volta do portal é sempre para essa tela, neste site.
+ */
 export async function GET(request: Request): Promise<NextResponse> {
-  const returnUrl =
-    new URL(request.url).searchParams.get('return_url') ??
-    `${process.env.NEXT_PUBLIC_API_URL?.replace('api.', '').replace('/api', '') ?? ''}/billing`
+  const irPara = (caminho: string) => NextResponse.redirect(new URL(caminho, request.url))
 
   const supabase = await createClient()
   const {
     data: { session },
   } = await supabase.auth.getSession()
 
-  if (!session) {
-    return NextResponse.redirect(new URL('/', request.url))
-  }
+  if (!session) return irPara('/')
 
-  // Lookup Stripe customer ID from meis table.
-  const { data: mei, error } = await supabase
-    .from('meis')
-    .select('stripe_customer_id')
-    .eq('id', session.user.id)
-    .single<{ stripe_customer_id: string | null }>()
-
-  if (error || !mei?.stripe_customer_id) {
-    return NextResponse.json(
-      { error: 'NO_SUBSCRIPTION', message: 'Nenhuma assinatura ativa encontrada.' },
-      { status: 404 },
-    )
-  }
+  const cliente = await clienteStripeDaEmpresa(supabase, session.user.id)
+  if (cliente.situacao === 'escolher-empresa') return irPara('/seletor-empresa')
+  if (cliente.situacao !== 'ok') return irPara(`/billing?portal=${cliente.situacao}`)
 
   try {
-    const portalUrl = await createStripePortalSession(
-      mei.stripe_customer_id,
-      returnUrl,
-    )
-    return NextResponse.redirect(portalUrl)
+    const voltarPara = new URL('/billing', request.url).toString()
+    return NextResponse.redirect(await createStripePortalSession(cliente.clienteId, voltarPara))
   } catch (err) {
-    console.error('[portal] Stripe error:', err)
-    return NextResponse.json(
-      {
-        error: 'STRIPE_ERROR',
-        message: err instanceof Error ? err.message : 'Erro ao abrir portal Stripe.',
-      },
-      { status: 502 },
-    )
+    console.error('[portal] Stripe error:', err instanceof Error ? err.message : 'desconhecido')
+    return irPara('/billing?portal=erro')
   }
 }
