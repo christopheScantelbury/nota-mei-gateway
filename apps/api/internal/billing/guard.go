@@ -25,6 +25,7 @@ var BlockedSubscriptionStatuses = map[string]bool{
 	"canceled":           true,
 	"unpaid":             true,
 	"incomplete_expired": true,
+	"paused":             true,
 }
 
 // Guard caches the MEI's Stripe subscription status to gate access. The monthly

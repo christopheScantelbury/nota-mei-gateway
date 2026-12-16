@@ -538,7 +538,7 @@ func main() {
 	recRepo := recorrencia.NewRepository(db.Pool())
 	var recEmissor recorrencia.NotaEmissor
 	if certProv != nil {
-		recEmissor = recorrencia.NewRealEmissor(authRepo, notaRepo, dpsBuilder, signer, certProv, adapter).
+		recEmissor = recorrencia.NewRealEmissor(authRepo, notaRepo, dpsBuilder, signer, certProv, adapter, billingRepo, billingGrd).
 			WithStore(objectStore)
 	} else {
 		log.Warn().Msg("recorrencia: NoopEmissor ativo — certProv não disponível (sem AWS)")
