@@ -295,7 +295,8 @@ func (h *NFSeHandler) emitirNotaME(c *fiber.Ctx, req document.EmissaoRequest, em
 		return resp
 	}
 
-	// trial_me libera a emissão sem limite.
+	// trial_me libera a emissão sem limite. O limite vem da linha do mês: empresa foi
+	// lida antes de a linha existir.
 	if !empresa.TrialMe {
 		if err := h.notaRepo.ConferirCota(ctx, em.ID); err != nil {
 			return h.recusarPelaCota(c, err, empresa.ID, idemKey)
@@ -527,7 +528,7 @@ func (h *NFSeHandler) emitirNotaME(c *fiber.Ctx, req document.EmissaoRequest, em
 			Msg("nota autorizada pela SEFIN Nacional")
 		h.publishEvent(ctx, nota, webhook.EventAutorizada, success.ChaveAcesso, "", "", "")
 		if autorizacao.Contou {
-			h.reportOverageIfNeeded(ctx, nota.ID.String(), autorizacao.Total, empresa.PlanoLimite, em)
+			h.reportOverageIfNeeded(ctx, nota.ID.String(), autorizacao.Total, em.PlanoLimite, em)
 		}
 
 		resp := fiber.Map{
