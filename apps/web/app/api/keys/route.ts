@@ -32,17 +32,17 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
   // Antes caía no 404 "Empresa não encontrada" e o dev não conseguia criar chave.
   if (semEmpresa && session.user.user_metadata?.is_dev_account === true) {
     const rawKey = `sk_test_${randomHex(32)}`
-    const { error } = await supabase.from('api_keys').insert({
+    const { data, error } = await supabase.from('api_keys').insert({
       user_id:    session.user.id,
       empresa_id: null,
       key_hash:   await sha256Hex(rawKey),
       key_prefix: 'sk_test_',
       label:      body.label?.trim() || null,
-    })
+    }).select('id').single<{ id: string }>()
     if (error) {
       return NextResponse.json({ error: 'INTERNAL_ERROR', message: error.message }, { status: 500 })
     }
-    return NextResponse.json({ key: rawKey, prefix: 'sk_test_' }, { status: 201 })
+    return NextResponse.json({ id: data.id, key: rawKey, prefix: 'sk_test_' }, { status: 201 })
   }
 
   if (semEmpresa) {
@@ -59,7 +59,7 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
   const prefix = `sk_${env}_`
   const hash   = await sha256Hex(rawKey)
 
-  const { error } = await supabase
+  const { data, error } = await supabase
     .from('api_keys')
     .insert({
       empresa_id: escolha.empresaId,
@@ -67,12 +67,14 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
       key_prefix: prefix,
       label:      body.label?.trim() || null,
     })
+    .select('id')
+    .single<{ id: string }>()
 
   if (error) {
     return NextResponse.json({ error: 'INTERNAL_ERROR', message: error.message }, { status: 500 })
   }
 
-  return NextResponse.json({ key: rawKey, prefix }, { status: 201 })
+  return NextResponse.json({ id: data.id, key: rawKey, prefix }, { status: 201 })
 }
 
 // DELETE /api/keys?id=<keyId> — revoke a key (RLS enforces ownership)
@@ -85,11 +87,21 @@ export async function DELETE(request: NextRequest): Promise<NextResponse> {
   if (!id) return NextResponse.json({ error: 'VALIDATION_ERROR', message: 'id obrigatório' }, { status: 422 })
 
   // RLS (empresa_own_api_keys / api_keys_update_own_dev) garante que o user só revoga as próprias chaves
-  const { error } = await supabase
+  const { data, error } = await supabase
     .from('api_keys')
     .update({ revoked_at: new Date().toISOString() })
     .eq('id', id)
+    .is('revoked_at', null)
+    .select('id')
 
+  // Nenhuma linha alterada (ou id que nem é um uuid, erro 22P02): a resposta é a
+  // mesma para chave inexistente, de outra conta ou já revogada (#395).
+  if (error?.code === '22P02' || (!error && !data?.length)) {
+    return NextResponse.json(
+      { error: 'NOT_FOUND', message: 'Esta chave não foi encontrada ou já estava revogada. Recarregue a página para ver a lista atual.' },
+      { status: 404 },
+    )
+  }
   if (error) {
     return NextResponse.json({ error: 'INTERNAL_ERROR', message: error.message }, { status: 500 })
   }

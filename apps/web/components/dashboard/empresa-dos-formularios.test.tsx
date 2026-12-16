@@ -45,7 +45,7 @@ beforeEach(() => {
     const rota = String(input)
     if (init?.method) {
       enviados.push({ rota, metodo: init.method, body: JSON.parse(String(init.body)) })
-      if (rota === '/api/keys') return Response.json({ key: 'sk_test_ficticia', prefix: 'sk_test_' }, { status: 201 })
+      if (rota === '/api/keys') return Response.json({ id: 'k-nova', key: 'sk_test_ficticia', prefix: 'sk_test_' }, { status: 201 })
       return Response.json({ id: 'novo', cliente: { id: 'novo' } }, { status: 201 })
     }
     if (rota === '/api/empresa/me') return Response.json({ id: 'e-b', isMei: true, isSimplesNacional: true })

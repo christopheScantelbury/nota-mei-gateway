@@ -4,6 +4,7 @@ import { useState } from 'react'
 import type { APIKey } from '@/app/(dashboard)/api-keys/page'
 import { Badge } from '@/components/ui/Badge'
 import { Button } from '@/components/ui/Button'
+import AvisoSemCriacao from '@/components/dashboard/AvisoSemCriacao'
 import FraseDaEmpresa from '@/components/dashboard/FraseDaEmpresa'
 import type { EmpresaDaTela } from '@/lib/empresa-da-tela'
 
@@ -17,6 +18,8 @@ interface Props {
   empresa?: EmpresaDaTela
   /** Conta de desenvolvedor (/cadastro/dev, sem empresa): só chaves sk_test_ (sandbox). */
   devMode?: boolean
+  /** false: o plano não inclui a API; as chaves que já existem continuam visíveis e revogáveis (#395). */
+  podeCriar?: boolean
 }
 
 function formatDate(iso: string) {
@@ -263,7 +266,7 @@ function KeySection({
 }
 
 // ── Main ──────────────────────────────────────────────────────────────────────
-export default function APIKeysManager({ initialKeys, planName, maxKeys, devMode = false, empresa }: Props) {
+export default function APIKeysManager({ initialKeys, planName, maxKeys, devMode = false, empresa, podeCriar = true }: Props) {
   const [keys, setKeys]           = useState(initialKeys)
   const [showCreate, setShowCreate] = useState(false)
   const [creating, setCreating]   = useState(false)
@@ -292,7 +295,7 @@ export default function APIKeysManager({ initialKeys, planName, maxKeys, devMode
       if (res.ok) {
         setNewKey(d.key)
         setKeys(prev => [{
-          id: crypto.randomUUID(),
+          id: d.id,
           key_prefix: d.prefix,
           label: label.trim() || null,
           created_at: new Date().toISOString(),
@@ -322,7 +325,8 @@ export default function APIKeysManager({ initialKeys, planName, maxKeys, devMode
         ))
         showToast('API Key revogada com sucesso.', 'ok')
       } else {
-        showToast('Erro ao revogar chave.', 'err')
+        const d = await res.json().catch(() => ({}))
+        showToast(d.message ?? 'Erro ao revogar chave.', 'err')
       }
     } catch {
       showToast('Falha de conexão.', 'err')
@@ -347,8 +351,10 @@ export default function APIKeysManager({ initialKeys, planName, maxKeys, devMode
     <div className="flex flex-col gap-6">
       <FraseDaEmpresa empresa={empresa}>Chaves de</FraseDaEmpresa>
 
+      {!podeCriar && <AvisoSemCriacao requiredPlan="Starter" />}
+
       {/* Plan + quota bar */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 rounded-xl border border-navy-600 bg-navy-700 px-4 sm:px-5 py-4">
+      {podeCriar && <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 rounded-xl border border-navy-600 bg-navy-700 px-4 sm:px-5 py-4">
         <div className="min-w-0">
           <p className="text-sm font-semibold text-text-1">Plano {planName}</p>
           <p className="text-xs text-text-2 mt-0.5">
@@ -364,7 +370,7 @@ export default function APIKeysManager({ initialKeys, planName, maxKeys, devMode
           </div>
           <p className="text-xs text-text-2 text-right">{activeCount}/{maxKeys}</p>
         </div>
-      </div>
+      </div>}
 
       {/* Toast */}
       {toast && (
@@ -408,7 +414,7 @@ export default function APIKeysManager({ initialKeys, planName, maxKeys, devMode
       <KeySection env="test" keys={testKeys} onRevoke={setRevoking} comSelo={!devMode} />
 
       {/* Create button */}
-      <div>
+      {podeCriar && <div>
         <Button
           variant="outline"
           onClick={() => setShowCreate(true)}
@@ -428,7 +434,7 @@ export default function APIKeysManager({ initialKeys, planName, maxKeys, devMode
             )}
           </p>
         )}
-      </div>
+      </div>}
 
       {/* Modals */}
       {showCreate && (

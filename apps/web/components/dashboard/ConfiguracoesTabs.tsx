@@ -7,6 +7,7 @@ import { Badge } from '@/components/ui/Badge'
 import { Button } from '@/components/ui/Button'
 import { features, type PlanTier } from '@/lib/plan-tier'
 import PlanoIndisponivel from '@/components/dashboard/PlanoIndisponivel'
+import AvisoSemCriacao from '@/components/dashboard/AvisoSemCriacao'
 import FraseDaEmpresa from '@/components/dashboard/FraseDaEmpresa'
 import type { EmpresaDaTela } from '@/lib/empresa-da-tela'
 
@@ -363,10 +364,12 @@ function CertificadoTab({ mei }: { mei: MEIData }) {
 }
 
 // ── Tab: API Keys ─────────────────────────────────────────────────────────────
-function APIKeysTab({ initialKeys, empresaId, empresa }: {
+function APIKeysTab({ initialKeys, empresaId, empresa, podeCriar }: {
   initialKeys: APIKey[]
   empresaId: string
   empresa?: EmpresaDaTela
+  /** false: o plano não inclui a API; só ver e revogar o que já existe (#395) */
+  podeCriar: boolean
 }) {
   const [keys, setKeys] = useState(initialKeys)
   const [showModal, setShowModal] = useState(false)
@@ -387,7 +390,7 @@ function APIKeysTab({ initialKeys, empresaId, empresa }: {
       if (res.ok) {
         const d = await res.json()
         setNewKey(d.key)
-        setKeys(prev => [{ id: 'new', key_prefix: d.prefix, label: label || null, created_at: new Date().toISOString() }, ...prev])
+        setKeys(prev => [{ id: d.id, key_prefix: d.prefix, label: label || null, created_at: new Date().toISOString() }, ...prev])
         setLabel('')
         setShowModal(false)
       } else {
@@ -405,12 +408,17 @@ function APIKeysTab({ initialKeys, empresaId, empresa }: {
 
   async function revokeKey(id: string) {
     if (!window.confirm('Revogar esta API Key? Esta ação não pode ser desfeita.')) return
-    const res = await fetch(`/api/keys?id=${id}`, { method: 'DELETE' })
-    if (res.ok) {
-      setKeys(prev => prev.filter(k => k.id !== id))
-      setToast({ msg: 'API Key revogada.', type: 'success' })
-    } else {
-      setToast({ msg: 'Erro ao revogar key.', type: 'error' })
+    try {
+      const res = await fetch(`/api/keys?id=${id}`, { method: 'DELETE' })
+      if (res.ok) {
+        setKeys(prev => prev.filter(k => k.id !== id))
+        setToast({ msg: 'API Key revogada.', type: 'success' })
+      } else {
+        const d = await res.json().catch(() => ({}))
+        setToast({ msg: d.message ?? 'Erro ao revogar key.', type: 'error' })
+      }
+    } catch {
+      setToast({ msg: 'Falha de conexão.', type: 'error' })
     }
   }
 
@@ -426,6 +434,7 @@ function APIKeysTab({ initialKeys, empresaId, empresa }: {
     <div className="flex flex-col gap-5 max-w-2xl">
       {toast && <Toast {...toast} />}
       <FraseDaEmpresa empresa={empresa}>Chaves de</FraseDaEmpresa>
+      {!podeCriar && <AvisoSemCriacao requiredPlan="Pro" />}
 
       {/* New key display */}
       {newKey && (
@@ -470,9 +479,11 @@ function APIKeysTab({ initialKeys, empresaId, empresa }: {
         <p className="text-text-2 text-sm">Nenhuma API Key ativa.</p>
       )}
 
-      <Button variant="outline" size="sm" className="self-start" onClick={() => setShowModal(true)}>
-        + Criar nova API Key
-      </Button>
+      {podeCriar && (
+        <Button variant="outline" size="sm" className="self-start" onClick={() => setShowModal(true)}>
+          + Criar nova API Key
+        </Button>
+      )}
 
       {/* Modal */}
       {showModal && (
@@ -605,6 +616,8 @@ export default function ConfiguracoesTabs({ mei, apiKeys, empresa, empresaTipo, 
   // (estratégia de gancho de upgrade — user pediu 2026-06-05).
   const isMei = !empresaTipo || empresaTipo === 'MEI'
   const apiUnlocked = !isMei && !!planTier && features.canUseAPI(planTier)
+  // Ver e revogar chave existente vale em qualquer plano; criar depende dele (#395).
+  const verChaves = apiUnlocked || (!!planTier && apiKeys.length > 0)
   const ABAS = ALL_ABAS.filter(a => !a.apiOnly || !isMei)
 
   // If MEI navigates directly to ?aba=api-keys via URL, fall back to perfil
@@ -615,7 +628,8 @@ export default function ConfiguracoesTabs({ mei, apiKeys, empresa, empresaTipo, 
   }
 
   function isAbaLocked(value: Aba): boolean {
-    if (value === 'api-keys' || value === 'webhook') return !!planTier && !apiUnlocked
+    if (value === 'api-keys') return !!planTier && !verChaves
+    if (value === 'webhook') return !!planTier && !apiUnlocked
     return false
   }
 
@@ -658,8 +672,8 @@ export default function ConfiguracoesTabs({ mei, apiKeys, empresa, empresaTipo, 
       {/* Tab content — paywall in-place pra abas bloqueadas. */}
       {aba === 'perfil'      && <PerfilTab mei={mei} />}
       {aba === 'certificado' && <CertificadoTab mei={mei} />}
-      {aba === 'api-keys'    && !isMei && (apiUnlocked
-        ? <APIKeysTab initialKeys={apiKeys} empresaId={mei.id} empresa={empresa} />
+      {aba === 'api-keys'    && !isMei && (verChaves
+        ? <APIKeysTab initialKeys={apiKeys} empresaId={mei.id} empresa={empresa} podeCriar={apiUnlocked} />
         : !planTier ? <PlanoIndisponivel className="max-w-2xl" />
         : <PaywallPanel feature="Chaves de API" tierRequired="Pro" />)}
       {aba === 'webhook'     && !isMei && (apiUnlocked
