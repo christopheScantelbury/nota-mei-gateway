@@ -8,12 +8,17 @@ import {
   DialogTitle,
 } from '@/components/ui/Dialog'
 import { Button } from '@/components/ui/Button'
+import FraseDaEmpresa from '@/components/dashboard/FraseDaEmpresa'
+import type { EmpresaDaTela } from '@/lib/empresa-da-tela'
+import { abrirSuporte } from '@/lib/suporte/abrir'
 
 interface Props {
   planName:  string
   planPrice: string
   planLimit: number
   planoKey:  string   // starter | basic | pro | business
+  /** a empresa que vai receber o plano */
+  empresa:   EmpresaDaTela
 }
 
 /**
@@ -26,10 +31,13 @@ export default function CheckoutModal({
   planPrice,
   planLimit,
   planoKey,
+  empresa,
 }: Props) {
   const [open, setOpen]       = useState(false)
   const [loading, setLoading] = useState(false)
   const [error, setError]     = useState('')
+  // A empresa já assina: confirmar de novo não adianta, quem troca o plano é o suporte.
+  const [jaAssina, setJaAssina] = useState(false)
 
   async function handleConfirm() {
     if (loading) return
@@ -39,10 +47,11 @@ export default function CheckoutModal({
       const res = await fetch('/api/billing/checkout', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ plano: planoKey }),
+        body: JSON.stringify({ plano: planoKey, empresa_id: empresa.id }),
       })
-      const data = await res.json() as { url?: string; message?: string }
+      const data = await res.json() as { url?: string; error?: string; message?: string }
       if (!res.ok || !data.url) {
+        setJaAssina(data.error === 'ASSINATURA_ATIVA')
         setError(data.message ?? 'Erro ao iniciar checkout. Tente novamente.')
         setLoading(false)
         return
@@ -73,6 +82,8 @@ export default function CheckoutModal({
           </DialogHeader>
 
           <div className="mt-4 space-y-4">
+            <FraseDaEmpresa empresa={empresa}>Plano para</FraseDaEmpresa>
+
             {/* Plan summary */}
             <div className="rounded-lg bg-navy-900 border border-navy-600 divide-y divide-navy-600">
               {[
@@ -106,14 +117,27 @@ export default function CheckoutModal({
 
             {/* Actions */}
             <div className="flex gap-3">
-              <Button
-                variant="upgrade"
-                className="flex-1"
-                onClick={handleConfirm}
-                loading={loading}
-              >
-                {loading ? 'Redirecionando…' : 'Confirmar e ir ao pagamento →'}
-              </Button>
+              {jaAssina ? (
+                <Button
+                  variant="upgrade"
+                  className="flex-1"
+                  onClick={() => {
+                    setOpen(false)
+                    abrirSuporte(`Quero trocar o plano da minha assinatura para ${planName}.`)
+                  }}
+                >
+                  Falar com o suporte
+                </Button>
+              ) : (
+                <Button
+                  variant="upgrade"
+                  className="flex-1"
+                  onClick={handleConfirm}
+                  loading={loading}
+                >
+                  {loading ? 'Redirecionando…' : 'Confirmar e ir ao pagamento →'}
+                </Button>
+              )}
               <Button
                 variant="secondary"
                 onClick={() => setOpen(false)}

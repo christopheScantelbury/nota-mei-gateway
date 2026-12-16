@@ -1,5 +1,6 @@
 import { createClient } from '@/lib/supabase/server'
 import { NextResponse } from 'next/server'
+import { clienteStripeDaEmpresa, erroDoStripe } from '@/lib/cliente-stripe'
 
 export interface StripeInvoice {
   id: string
@@ -17,8 +18,8 @@ export interface StripeInvoice {
 
 /**
  * GET /api/billing/invoices
- * Returns the last 12 Stripe invoices for the authenticated MEI.
- * Calls Stripe REST API server-side — no Stripe SDK required.
+ * Últimas 12 faturas do Stripe da empresa ativa. `invoices: []` é só para quem
+ * nunca assinou: falha de consulta responde erro, e a tela avisa.
  */
 export async function GET() {
   const supabase = await createClient()
@@ -27,29 +28,23 @@ export async function GET() {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
   }
 
-  // Get Stripe customer ID from MEI row
-  const { data: mei } = await supabase
-    .from('meis')
-    .select('stripe_customer_id')
-    .eq('id', session.user.id)
-    .single()
-
-  const customerId = mei?.stripe_customer_id
-  if (!customerId) {
-    // No Stripe customer yet — return empty list (Trial plan)
-    return NextResponse.json({ invoices: [] })
+  const cliente = await clienteStripeDaEmpresa(supabase, session.user.id)
+  if (cliente.situacao === 'sem-assinatura') return NextResponse.json({ invoices: [] })
+  if (cliente.situacao === 'escolher-empresa') {
+    return NextResponse.json({ error: 'EMPRESA_NAO_SELECIONADA' }, { status: 409 })
   }
+  if (cliente.situacao === 'erro') return NextResponse.json({ error: 'INTERNAL_ERROR' }, { status: 503 })
 
   const stripeKey = process.env.STRIPE_SECRET_KEY
   if (!stripeKey) {
-    return NextResponse.json({ invoices: [] })
+    console.error('[invoices] STRIPE_SECRET_KEY não configurada')
+    return NextResponse.json({ error: 'STRIPE_ERROR' }, { status: 502 })
   }
 
   try {
     const params = new URLSearchParams({
-      customer: customerId,
+      customer: cliente.clienteId,
       limit: '12',
-      expand: 'data.subscription',
     })
     const res = await fetch(`https://api.stripe.com/v1/invoices?${params}`, {
       headers: {
@@ -60,8 +55,8 @@ export async function GET() {
     })
 
     if (!res.ok) {
-      console.error('Stripe invoices error:', res.status, await res.text())
-      return NextResponse.json({ invoices: [] })
+      console.error('[invoices] Stripe respondeu', await erroDoStripe(res))
+      return NextResponse.json({ error: 'STRIPE_ERROR' }, { status: 502 })
     }
 
     const data = await res.json() as { data: StripeInvoice[] }
@@ -81,7 +76,7 @@ export async function GET() {
 
     return NextResponse.json({ invoices })
   } catch (err) {
-    console.error('Stripe invoices fetch failed:', err)
-    return NextResponse.json({ invoices: [] })
+    console.error('[invoices] falha ao consultar o Stripe:', err instanceof Error ? err.name : 'desconhecido')
+    return NextResponse.json({ error: 'STRIPE_ERROR' }, { status: 502 })
   }
 }
