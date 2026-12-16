@@ -12,11 +12,6 @@ import (
 	"github.com/redis/go-redis/v9"
 )
 
-// keyTTL is how long a billing counter key is retained in Redis after last write.
-// Keys are namespaced per month (YYYY-MM), so they become unreachable after the
-// month rolls over anyway; the TTL just ensures eventual garbage collection.
-const keyTTL = 90 * 24 * time.Hour
-
 // subCacheTTL is the Redis TTL for the Stripe subscription-status cache.
 // Stripe webhooks invalidate the cache immediately; TTL is a safety net for
 // cases where a webhook is delayed or missed.
@@ -30,10 +25,11 @@ var BlockedSubscriptionStatuses = map[string]bool{
 	"canceled":           true,
 	"unpaid":             true,
 	"incomplete_expired": true,
+	"paused":             true,
 }
 
-// Guard checks and increments the monthly emission counter via Redis and
-// caches the MEI's Stripe subscription status to gate access.
+// Guard caches the MEI's Stripe subscription status to gate access. The monthly
+// limit is enforced in the DB, when the nota is created (nfse.CreateNaCota).
 // For ME/EPP empresas, use Check(ctx, empresaID) which handles the trial bypass.
 type Guard struct {
 	rdb  *redis.Client
@@ -179,31 +175,6 @@ func (g *Guard) InvalidateEmpresa(ctx context.Context, empresaID uuid.UUID) {
 // Ping sends a PING command to Redis and returns an error if unreachable.
 func (g *Guard) Ping(ctx context.Context) error {
 	return g.rdb.Ping(ctx).Err()
-}
-
-// Allow atomically increments the MEI's emission counter for the current month
-// and returns true if the new count is within the given limit.
-// The Redis key expires automatically after keyTTL to avoid accumulation.
-func (g *Guard) Allow(ctx context.Context, meiID uuid.UUID, limit int) (bool, error) {
-	if g == nil {
-		// Guard unavailable (Redis not connected) — allow all emissions.
-		return true, nil
-	}
-	key := fmt.Sprintf("billing:%s:%s", meiID, monthKey())
-
-	pipe := g.rdb.Pipeline()
-	incrCmd := pipe.Incr(ctx, key)
-	pipe.Expire(ctx, key, keyTTL)
-
-	if _, err := pipe.Exec(ctx); err != nil {
-		return false, err
-	}
-
-	count, err := incrCmd.Result()
-	if err != nil {
-		return false, err
-	}
-	return int(count) <= limit, nil
 }
 
 // ── Stripe subscription status cache ─────────────────────────────────────────

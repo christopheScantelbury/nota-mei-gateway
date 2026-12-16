@@ -3,11 +3,13 @@ package billing
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 
 	"github.com/christopheScantelbury/nota-mei-gateway/api/pkg/supabase"
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 )
 
 // Plano holds the billing plan data for a MEI or ME/EPP empresa.
@@ -19,6 +21,16 @@ type Plano struct {
 	PrecMensalBRL    float64
 	PrecExcedenteBRL float64
 	StripePriceID    *string
+}
+
+// Atende diz se uma empresa deste tipo pode contratar o plano: ALL serve a todos, a
+// EPP contrata os planos de ME e o plano sem tipo é de MEI (catálogo antigo).
+func (p *Plano) Atende(tipoEmpresa string) bool {
+	tipo := "MEI"
+	if p.TipoEmpresa != nil {
+		tipo = *p.TipoEmpresa
+	}
+	return tipo == "ALL" || tipo == tipoEmpresa || (tipo == "ME" && tipoEmpresa == "EPP")
 }
 
 // EmpresaBillingInfo holds the minimum empresa data needed by BillingGuard.Check.
@@ -33,6 +45,7 @@ type EmissaoMensal struct {
 	MeiID           uuid.UUID
 	PlanoID         *uuid.UUID
 	PlanoNome       string // populated via LEFT JOIN planos — usado pra detectar trial
+	PlanoLimite     int    // notas por mês; sem plano, o mesmo padrão de auth.FindEmpresa
 	Competencia     string
 	TotalEmitidas   int
 	StripeSubID     *string
@@ -59,64 +72,72 @@ func NewRepository(db *supabase.Client) *Repository {
 	return &Repository{db: db}
 }
 
-// GetOrCreateEmissaoMensal returns the MEI's emissao_mensal row for the current
-// month, creating it if it does not exist.
-//
-// Uses a single atomic INSERT … ON CONFLICT DO UPDATE … RETURNING to avoid a
-// separate SELECT round-trip and to remain safe under concurrent callers
-// (SCALE-01). The DO UPDATE touches no meaningful columns — it just forces
-// Postgres to return the existing row via RETURNING.
-//
-// Important: migration 20260615_billing_me dropped the legacy
-// emissoes_mensais_mei_id_competencia_key constraint as part of the move to
-// the unified empresas model. The ON CONFLICT now targets the surviving
-// uq_emissoes_empresa_competencia (empresa_id, competencia). For MEI accounts
-// empresa_id == mei_id by registration invariant, so we write both columns and
-// the conflict target still uniquely identifies the row.
-func (r *Repository) GetOrCreateEmissaoMensal(ctx context.Context, meiID uuid.UUID) (*EmissaoMensal, error) {
-	row := r.db.Pool().QueryRow(ctx, `
-		WITH upserted AS (
-			INSERT INTO emissoes_mensais (mei_id, empresa_id, competencia, total_emitidas)
-			VALUES ($1, $1, to_char(NOW() AT TIME ZONE 'UTC', 'YYYY-MM'), 0)
-			ON CONFLICT (empresa_id, competencia) DO UPDATE
-			    SET empresa_id = EXCLUDED.empresa_id   -- no-op; forces RETURNING to fire
-			RETURNING id, mei_id, plano_id, competencia, total_emitidas,
-			          stripe_subscription_id, stripe_subscription_status,
-			          stripe_subscription_item_id
-		)
-		SELECT u.id, u.mei_id, u.plano_id, COALESCE(p.nome, '') AS plano_nome,
-		       u.competencia, u.total_emitidas,
-		       u.stripe_subscription_id, u.stripe_subscription_status,
-		       u.stripe_subscription_item_id
-		FROM upserted u
-		LEFT JOIN planos p ON p.id = u.plano_id
-	`, meiID)
+// linhaIncompleta é a linha do mês (em) sem plano e sem outra assinatura. Linha com plano,
+// ou com uma assinatura diferente da anterior, já foi preenchida por alguém e não muda.
+const linhaIncompleta = `(em.plano_id IS NULL AND (
+	em.stripe_subscription_id IS NULL OR em.stripe_subscription_id = EXCLUDED.stripe_subscription_id))`
 
-	var em EmissaoMensal
-	if err := row.Scan(
-		&em.ID, &em.MeiID, &em.PlanoID, &em.PlanoNome,
-		&em.Competencia, &em.TotalEmitidas,
-		&em.StripeSubID, &em.StripeSubStatus, &em.StripeSubItemID,
-	); err != nil {
-		return nil, err
-	}
-	return &em, nil
+// completarLinha preenche só o que falta na linha do mês. O contador fica como está.
+const completarLinha = `
+	mei_id   = COALESCE(em.mei_id, EXCLUDED.mei_id),
+	plano_id = CASE WHEN ` + linhaIncompleta + `
+	           THEN EXCLUDED.plano_id ELSE em.plano_id END,
+	stripe_subscription_id = CASE WHEN ` + linhaIncompleta + `
+	           THEN EXCLUDED.stripe_subscription_id ELSE em.stripe_subscription_id END,
+	stripe_subscription_status = CASE WHEN ` + linhaIncompleta + `
+	           THEN COALESCE(em.stripe_subscription_status, EXCLUDED.stripe_subscription_status)
+	           ELSE em.stripe_subscription_status END,
+	stripe_subscription_item_id = CASE WHEN ` + linhaIncompleta + `
+	           THEN COALESCE(em.stripe_subscription_item_id, EXCLUDED.stripe_subscription_item_id)
+	           ELSE em.stripe_subscription_item_id END`
+
+// GetOrCreateEmissaoMensalEmpresa devolve a linha do mês atual da empresa (MEI, ME ou EPP).
+//
+// Se a linha ainda não existe, nasce com o plano e os dados de cobrança do último mês da
+// empresa: na virada, a primeira nota pode sair antes de RenewMonth. Sem mês anterior, a
+// linha nasce sem plano, que vale como Trial.
+//
+// É uma instrução só, então pedidos ao mesmo tempo criam uma linha só (SCALE-01). O DO UPDATE
+// também faz o RETURNING devolver a linha que já existia.
+func (r *Repository) GetOrCreateEmissaoMensalEmpresa(ctx context.Context, empresaID uuid.UUID) (*EmissaoMensal, error) {
+	return LinhaDoMes(ctx, r.db.Pool(), empresaID)
 }
 
-// GetOrCreateEmissaoMensalEmpresa is the ME/EPP equivalent of GetOrCreateEmissaoMensal.
-// Uses empresa_id instead of mei_id to match the empresas table.
-func (r *Repository) GetOrCreateEmissaoMensalEmpresa(ctx context.Context, empresaID uuid.UUID) (*EmissaoMensal, error) {
-	row := r.db.Pool().QueryRow(ctx, `
-		WITH upserted AS (
-			INSERT INTO emissoes_mensais (empresa_id, competencia, total_emitidas)
-			VALUES ($1, to_char(NOW() AT TIME ZONE 'UTC', 'YYYY-MM'), 0)
-			ON CONFLICT (empresa_id, competencia) DO UPDATE
-			    SET empresa_id = EXCLUDED.empresa_id  -- no-op; forces RETURNING to fire
+// Consultas é o que o pool e a transação têm em comum.
+type Consultas interface {
+	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
+}
+
+// LinhaDoMes é GetOrCreateEmissaoMensalEmpresa para quem já tem uma transação aberta: a
+// linha fica travada até o fim dela.
+func LinhaDoMes(ctx context.Context, q Consultas, empresaID uuid.UUID) (*EmissaoMensal, error) {
+	row := q.QueryRow(ctx, `
+		WITH mes AS (
+			SELECT to_char(NOW() AT TIME ZONE 'UTC', 'YYYY-MM') AS atual
+		), upserted AS (
+			INSERT INTO emissoes_mensais AS em (
+				mei_id, empresa_id, plano_id, competencia, total_emitidas,
+				stripe_subscription_id, stripe_subscription_status, stripe_subscription_item_id
+			)
+			SELECT
+				(SELECT m.id FROM meis m WHERE m.id = $1), $1, ult.plano_id, mes.atual, 0,
+				ult.stripe_subscription_id, ult.stripe_subscription_status, ult.stripe_subscription_item_id
+			FROM mes
+			LEFT JOIN LATERAL (
+				SELECT a.plano_id, a.stripe_subscription_id,
+				       a.stripe_subscription_status, a.stripe_subscription_item_id
+				FROM emissoes_mensais a
+				WHERE a.empresa_id = $1 AND a.competencia < mes.atual
+				ORDER BY a.competencia DESC
+				LIMIT 1
+			) ult ON true
+			ON CONFLICT (empresa_id, competencia) DO UPDATE SET `+completarLinha+`
 			RETURNING id, empresa_id, plano_id, competencia, total_emitidas,
 			          stripe_subscription_id, stripe_subscription_status,
 			          stripe_subscription_item_id
 		)
 		SELECT u.id, u.empresa_id, u.plano_id, COALESCE(p.nome, '') AS plano_nome,
+		       COALESCE(p.emissoes_limite, 5) AS plano_limite,
 		       u.competencia, u.total_emitidas,
 		       u.stripe_subscription_id, u.stripe_subscription_status,
 		       u.stripe_subscription_item_id
@@ -126,7 +147,7 @@ func (r *Repository) GetOrCreateEmissaoMensalEmpresa(ctx context.Context, empres
 
 	var em EmissaoMensal
 	if err := row.Scan(
-		&em.ID, &em.MeiID, &em.PlanoID, &em.PlanoNome,
+		&em.ID, &em.MeiID, &em.PlanoID, &em.PlanoNome, &em.PlanoLimite,
 		&em.Competencia, &em.TotalEmitidas,
 		&em.StripeSubID, &em.StripeSubStatus, &em.StripeSubItemID,
 	); err != nil {
@@ -138,7 +159,9 @@ func (r *Repository) GetOrCreateEmissaoMensalEmpresa(ctx context.Context, empres
 // RenewMonth creates the emissoes_mensais row for the given competencia for
 // every owner (MEI and ME/EPP) that has a previous row, carrying forward the
 // plan AND the Stripe subscription fields from its most recent competência.
-// Returns the number of new rows inserted.
+// A row that already exists without a plan gets the same fields; its counter and
+// any row already filled in stay as they are (see completarLinha).
+// Returns the number of rows created or completed.
 //
 // Antes só percorria `meis`: empresas ME/EPP nunca eram renovadas e, na virada
 // do mês, a primeira emissão criava a linha sem plano → Trial (limite 5) até
@@ -151,65 +174,34 @@ func (r *Repository) GetOrCreateEmissaoMensalEmpresa(ctx context.Context, empres
 // em vez de violar a FK e derrubar a renovação de todo mundo.
 func (r *Repository) RenewMonth(ctx context.Context, competencia string) (int, error) {
 	tag, err := r.db.Pool().Exec(ctx, `
-		INSERT INTO emissoes_mensais (
+		INSERT INTO emissoes_mensais AS em (
 			mei_id, empresa_id, plano_id, competencia, total_emitidas,
 			stripe_subscription_id, stripe_subscription_status, stripe_subscription_item_id
 		)
 		SELECT
-			last.mei_id, last.empresa_id, last.plano_id, $1, 0,
+			COALESCE(last.mei_id, (SELECT m.id FROM meis m WHERE m.id = last.empresa_id)),
+			last.empresa_id, last.plano_id, $1, 0,
 			last.stripe_subscription_id, last.stripe_subscription_status, last.stripe_subscription_item_id
 		FROM (
-			SELECT DISTINCT ON (em.empresa_id)
-			       em.mei_id, em.empresa_id, em.plano_id,
-			       em.stripe_subscription_id, em.stripe_subscription_status, em.stripe_subscription_item_id
-			FROM emissoes_mensais em
-			WHERE em.empresa_id IS NOT NULL
-			  AND em.competencia < $1
-			ORDER BY em.empresa_id, em.competencia DESC
+			SELECT DISTINCT ON (a.empresa_id)
+			       a.mei_id, a.empresa_id, a.plano_id,
+			       a.stripe_subscription_id, a.stripe_subscription_status, a.stripe_subscription_item_id
+			FROM emissoes_mensais a
+			WHERE a.empresa_id IS NOT NULL
+			  AND a.competencia < $1
+			ORDER BY a.empresa_id, a.competencia DESC
 		) last
 		WHERE EXISTS (SELECT 1 FROM empresas e WHERE e.id = last.empresa_id)
 		  AND (last.mei_id IS NULL OR EXISTS (SELECT 1 FROM meis m WHERE m.id = last.mei_id))
-		ON CONFLICT (empresa_id, competencia) DO NOTHING
+		ON CONFLICT (empresa_id, competencia) DO UPDATE SET `+completarLinha+`
+		WHERE (em.mei_id IS NULL AND EXCLUDED.mei_id IS NOT NULL)
+		   OR (`+linhaIncompleta+` AND (EXCLUDED.plano_id IS NOT NULL
+		       OR EXCLUDED.stripe_subscription_id IS DISTINCT FROM em.stripe_subscription_id))
 	`, competencia)
 	if err != nil {
 		return 0, err
 	}
 	return int(tag.RowsAffected()), nil
-}
-
-// IncrementEmitidas atomically increments the MEI's monthly emission counter.
-func (r *Repository) IncrementEmitidas(ctx context.Context, meiID uuid.UUID) (int, error) {
-	row := r.db.Pool().QueryRow(ctx, `
-		UPDATE emissoes_mensais
-		SET total_emitidas = total_emitidas + 1
-		WHERE mei_id = $1
-		  AND competencia = to_char(NOW() AT TIME ZONE 'UTC', 'YYYY-MM')
-		RETURNING total_emitidas
-	`, meiID)
-
-	var total int
-	if err := row.Scan(&total); err != nil {
-		return 0, err
-	}
-	return total, nil
-}
-
-// IncrementEmitidasEmpresa atomically increments the ME/EPP monthly emission counter.
-// Uses empresa_id column (guaranteed NOT NULL for all rows after ARCH-03).
-func (r *Repository) IncrementEmitidasEmpresa(ctx context.Context, empresaID uuid.UUID) (int, error) {
-	row := r.db.Pool().QueryRow(ctx, `
-		UPDATE emissoes_mensais
-		SET total_emitidas = total_emitidas + 1
-		WHERE empresa_id = $1
-		  AND competencia = to_char(NOW() AT TIME ZONE 'UTC', 'YYYY-MM')
-		RETURNING total_emitidas
-	`, empresaID)
-
-	var total int
-	if err := row.Scan(&total); err != nil {
-		return 0, err
-	}
-	return total, nil
 }
 
 // GetEmpresaBillingInfo returns the trial status and tipo for a given empresa.
@@ -224,6 +216,28 @@ func (r *Repository) GetEmpresaBillingInfo(ctx context.Context, empresaID uuid.U
 		return nil, fmt.Errorf("GetEmpresaBillingInfo: %w", err)
 	}
 	return &info, nil
+}
+
+// FindStripeCustomer devolve o cliente do Stripe da empresa, ou "" quando ela
+// ainda não assinou. O id da empresa de um MEI é o mesmo nas duas tabelas; a
+// assinatura feita como MEI fica em meis e a feita como ME/EPP, em empresas.
+// Por isso a tabela do tipo atual vem primeiro e a outra só completa.
+func (r *Repository) FindStripeCustomer(ctx context.Context, empresaID uuid.UUID) (string, error) {
+	var cliente string
+	err := r.db.Pool().QueryRow(ctx, `
+		SELECT COALESCE(
+			CASE WHEN e.tipo <> 'MEI' THEN NULLIF(e.stripe_customer_id, '') END,
+			NULLIF(m.stripe_customer_id, ''),
+			NULLIF(e.stripe_customer_id, ''),
+			'')
+		FROM (SELECT $1::uuid AS id) alvo
+		LEFT JOIN empresas e ON e.id = alvo.id
+		LEFT JOIN meis     m ON m.id = alvo.id
+	`, empresaID).Scan(&cliente)
+	if err != nil {
+		return "", fmt.Errorf("FindStripeCustomer: %w", err)
+	}
+	return cliente, nil
 }
 
 // GetPlano returns the active plan for a given plan ID.
@@ -304,26 +318,40 @@ func slugToPlanoNome(slug string) string {
 	return ""
 }
 
-// FindStripePriceBySlug resolves a frontend plan slug to its current
-// stripe_price_id by querying the planos table. Returns "" if the slug is
-// unknown or the plan has no price (e.g. EPP placeholder).
-func (r *Repository) FindStripePriceBySlug(ctx context.Context, slug string) (string, string, error) {
+// FindPlanoBySlug busca na tabela planos o plano ativo que corresponde ao slug do
+// checkout. Devolve nil, sem erro, quando o slug não existe ou o plano não está no banco.
+func (r *Repository) FindPlanoBySlug(ctx context.Context, slug string) (*Plano, error) {
 	nome := slugToPlanoNome(slug)
 	if nome == "" {
-		return "", "", nil
+		return nil, nil
 	}
-	var priceID *string
+	var p Plano
 	err := r.db.Pool().QueryRow(ctx, `
-		SELECT stripe_price_id
+		SELECT id, nome, tipo_empresa, stripe_price_id
 		FROM planos
 		WHERE nome = $1 AND ativo = true
 		LIMIT 1
-	`, nome).Scan(&priceID)
+	`, nome).Scan(&p.ID, &p.Nome, &p.TipoEmpresa, &p.StripePriceID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
 	if err != nil {
-		return "", nome, fmt.Errorf("FindStripePriceBySlug(%s): %w", slug, err)
+		return nil, fmt.Errorf("FindPlanoBySlug(%s): %w", slug, err)
 	}
-	if priceID == nil {
-		return "", nome, nil
+	return &p, nil
+}
+
+// FindTipoEmpresa devolve o tipo atual da empresa (MEI, ME ou EPP). Quem migrou de
+// MEI para ME continua com a chave antiga, então o tipo vem sempre do cadastro. Sem
+// linha em empresas é o MEI antigo.
+func (r *Repository) FindTipoEmpresa(ctx context.Context, empresaID uuid.UUID) (string, error) {
+	var tipo string
+	err := r.db.Pool().QueryRow(ctx, `SELECT tipo FROM empresas WHERE id = $1`, empresaID).Scan(&tipo)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "MEI", nil
 	}
-	return *priceID, nome, nil
+	if err != nil {
+		return "", fmt.Errorf("FindTipoEmpresa: %w", err)
+	}
+	return tipo, nil
 }

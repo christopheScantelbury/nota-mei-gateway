@@ -18,6 +18,10 @@ var ErrNotFound = errors.New("recorrencia not found")
 // enviou ou perdeu na saída da AWS). A recorrência fica pendente até o reenvio.
 var ErrSemCertificado = errors.New("empresa sem certificado A1 válido")
 
+// ErrAssinaturaInativa indica que a assinatura da empresa não permite emitir agora. A
+// recorrência continua ativa e a nota sai quando a assinatura for regularizada.
+var ErrAssinaturaInativa = errors.New("assinatura inativa")
+
 // Recorrencia represents a row in the nota_recorrencias table.
 type Recorrencia struct {
 	ID             string          `json:"id"`
