@@ -100,7 +100,18 @@ const completarLinha = `
 // É uma instrução só, então pedidos ao mesmo tempo criam uma linha só (SCALE-01). O DO UPDATE
 // também faz o RETURNING devolver a linha que já existia.
 func (r *Repository) GetOrCreateEmissaoMensalEmpresa(ctx context.Context, empresaID uuid.UUID) (*EmissaoMensal, error) {
-	row := r.db.Pool().QueryRow(ctx, `
+	return LinhaDoMes(ctx, r.db.Pool(), empresaID)
+}
+
+// Consultas é o que o pool e a transação têm em comum.
+type Consultas interface {
+	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
+}
+
+// LinhaDoMes é GetOrCreateEmissaoMensalEmpresa para quem já tem uma transação aberta: a
+// linha fica travada até o fim dela.
+func LinhaDoMes(ctx context.Context, q Consultas, empresaID uuid.UUID) (*EmissaoMensal, error) {
+	row := q.QueryRow(ctx, `
 		WITH mes AS (
 			SELECT to_char(NOW() AT TIME ZONE 'UTC', 'YYYY-MM') AS atual
 		), upserted AS (

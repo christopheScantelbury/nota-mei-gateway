@@ -2,13 +2,12 @@ package nfse
 
 import (
 	"context"
-	"errors"
 	"fmt"
+	"slices"
 
 	"github.com/christopheScantelbury/nota-mei-gateway/api/internal/billing"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
-	"github.com/rs/zerolog/log"
 )
 
 // Cota do mês (#391). O limite é conferido em emissoes_mensais.total_emitidas, o mesmo
@@ -49,22 +48,17 @@ func (c cotaDoMes) conferir() error {
 // é do plano pago, que só conta na autorização. Quem sai do Trial no meio do mês tem o
 // contador refeito só com as autorizadas, e a que ainda espera conta depois.
 func (c cotaDoMes) tentativaJaContou() bool {
-	switch c.status {
-	case "canceled", "unpaid", "incomplete_expired", "paused":
-		return false
-	}
-	return c.trial
+	return c.trial && !slices.Contains(StatusDoFimDaAssinatura, c.status)
 }
 
-type consultas interface {
-	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
-}
+// StatusDoFimDaAssinatura são os status em que o Trial veio do fim de uma assinatura.
+var StatusDoFimDaAssinatura = []string{"canceled", "unpaid", "incomplete_expired", "paused"}
 
 // lerCota lê a linha do mês. Com travar, a linha fica presa até o fim da transação.
 //
 // São duas consultas de propósito: a segunda só roda com a linha já travada e, por
 // isso, enxerga o plano e as notas gravados por quem estava com ela antes.
-func lerCota(ctx context.Context, q consultas, linhaDoMes uuid.UUID, travar bool) (cotaDoMes, error) {
+func lerCota(ctx context.Context, q billing.Consultas, linhaDoMes uuid.UUID, travar bool) (cotaDoMes, error) {
 	var (
 		c         cotaDoMes
 		empresaID uuid.UUID
@@ -161,29 +155,34 @@ func (r *NotaRepository) AutorizarNaCota(ctx context.Context, notaID uuid.UUID, 
 		a.Mudou = true
 
 		// A nota pode ter sido gravada no mês anterior, com outro plano.
-		var linhaDoMes, linhaDaGravacao uuid.UUID
+		var (
+			empresaID       uuid.UUID
+			linhaDaGravacao *uuid.UUID
+		)
 		err = tx.QueryRow(ctx, `
-			SELECT em.id, COALESCE(gravacao.id, em.id)
+			SELECT n.empresa_id, gravacao.id
 			FROM notas_fiscais n
-			JOIN emissoes_mensais em ON em.empresa_id = n.empresa_id
-			 AND em.competencia = to_char(NOW() AT TIME ZONE 'UTC', 'YYYY-MM')
 			LEFT JOIN emissoes_mensais gravacao ON gravacao.empresa_id = n.empresa_id
 			 AND gravacao.competencia = to_char(n.created_at AT TIME ZONE 'UTC', 'YYYY-MM')
 			WHERE n.id = $1
-		`, notaID).Scan(&linhaDoMes, &linhaDaGravacao)
-		if errors.Is(err, pgx.ErrNoRows) {
-			log.Ctx(ctx).Warn().Str("nota_id", notaID.String()).Msg("nota autorizada sem linha do mês, não contou na cota")
-			return nil
-		}
+		`, notaID).Scan(&empresaID, &linhaDaGravacao)
 		if err != nil {
-			return err
+			return fmt.Errorf("ler o mês da nota: %w", err)
 		}
-		c, err := lerCota(ctx, tx, linhaDaGravacao, true)
+		// A autorização pode chegar antes da primeira emissão e da renovação do mês.
+		mes, err := billing.LinhaDoMes(ctx, tx, empresaID)
+		if err != nil {
+			return fmt.Errorf("linha do mês: %w", err)
+		}
+		if linhaDaGravacao == nil {
+			linhaDaGravacao = &mes.ID
+		}
+		c, err := lerCota(ctx, tx, *linhaDaGravacao, true)
 		if err != nil || c.tentativaJaContou() {
 			return err
 		}
 		a.Contou = true
-		a.Total, err = contarNota(ctx, tx, linhaDoMes)
+		a.Total, err = contarNota(ctx, tx, mes.ID)
 		return err
 	})
 	if err != nil {

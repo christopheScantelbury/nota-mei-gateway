@@ -10,6 +10,7 @@ import (
 
 	"github.com/christopheScantelbury/nota-mei-gateway/api/internal/billing"
 	"github.com/christopheScantelbury/nota-mei-gateway/api/internal/config"
+	"github.com/christopheScantelbury/nota-mei-gateway/api/internal/nfse"
 	"github.com/christopheScantelbury/nota-mei-gateway/api/pkg/email"
 	"github.com/christopheScantelbury/nota-mei-gateway/api/pkg/supabase"
 	"github.com/gofiber/fiber/v2"
@@ -159,6 +160,8 @@ func estaEmTrial(ctx context.Context, tx pgx.Tx, empresaID uuid.UUID) (bool, err
 // Ao sair do trial para um plano pago, o contador do mês passa a refletir só
 // as notas autorizadas — as tentativas do trial não podem comer a cota paga.
 // Só diminui o contador, nunca aumenta. Quem continua no trial fica como está.
+// A nota que já contou num mês anterior, quando foi gravada no Trial, não conta de
+// novo aqui: é a mesma regra da autorização (tentativaJaContou, em nfse).
 func recalcularCotaAposUpgrade(ctx context.Context, tx pgx.Tx, empresaID, planoID uuid.UUID) error {
 	var nome string
 	err := tx.QueryRow(ctx, `SELECT nome FROM planos WHERE id = $1`, planoID).Scan(&nome)
@@ -171,11 +174,19 @@ func recalcularCotaAposUpgrade(ctx context.Context, tx pgx.Tx, empresaID, planoI
 	var antes, depois int
 	err = tx.QueryRow(ctx, `
 		WITH autorizadas AS (
-			SELECT count(*)::int AS n FROM notas_fiscais
-			WHERE (empresa_id = $1 OR mei_id = $1)
-			  AND status IN ('AUTORIZADA', 'CANCELADA')
-			  AND to_char(COALESCE(emitida_em, created_at) AT TIME ZONE 'UTC', 'YYYY-MM')
+			SELECT count(*)::int AS n FROM notas_fiscais nf
+			WHERE (nf.empresa_id = $1 OR nf.mei_id = $1)
+			  AND nf.status IN ('AUTORIZADA', 'CANCELADA')
+			  AND to_char(COALESCE(nf.emitida_em, nf.created_at) AT TIME ZONE 'UTC', 'YYYY-MM')
 			      = to_char(NOW() AT TIME ZONE 'UTC', 'YYYY-MM')
+			  AND NOT EXISTS (
+				SELECT 1 FROM emissoes_mensais gravacao LEFT JOIN planos p ON p.id = gravacao.plano_id
+				WHERE gravacao.empresa_id = $1
+				  AND gravacao.competencia = to_char(nf.created_at AT TIME ZONE 'UTC', 'YYYY-MM')
+				  AND gravacao.competencia < to_char(NOW() AT TIME ZONE 'UTC', 'YYYY-MM')
+				  AND COALESCE(p.nome, 'Trial') ILIKE 'Trial%'
+				  AND COALESCE(gravacao.stripe_subscription_status, '') <> ALL($2)
+			  )
 		), antes AS (
 			SELECT id, total_emitidas FROM emissoes_mensais
 			WHERE empresa_id = $1 AND competencia = to_char(NOW() AT TIME ZONE 'UTC', 'YYYY-MM')
@@ -186,7 +197,7 @@ func recalcularCotaAposUpgrade(ctx context.Context, tx pgx.Tx, empresaID, planoI
 		  FROM antes
 		 WHERE em.id = antes.id
 		RETURNING antes.total_emitidas, em.total_emitidas
-	`, empresaID).Scan(&antes, &depois)
+	`, empresaID, nfse.StatusDoFimDaAssinatura).Scan(&antes, &depois)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil
 	}

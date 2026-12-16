@@ -481,6 +481,101 @@ func TestLimite_AutorizadaNoMesSeguinte(t *testing.T) {
 	}
 }
 
+// pendenteNaVirada deixa a empresa no plano pago com uma nota sem resposta da Receita,
+// vira o mês e devolve a linha que o mês novo deve herdar.
+func (c *cenarioLimite) pendenteNaVirada() linhaDoMes {
+	c.t.Helper()
+	c.noPlano(planoPago, 5)
+	executar(c.t, c.db, `
+		UPDATE emissoes_mensais SET stripe_subscription_id = 'sub_limite', stripe_subscription_item_id = 'si_1'
+		WHERE empresa_id = $1`, c.empresa.id)
+	c.exigirEmissao(receitaSemResposta, http.StatusAccepted, 0)
+	c.mudarDeMes()
+	herdada := linhaDoMes{plano: planoPago, assinatura: "sub_limite", status: "active", item: "si_1"}
+	if c.mei {
+		herdada.mei = c.empresa.id.String()
+	}
+	return herdada
+}
+
+// A resposta da Receita pode chegar antes da primeira emissão e da renovação do mês.
+func TestLimite_AutorizadaAntesDaLinhaDoMes(t *testing.T) {
+	for _, tipo := range tiposDoLimite {
+		t.Run(tipo, func(t *testing.T) {
+			c := novoCenarioLimite(t, tipo, nil)
+			linha := c.pendenteNaVirada()
+
+			c.consultarProtocolo()
+			linha.emitidas = 1
+			c.exigirMes(c.empresa, linha)
+			c.renovar()
+			c.exigirMes(c.empresa, linha)
+			c.exigirEmissao(receitaAutoriza, http.StatusCreated, 2)
+			if n := contar(t, c.db, `SELECT SUM(total_emitidas) FROM emissoes_mensais WHERE empresa_id = $1`, c.empresa.id); n != 2 {
+				t.Fatalf("as 2 notas contaram %d vezes nos dois meses", n)
+			}
+		})
+	}
+}
+
+// O worker, a renovação e as primeiras emissões do mês disputam a criação da linha.
+func TestLimite_AutorizadaJuntoComAViradaDoMes(t *testing.T) {
+	for _, tipo := range tiposDoLimite {
+		t.Run(tipo, func(t *testing.T) {
+			c := novoCenarioLimite(t, tipo, nil)
+			linha := c.pendenteNaVirada()
+			c.modo.Store(receitaAutoriza)
+
+			renovacao, emissoes := make(chan error, 1), make(chan map[int]int, 1)
+			go func() {
+				_, err := billing.NewRepository(c.db).RenewMonth(context.Background(), mesAtual())
+				renovacao <- err
+			}()
+			go func() { emissoes <- c.emitirJuntos(3, "") }()
+			c.consultarProtocolo()
+
+			if err := <-renovacao; err != nil {
+				t.Errorf("RenewMonth: %v", err)
+			}
+			if got := <-emissoes; got[http.StatusCreated] != 3 {
+				t.Errorf("status = %v, quero 3 notas", got)
+			}
+			linha.emitidas = 4
+			c.exigirMes(c.empresa, linha)
+		})
+	}
+}
+
+// Ao assinar, o mês começa só com as autorizadas que ainda não tinham contado em outro mês.
+func TestLimite_AssinaDepoisDeAutorizarNotaDoMesAnterior(t *testing.T) {
+	for _, tc := range []struct {
+		antes string
+		quer  int
+	}{
+		{"Trial A Teste Limite", 0},
+		{"Pago A Teste Limite", 1},
+	} {
+		for _, tipo := range tiposDoLimite {
+			t.Run(tc.antes+" "+tipo, func(t *testing.T) {
+				c := novoCenarioLimite(t, tipo, nil)
+				c.noPlano(tc.antes, 5)
+				c.exigirEmissao(receitaSemResposta, http.StatusAccepted, 1-tc.quer)
+				c.mudarDeMes()
+				c.noPlano("Trial B Teste Limite", 5)
+				c.consultarProtocolo()
+				c.exigirEmissao(receitaRejeita, http.StatusUnprocessableEntity, tc.quer+1)
+
+				// O plano pago de antes sai do catálogo para o preço achar só o novo.
+				executar(t, c.db, `UPDATE planos SET stripe_price_id = NULL WHERE nome LIKE '%A Teste Limite'`)
+				c.criarPlano(planoPago, 3)
+				c.assinaturaMudou("customer.subscription.created", "active")
+				c.exigirTotal("ao assinar", tc.quer)
+				c.exigirEmissao(receitaAutoriza, http.StatusCreated, tc.quer+1)
+			})
+		}
+	}
+}
+
 // semGravarAutorizacao faz o banco recusar a autorização enquanto fn roda.
 func (c *cenarioLimite) semGravarAutorizacao(fn func()) {
 	c.t.Helper()

@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/christopheScantelbury/nota-mei-gateway/api/internal/billing"
 	"github.com/christopheScantelbury/nota-mei-gateway/api/pkg/supabase"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -171,7 +172,7 @@ func (r *NotaRepository) carregarCriada(ctx context.Context, id uuid.UUID, in Cr
 	return r.FindByIDForEmpresa(ctx, id, in.empresa())
 }
 
-func inserirNota(ctx context.Context, q consultas, in CreateNotaInput) (uuid.UUID, error) {
+func inserirNota(ctx context.Context, q billing.Consultas, in CreateNotaInput) (uuid.UUID, error) {
 	var meiIDParam interface{}
 	if in.MeiID != uuid.Nil {
 		meiIDParam = in.MeiID
