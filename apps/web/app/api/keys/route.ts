@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { createClient } from '@/lib/supabase/server'
+import { empresaDoCadastro, responderRecusa } from '@/lib/empresa-da-acao'
 
 function randomHex(bytes: number): string {
   const arr = new Uint8Array(bytes)
@@ -19,21 +20,17 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
   const { data: { session } } = await supabase.auth.getSession()
   if (!session) return NextResponse.json({ error: 'UNAUTHORIZED' }, { status: 401 })
 
-  // Resolve empresa_id — required by RLS and NOT NULL constraint
-  const { data: empresa, error: empresaErr } = await supabase
-    .from('empresas')
-    .select('id')
-    .eq('user_id', session.user.id)
-    .limit(1)
-    .maybeSingle()
+  let body: { label?: string; env?: 'live' | 'test'; empresa_id?: unknown }
+  try { body = (await request.json()) ?? {} } catch { body = {} }
 
-  let body: { label?: string; env?: 'live' | 'test' }
-  try { body = await request.json() } catch { body = {} }
+  // A chave emite pela empresa em que foi criada: vale a que a tela mostrou (#372).
+  const escolha = await empresaDoCadastro(supabase, session.user.id, body.empresa_id)
+  const semEmpresa = 'recusa' in escolha && escolha.recusa.error === 'NO_EMPRESA'
 
   // Conta de desenvolvedor (/cadastro/dev): sem empresa. Só pode ter chaves
   // sk_test_ (sandbox), vinculadas ao user_id — RLS api_keys_insert_own_dev.
   // Antes caía no 404 "Empresa não encontrada" e o dev não conseguia criar chave.
-  if (!empresa && !empresaErr && session.user.user_metadata?.is_dev_account === true) {
+  if (semEmpresa && session.user.user_metadata?.is_dev_account === true) {
     const rawKey = `sk_test_${randomHex(32)}`
     const { error } = await supabase.from('api_keys').insert({
       user_id:    session.user.id,
@@ -48,12 +45,13 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
     return NextResponse.json({ key: rawKey, prefix: 'sk_test_' }, { status: 201 })
   }
 
-  if (empresaErr || !empresa) {
+  if (semEmpresa) {
     return NextResponse.json(
       { error: 'NOT_FOUND', message: 'Empresa não encontrada para este usuário.' },
       { status: 404 },
     )
   }
+  if ('recusa' in escolha) return responderRecusa(escolha.recusa)
 
   const env    = body.env === 'test' ? 'test' : 'live'
   const rawHex = randomHex(32)
@@ -64,7 +62,7 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
   const { error } = await supabase
     .from('api_keys')
     .insert({
-      empresa_id: empresa.id,
+      empresa_id: escolha.empresaId,
       key_hash:   hash,
       key_prefix: prefix,
       label:      body.label?.trim() || null,

@@ -14,6 +14,7 @@ import type { ClienteAutocomplete } from '@/lib/types-cliente'
 
 interface Recorrencia {
   id:                     string
+  empresa_id?:            string | null
   nome:                   string
   ativo:                  boolean
   dia_vencimento:         number
@@ -27,7 +28,7 @@ interface Recorrencia {
 
 interface Props {
   existing?: Recorrencia | null
-  empresa?: EmpresaDaTela // onde a automação nova entra
+  empresa?: EmpresaDaTela // a da tela, onde a automação nova entra
   onClose:  () => void
   onSaved:  (rec: Recorrencia) => void
 }
@@ -258,7 +259,7 @@ export default function RecorrenciaModal({ existing, empresa, onClose, onSaved }
           <section className="rounded-xl border border-navy-600 bg-navy-900/40 p-4 space-y-3">
             <h3 className="text-xs font-semibold text-text-2 uppercase tracking-wider">👤 Tomador</h3>
 
-            <ClienteCombobox onSelect={aplicarCliente} />
+            <ClienteCombobox onSelect={aplicarCliente} empresaId={existing?.empresa_id ?? empresa?.id} />
 
             <div className="flex gap-2">
               {(['PJ', 'PF'] as const).map(t => (

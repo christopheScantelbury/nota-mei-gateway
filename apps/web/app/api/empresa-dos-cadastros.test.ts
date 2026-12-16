@@ -2,7 +2,8 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { NextRequest } from 'next/server'
 
-// #347 — cliente, link e automação são criados na empresa que a tela mostrou.
+// #347, #372 — cliente, link, automação e chave de API são criados na empresa que a
+// tela mostrou.
 // Dados fictícios.
 const USER = '00000000-0000-4000-8000-00000000000a'
 const EMP_A = '00000000-0000-4000-8000-0000000000a1'
@@ -13,6 +14,7 @@ type Linha = Record<string, unknown>
 let db: Record<string, Linha[]> = {}
 let gravados: { tabela: string; linha: Linha }[] = []
 let erroNaLista = false
+let dados: Linha = {}
 
 function consulta(tabela: string) {
   let rs = [...(db[tabela] ?? [])]
@@ -21,7 +23,12 @@ function consulta(tabela: string) {
     select: () => q,
     eq: (col: string, val: unknown) => { rs = rs.filter(l => l[col] === val); return q },
     order: () => q,
+    limit: () => q,
     returns: () => q,
+    update: (linha: Linha) => {
+      gravados.push({ tabela, linha })
+      return q
+    },
     insert: (linha: Linha) => {
       gravados.push({ tabela, linha })
       rs = [{ id: `${tabela}-1`, ...linha }]
@@ -37,7 +44,7 @@ function consulta(tabela: string) {
 
 vi.mock('@/lib/supabase/server', () => ({
   createClient: async () => ({
-    auth: { getSession: async () => ({ data: { session: { user: { id: USER } } } }) },
+    auth: { getSession: async () => ({ data: { session: { user: { id: USER, user_metadata: dados } } } }) },
     from: consulta,
   }),
 }))
@@ -45,6 +52,8 @@ vi.mock('@/lib/supabase/server', () => ({
 import { POST as CRIAR_CLIENTE } from './clientes/route'
 import { POST as CRIAR_LINK } from './emissao-links/route'
 import { POST as CRIAR_AUTOMACAO } from './recorrencias/route'
+import { POST as CRIAR_CHAVE } from './keys/route'
+import { PATCH as EDITAR_CLIENTE } from './clientes/[id]/route'
 
 const SERVICO = { codigo_nbs: '01.01.01.10', discriminacao: 'Suporte mensal', valor: 100 }
 const TOMADOR = { tipo: 'PJ', documento: '11222333000181', razao_social: 'Cliente Exemplo' }
@@ -56,6 +65,7 @@ const CADASTROS = [
     nome: 'automação', tabela: 'nota_recorrencias', rota: CRIAR_AUTOMACAO,
     body: { nome: 'Mensal', dia_vencimento: 5, proxima_emissao: '2027-01-05', servico: SERVICO, tomador: TOMADOR },
   },
+  { nome: 'chave de API', tabela: 'api_keys', rota: CRIAR_CHAVE, body: { label: 'ERP' }, semEmpresa: [404, 'NOT_FOUND'] },
 ]
 
 const criar = (rota: typeof CRIAR_CLIENTE, body: Linha) =>
@@ -68,6 +78,7 @@ function contaCom(...ids: string[]) {
 beforeEach(() => {
   gravados = []
   erroNaLista = false
+  dados = {}
   db = {
     nota_templates: [{ id: 't-1', nome: 'Modelo', servico: SERVICO, tomador: TOMADOR }],
     nota_recorrencias: [],
@@ -75,7 +86,7 @@ beforeEach(() => {
   }
 })
 
-describe.each(CADASTROS)('criar $nome — empresa da tela (#347)', ({ tabela, rota, body }) => {
+describe.each(CADASTROS)('criar $nome — empresa da tela (#347)', ({ tabela, rota, body, semEmpresa = [400, 'NO_EMPRESA'] }) => {
   it('duas abas: grava na empresa que a tela mostrou, mesmo com outra ativa', async () => {
     contaCom(EMP_A, EMP_B)
     const res = await criar(rota, { ...body, empresa_id: EMP_B })
@@ -119,8 +130,7 @@ describe.each(CADASTROS)('criar $nome — empresa da tela (#347)', ({ tabela, ro
   it('MEI antigo, sem linha em empresas: continua com a mesma resposta', async () => {
     contaCom()
     const res = await criar(rota, body)
-    expect(res.status).toBe(400)
-    expect((await res.json()).error).toBe('NO_EMPRESA')
+    expect([res.status, (await res.json()).error]).toEqual(semEmpresa)
     expect(gravados).toHaveLength(0)
   })
 
@@ -128,6 +138,48 @@ describe.each(CADASTROS)('criar $nome — empresa da tela (#347)', ({ tabela, ro
     erroNaLista = true
     const res = await criar(rota, { ...body, empresa_id: EMP_A })
     expect(res.status).toBe(503)
+    expect(gravados).toHaveLength(0)
+  })
+})
+
+describe('chave de API (#372)', () => {
+  it('conta de desenvolvedor, sem empresa: só chave de teste, no nome do usuário', async () => {
+    contaCom()
+    dados = { is_dev_account: true }
+    const res = await criar(CRIAR_CHAVE, { label: 'Teste', env: 'live' })
+    expect(res.status).toBe(201)
+    expect((await res.json()).key).toMatch(/^sk_test_/)
+    expect(gravados[0].linha).toMatchObject({ user_id: USER, empresa_id: null, key_prefix: 'sk_test_' })
+  })
+})
+
+describe('o cadastro de cliente grava só os campos dele (#372)', () => {
+  const DE_FORA = {
+    id: 'outro', empresa_id: EMP_B, total_emitido_brl: 999, total_notas: 99, ativo: false, arquivado_em: '2026-01-01',
+    ultima_emissao_em: '2026-01-01', created_at: '2020-01-01', campo_que_nao_existe: 1,
+  }
+  beforeEach(() => contaCom(EMP_A, EMP_B))
+
+  it('criar: a empresa é a que o servidor conferiu, e o resto fica de fora', async () => {
+    expect((await criar(CRIAR_CLIENTE, { ...TOMADOR, tags: [' vip '], ...DE_FORA })).status).toBe(201)
+    expect(gravados[0].linha).toEqual({ ...TOMADOR, tags: ['vip'], empresa_id: EMP_B })
+  })
+
+  const editar = (body: Linha) => {
+    db.clientes = [{ id: 'c-1', empresa_id: EMP_A }]
+    return EDITAR_CLIENTE(
+      new NextRequest('http://localhost/api/clientes/c-1', { method: 'PATCH', body: JSON.stringify(body) }),
+      { params: Promise.resolve({ id: 'c-1' }) },
+    )
+  }
+
+  it('editar: grava o campo do cadastro e deixa o resto de fora', async () => {
+    expect((await editar({ telefone: ' 11999990000 ', email: '', ...DE_FORA })).status).toBe(200)
+    expect(gravados[0].linha).toEqual({ telefone: '11999990000', email: null })
+  })
+
+  it('editar só com campos de fora: recusa e não grava', async () => {
+    expect((await editar(DE_FORA)).status).toBe(422)
     expect(gravados).toHaveLength(0)
   })
 })

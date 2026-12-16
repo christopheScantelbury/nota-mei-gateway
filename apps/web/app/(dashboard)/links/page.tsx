@@ -18,7 +18,7 @@ export default async function LinksPage() {
   if (!plano) return <PlanoIndisponivel />
 
   // Carrega links — depois enriquecemos com nomes em queries separadas
-  const { data: rawLinks } = await supabase
+  let query = supabase
     .from('emissao_links')
     .select(`
       id, token, nome, template_id, recorrencia_id,
@@ -26,6 +26,8 @@ export default async function LinksPage() {
       ativo, revogado_em, created_at
     `)
     .order('created_at', { ascending: false })
+  if (empresa.id) query = query.eq('empresa_id', empresa.id)
+  const { data: rawLinks } = await query
     .returns<{
       id: string; token: string; nome: string;
       template_id: string | null; recorrencia_id: string | null;

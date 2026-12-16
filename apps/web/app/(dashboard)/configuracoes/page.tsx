@@ -55,13 +55,16 @@ export default async function ConfiguracoesPage() {
     (empresaResult.data?.tipo as 'MEI' | 'ME' | 'EPP') ?? 'MEI'
   const isMei = empresaTipo === 'MEI'
 
-  // RLS on api_keys filters by empresa_id (ME/EPP) or mei_id (MEI legacy) — no explicit filter needed
-  const keysResult = await supabase
+  // A RLS limita às chaves da conta; o filtro, às da empresa ativa (#372). As da
+  // conta de desenvolvedor, sem empresa, continuam valendo e aparecem em todas.
+  let chaves = supabase
     .from('api_keys')
-    .select('id, key_prefix, label, created_at')
+    .select('id, empresa_id, key_prefix, label, created_at')
     .is('revoked_at', null)
     .order('created_at', { ascending: false })
-    .returns<{ id: string; key_prefix: string; label: string | null; created_at: string }[]>()
+  if (empresa.id) chaves = chaves.or(`empresa_id.eq.${empresa.id},empresa_id.is.null`)
+  const keysResult = await chaves
+    .returns<{ id: string; empresa_id: string | null; key_prefix: string; label: string | null; created_at: string }[]>()
 
   // Plan tier pra gating das abas API.
   const plano = await planoDaEmpresa(supabase, { id: empresa.id, userId: user.id })
@@ -79,6 +82,7 @@ export default async function ConfiguracoesPage() {
 
       <ConfiguracoesTabs
         mei={profileData}
+        empresa={empresa}
         apiKeys={keysResult.data ?? []}
         empresaTipo={empresaTipo}
         planTier={plano ? plano.tier : null}

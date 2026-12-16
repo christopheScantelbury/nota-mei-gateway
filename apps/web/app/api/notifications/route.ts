@@ -1,5 +1,7 @@
 import { NextResponse } from 'next/server'
 import { createClient } from '@/lib/supabase/server'
+import { empresasDaConta } from '@/lib/empresa'
+import { planoDaEmpresa } from '@/lib/plano-da-empresa'
 
 export type Notification = {
   id: string
@@ -10,36 +12,34 @@ export type Notification = {
   createdAt: string
 }
 
-function currentCompetencia() {
-  const now = new Date()
-  return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`
-}
-
+/** Avisos da empresa ativa no painel (#372). */
 export async function GET(): Promise<NextResponse> {
   const supabase = await createClient()
   const { data: { session } } = await supabase.auth.getSession()
   if (!session) return NextResponse.json({ error: 'UNAUTHORIZED' }, { status: 401 })
 
-  const competencia = currentCompetencia()
+  const userId = session.user.id
+  const { ids, ativaId, falhou } = await empresasDaConta(supabase, userId)
+  // Sem saber a empresa, não há aviso certo para dar.
+  if (falhou || (ids.length > 1 && !ativaId)) return NextResponse.json({ notifications: [] })
 
-  const [meiResult, emissaoResult, recentNotasResult] = await Promise.all([
-    supabase
-      .from('meis')
-      .select('cert_valid_until')
-      .eq('id', session.user.id)
-      .single<{ cert_valid_until: string | null }>(),
+  const dono: [string, string] = ativaId ? ['empresa_id', ativaId] : ['mei_id', userId]
+  const validade = (tabela: 'meis' | 'empresas', id: string) => supabase
+    .from(tabela)
+    .select('cert_valid_until')
+    .eq('id', id)
+    .maybeSingle<{ cert_valid_until: string | null }>()
 
-    supabase
-      .from('emissoes_mensais')
-      .select('total_emitidas, planos(emissoes_limite)')
-      .eq('mei_id', session.user.id)
-      .eq('competencia', competencia)
-      .single<{ total_emitidas: number; planos: { emissoes_limite: number } | null }>(),
-
+  // O envio do certificado grava a validade do MEI em meis e a da ME e EPP em empresas.
+  const ehMei = !ativaId || ativaId === userId
+  const [certMei, certEmpresa, plano, recentNotasResult] = await Promise.all([
+    ehMei ? validade('meis', userId) : null,
+    ativaId ? validade('empresas', ativaId) : null,
+    planoDaEmpresa(supabase, { id: ativaId, userId }),
     supabase
       .from('notas_fiscais')
       .select('id, status, tomador_nome, created_at')
-      .eq('mei_id', session.user.id)
+      .eq(...dono)
       .in('status', ['AUTORIZADA', 'REJEITADA'])
       .gte('created_at', new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString())
       .order('created_at', { ascending: false })
@@ -47,16 +47,20 @@ export async function GET(): Promise<NextResponse> {
       .returns<{ id: string; status: string; tomador_nome: string | null; created_at: string }[]>(),
   ])
 
+  // O sino guarda no navegador os avisos dispensados. Com várias empresas, o de uma
+  // não pode esconder o da outra.
+  const daEmpresa = (id: string) => (ids.length > 1 ? `${id}_${ativaId}` : id)
+
   const notifications: Notification[] = []
   const now = new Date()
 
   // Cert expiry alerts
-  const certUntil = meiResult.data?.cert_valid_until
+  const certUntil = certMei?.data?.cert_valid_until ?? certEmpresa?.data?.cert_valid_until
   if (certUntil) {
     const daysLeft = Math.ceil((new Date(certUntil).getTime() - now.getTime()) / 86400000)
     if (daysLeft <= 0) {
       notifications.push({
-        id: 'cert_expired',
+        id: daEmpresa('cert_expired'),
         type: 'cert_expiring',
         title: 'Certificado A1 expirado',
         body: 'Seu certificado expirou. Renove agora para continuar emitindo notas.',
@@ -65,7 +69,7 @@ export async function GET(): Promise<NextResponse> {
       })
     } else if (daysLeft <= 30) {
       notifications.push({
-        id: `cert_expiring_${daysLeft}`,
+        id: daEmpresa(`cert_expiring_${daysLeft}`),
         type: 'cert_expiring',
         title: `Certificado vence em ${daysLeft} dia${daysLeft !== 1 ? 's' : ''}`,
         body: 'Renove antes do prazo para evitar interrupção nas emissões.',
@@ -75,14 +79,14 @@ export async function GET(): Promise<NextResponse> {
     }
   }
 
-  // Plan usage alerts
-  const totalEmitidas = emissaoResult.data?.total_emitidas ?? 0
-  const limite = emissaoResult.data?.planos?.emissoes_limite ?? 5
+  // Plan usage alerts. Consulta que falhou não vira aviso de limite.
+  const totalEmitidas = plano?.emitidas ?? 0
+  const limite = plano?.limite ?? 0
   const pct = limite > 0 ? (totalEmitidas / limite) * 100 : 0
 
   if (pct >= 100) {
     notifications.push({
-      id: 'plan_100',
+      id: daEmpresa('plan_100'),
       type: 'plan_limit_100',
       title: 'Limite do plano atingido',
       body: `${totalEmitidas} de ${limite} emissões utilizadas. Faça upgrade para continuar.`,
@@ -91,7 +95,7 @@ export async function GET(): Promise<NextResponse> {
     })
   } else if (pct >= 80) {
     notifications.push({
-      id: 'plan_80',
+      id: daEmpresa('plan_80'),
       type: 'plan_limit_80',
       title: '80% do limite utilizado',
       body: `${totalEmitidas} de ${limite} emissões este mês. Considere fazer upgrade.`,

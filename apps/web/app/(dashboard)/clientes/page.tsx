@@ -35,6 +35,7 @@ export default async function ClientesPage(
     .order('ultima_emissao_em', { ascending: false, nullsFirst: false })
     .order('razao_social', { ascending: true })
     .limit(50)
+  if (empresa.id) query = query.eq('empresa_id', empresa.id)
 
   if (q) {
     const numeric = q.replace(/\D/g, '')
@@ -49,13 +50,14 @@ export default async function ClientesPage(
   const { data: clientes, count } = await query.returns<Cliente[]>()
 
   // Distinct tags pra filtro (best-effort — ignora se falhar)
-  const { data: allTagged } = await supabase
+  let comTags = supabase
     .from('clientes')
     .select('tags')
     .eq('ativo', true)
     .not('tags', 'eq', '{}')
     .limit(200)
-    .returns<{ tags: string[] }[]>()
+  if (empresa.id) comTags = comTags.eq('empresa_id', empresa.id)
+  const { data: allTagged } = await comTags.returns<{ tags: string[] }[]>()
 
   const allTags = Array.from(new Set((allTagged ?? []).flatMap((r) => r.tags))).sort()
 
@@ -69,6 +71,7 @@ export default async function ClientesPage(
       requiredPlan="Starter"
     >
       <ClientesList
+        empresa={empresa}
         initial={clientes ?? []}
         total={count ?? 0}
         planName={plano.nome}

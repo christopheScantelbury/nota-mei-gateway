@@ -1102,6 +1102,7 @@ export default function NovaNota() {
             <ClienteCombobox
               onSelect={aplicarCliente}
               locked={!podeUsarClientes}
+              empresaId={empresaId}
             />
           )}
 

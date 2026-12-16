@@ -20,12 +20,13 @@ export default async function RecorrenciasPage() {
   const plano = await planoDaEmpresa(supabase, { id: empresa.id, userId: user.id })
   if (!plano) return <PlanoIndisponivel />
 
-  // Carrega automações diretamente do Supabase (RLS filtra)
-  const { data: rows } = await supabase
+  // As antigas, sem empresa gravada, são da conta toda e aparecem em todas (#372).
+  let query = supabase
     .from('nota_recorrencias')
     .select('*')
     .order('created_at', { ascending: false })
-    .returns<RecorrenciaRow[]>()
+  if (empresa.id) query = query.or(`empresa_id.eq.${empresa.id},empresa_id.is.null`)
+  const { data: rows } = await query.returns<RecorrenciaRow[]>()
 
   return (
     <PlanGate
