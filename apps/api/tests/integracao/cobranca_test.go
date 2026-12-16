@@ -55,13 +55,15 @@ type cenarioCobranca struct {
 	*cenario
 	emails chan emailEnviado
 
-	mu      sync.Mutex
-	pedidos []pedidoStripe
+	mu          sync.Mutex
+	pedidos     []pedidoStripe // só o que cria algo no Stripe; consulta não entra
+	assinaturas map[string]assinaturaStripe
+	stripeFora  bool // as consultas respondem 500
 }
 
 func novoCenarioCobranca(t *testing.T) *cenarioCobranca {
 	t.Helper()
-	c := &cenarioCobranca{cenario: novoCenario(t), emails: make(chan emailEnviado, 5)}
+	c := &cenarioCobranca{cenario: novoCenario(t), emails: make(chan emailEnviado, 5), assinaturas: map[string]assinaturaStripe{}}
 
 	limparPlano := func() {
 		executar(t, c.db, `UPDATE emissoes_mensais SET plano_id = NULL WHERE plano_id IN (SELECT id FROM planos WHERE preco_mensal_brl = $1)`, valorTesteCobranca)
@@ -75,6 +77,10 @@ func novoCenarioCobranca(t *testing.T) *cenarioCobranca {
 	stripeFalso := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		bruto, _ := io.ReadAll(r.Body)
 		campos, _ := url.ParseQuery(string(bruto))
+		if r.Method == http.MethodGet {
+			c.consultarStripe(w, r)
+			return
+		}
 		c.mu.Lock()
 		c.pedidos = append(c.pedidos, pedidoStripe{caminho: r.URL.Path, campos: campos})
 		c.mu.Unlock()
@@ -160,6 +166,7 @@ func (c *cenarioCobranca) assinar(e empresaTeste, mei bool, assinatura string, c
 		VALUES ($1, $2, to_char(NOW() AT TIME ZONE 'UTC', 'YYYY-MM'), $3, 'active',
 		        CASE WHEN $4 THEN (SELECT id FROM planos WHERE stripe_price_id = $5) END)
 	`, meiID, e.id, assinatura, comPlano, precoTesteCobranca)
+	c.noStripe(assinaturaStripe{id: assinatura, status: "active", dados: map[string]string{"empresa_id": e.id.String()}})
 }
 
 func (c *cenarioCobranca) pedidoUnico() pedidoStripe {
@@ -175,6 +182,7 @@ func (c *cenarioCobranca) pedidoUnico() pedidoStripe {
 // recusar simula o aviso do Stripe de pagamento recusado.
 func (c *cenarioCobranca) recusar(assinatura string) {
 	c.t.Helper()
+	c.mudarStatus(assinatura, "past_due")
 	c.avisar("invoice.payment_failed", fmt.Sprintf(`{"id":"in_1","object":"invoice","amount_due":123450,
 		"parent":{"type":"subscription_details","subscription_details":{"subscription":%q}}}`, assinatura))
 }
@@ -182,8 +190,22 @@ func (c *cenarioCobranca) recusar(assinatura string) {
 // avisar entrega ao webhook um evento assinado, como o Stripe faz.
 func (c *cenarioCobranca) avisar(tipo, objeto string) {
 	c.t.Helper()
-	corpo := fmt.Sprintf(`{"id":"evt_teste_%s","object":"event","type":%q,"api_version":"2026-03-25.dahlia",
-		"data":{"object":%s}}`, uuid.NewString(), tipo, objeto)
+	if status := c.entregar(tipo, objeto); status != http.StatusOK {
+		c.t.Fatalf("webhook respondeu %d", status)
+	}
+}
+
+// entregar é o avisar que devolve o status da resposta em vez de exigir 200.
+func (c *cenarioCobranca) entregar(tipo, objeto string) int {
+	c.t.Helper()
+	return c.entregarEvento("evt_teste_"+uuid.NewString(), tipo, objeto)
+}
+
+// entregarEvento é o entregar com o id do evento, para repetir a entrega.
+func (c *cenarioCobranca) entregarEvento(id, tipo, objeto string) int {
+	c.t.Helper()
+	corpo := fmt.Sprintf(`{"id":%q,"object":"event","type":%q,"api_version":"2026-03-25.dahlia",
+		"data":{"object":%s}}`, id, tipo, objeto)
 	assinado := webhook.GenerateTestSignedPayload(&webhook.UnsignedPayload{Payload: []byte(corpo), Secret: segredoWebhook})
 	req := httptest.NewRequest(http.MethodPost, "/v1/webhooks/stripe", strings.NewReader(corpo))
 	req.Header.Set("Stripe-Signature", assinado.Header)
@@ -192,9 +214,7 @@ func (c *cenarioCobranca) avisar(tipo, objeto string) {
 		c.t.Fatal(err)
 	}
 	_ = resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		c.t.Fatalf("webhook respondeu %d", resp.StatusCode)
-	}
+	return resp.StatusCode
 }
 
 func (c *cenarioCobranca) proximoEmail() emailEnviado {
@@ -438,13 +458,10 @@ func TestCheckout_AssinaturaPagaAtivaOPlano(t *testing.T) {
 				t.Errorf("plano_id da assinatura = %q, quero %s", daAssinatura["plano_id"], plano)
 			}
 
-			// Sem os itens, o plano só pode vir dos dados que o checkout enviou.
-			dados, err := json.Marshal(daAssinatura)
-			if err != nil {
-				t.Fatal(err)
-			}
-			c.avisar("customer.subscription.created", fmt.Sprintf(
-				`{"id":"sub_nova","object":"subscription","status":"active","items":{"object":"list","data":[]},"metadata":%s}`, dados))
+			// Sem o preço, o plano só pode vir dos dados que o checkout enviou.
+			nova := assinaturaStripe{id: "sub_nova", status: "active", dados: daAssinatura}
+			c.noStripe(nova)
+			c.avisar("customer.subscription.created", nova.json())
 			if n := contar(t, c.db, `
 				SELECT COUNT(*) FROM emissoes_mensais
 				WHERE empresa_id = $1 AND plano_id = $2
