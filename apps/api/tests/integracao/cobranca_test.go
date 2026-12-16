@@ -59,6 +59,8 @@ type cenarioCobranca struct {
 	pedidos     []pedidoStripe // só o que cria algo no Stripe; consulta não entra
 	assinaturas map[string]assinaturaStripe
 	stripeFora  bool // as consultas respondem 500
+
+	depoisDaConsulta func(*http.Request) // segura a resposta já pronta; nil = não segura
 }
 
 func novoCenarioCobranca(t *testing.T) *cenarioCobranca {
@@ -79,6 +81,9 @@ func novoCenarioCobranca(t *testing.T) *cenarioCobranca {
 		campos, _ := url.ParseQuery(string(bruto))
 		if r.Method == http.MethodGet {
 			c.consultarStripe(w, r)
+			if c.depoisDaConsulta != nil {
+				c.depoisDaConsulta(r)
+			}
 			return
 		}
 		c.mu.Lock()
@@ -109,8 +114,9 @@ func novoCenarioCobranca(t *testing.T) *cenarioCobranca {
 		email.New("", "", "", "", "Teste <teste@example.com>").WithRelay(correio.URL, "segredo-de-teste"), zerolog.Nop())
 
 	app := fiber.New()
-	app.Post("/v1/webhooks/stripe", handler.NewStripeWebhookHandler(segredoWebhook, c.db).
-		WithEmailService(servico).WithSiteURL(siteTeste).Handle)
+	stripeWH := handler.NewStripeWebhookHandler(segredoWebhook, c.db).WithEmailService(servico).WithSiteURL(siteTeste)
+	app.Post("/v1/webhooks/stripe", stripeWH.Handle)
+	c.rotaDoAdmin(app, stripeWH)
 	cobranca := handler.NewBillingHandler(nil, billing.NewRepository(c.db), "", reservaBasic, reservaPro, "", siteTeste)
 	v1 := app.Group("/v1", auth.Middleware(auth.NewRepository(c.db)))
 	v1.Get("/billing/portal", cobranca.GetPortal)

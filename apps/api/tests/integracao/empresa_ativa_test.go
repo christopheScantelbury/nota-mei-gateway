@@ -42,6 +42,7 @@ func limparEmpresaAtiva(t *testing.T, db *supabase.Client) {
 	executar(t, db, `DELETE FROM emissoes_mensais WHERE empresa_id IN `+empresas, sufixoEmailEmpresaAtiva)
 	executar(t, db, `DELETE FROM empresas WHERE email LIKE '%' || $1`, sufixoEmailEmpresaAtiva)
 	executar(t, db, `DELETE FROM meis WHERE email LIKE '%' || $1`, sufixoEmailEmpresaAtiva)
+	executar(t, db, `DELETE FROM admin_audit_log WHERE user_id IN (SELECT id FROM auth.users WHERE email LIKE '%' || $1)`, sufixoEmailEmpresaAtiva)
 	executar(t, db, `DELETE FROM auth.users WHERE email LIKE '%' || $1`, sufixoEmailEmpresaAtiva)
 }
 
@@ -98,6 +99,7 @@ type cenario struct {
 	db    *supabase.Client
 	app   *fiber.App
 	cofre *cofreFalso
+	login string // endereço do Supabase Auth falso
 
 	mu       sync.Mutex
 	eventos  []string // chaves canceladas na Receita falsa
@@ -137,7 +139,7 @@ func novoCenarioComGuard(t *testing.T, guard *billing.Guard) *cenario {
 	}))
 	t.Cleanup(supabaseAuth.Close)
 
-	c := &cenario{t: t, db: db, app: fiber.New(), cofre: &cofreFalso{}}
+	c := &cenario{t: t, db: db, app: fiber.New(), cofre: &cofreFalso{}, login: supabaseAuth.URL}
 
 	receita := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {

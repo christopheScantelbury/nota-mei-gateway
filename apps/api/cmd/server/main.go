@@ -491,6 +491,9 @@ func main() {
 	migrarH := handler.NewMigrarHandler(db.Pool(), auditor)
 	app.Post("/v1/auth/migrar", jwtMw, migrarH.MigrarMEI)
 
+	// Troca de plano pelo painel admin. A permissão é conferida no handler.
+	app.Patch("/v1/auth/admin/empresas/:empresa_id/plano", jwtMw, stripeWH.TrocarPlanoPeloAdmin)
+
 	// AI: feature de classificação NBS via Claude removida em 2026-06-05.
 	// Motivos: custo (Anthropic API por call) sem retorno comercial claro +
 	// vetor de abuso por trial (endpoint não tinha rate limit + cota).
