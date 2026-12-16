@@ -22,6 +22,7 @@ import (
 	"github.com/christopheScantelbury/nota-mei-gateway/api/internal/document"
 	"github.com/christopheScantelbury/nota-mei-gateway/api/internal/handler"
 	"github.com/christopheScantelbury/nota-mei-gateway/api/internal/nfse"
+	webhookcliente "github.com/christopheScantelbury/nota-mei-gateway/api/internal/webhook"
 	"github.com/gofiber/fiber/v2"
 	"github.com/google/uuid"
 	"github.com/redis/go-redis/v9"
@@ -60,6 +61,23 @@ type cenarioLimite struct {
 	naoRecebeu  atomic.Bool  // a consulta da DPS responde que ela não existe
 	serie       atomic.Int64
 	assinaturas sync.Map // id → JSON, o que o Stripe responde na consulta
+	eventos     avisos
+}
+
+// avisos guarda os eventos que iriam para o webhook do cliente.
+type avisos struct {
+	mu     sync.Mutex
+	deNota map[string][]webhookcliente.EventType
+}
+
+func (a *avisos) Publish(_ context.Context, msg webhookcliente.DeliveryMessage) error {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.deNota == nil {
+		a.deNota = map[string][]webhookcliente.EventType{}
+	}
+	a.deNota[msg.NotaID] = append(a.deNota[msg.NotaID], msg.Event)
+	return nil
 }
 
 func novoCenarioLimite(t *testing.T, tipo string, guarda *billing.Guard) *cenarioLimite {
@@ -120,11 +138,12 @@ func novoCenarioLimite(t *testing.T, tipo string, guarda *billing.Guard) *cenari
 	notas := handler.NewNFSeHandler(
 		nfse.NewNotaRepository(c.db), c.receita,
 		document.NewBuilder(), document.NewDPSBuilder(), document.NoopSigner{}, c.cofre,
-		billing.NewRepository(c.db), guarda, nil, "http://localhost", "segredo-de-teste",
+		billing.NewRepository(c.db), guarda, &c.eventos, "http://localhost", "segredo-de-teste",
 	).WithAuthRepo(authRepo)
 	app := fiber.New(fiber.Config{DisableStartupMessage: true})
 	app.Post("/v1/webhooks/stripe", handler.NewStripeWebhookHandler(segredoWebhookLimite, c.db).Handle)
 	app.Post("/v1/nfse", auth.Middleware(authRepo), notas.EmitirNota)
+	app.Post("/v1/nfse/:id/substituir", auth.Middleware(authRepo), notas.SubstituirNota)
 	porta, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -143,7 +162,7 @@ func (c *cenarioLimite) meiID() *uuid.UUID {
 }
 
 func (c *cenarioLimite) responderReceita(w http.ResponseWriter, r *http.Request) {
-	chave := fmt.Sprintf("CHAVE%045d", c.serie.Add(1))
+	chave := fmt.Sprintf("%050d", c.serie.Add(1))
 	switch {
 	case r.Method == http.MethodPost && c.modo.Load() == receitaAutoriza:
 		w.WriteHeader(http.StatusCreated)
@@ -277,7 +296,7 @@ func (c *cenarioLimite) varrer(rodar func(context.Context)) {
 func (c *cenarioLimite) reconciliar() {
 	c.t.Helper()
 	repo := nfse.NewNotaRepository(c.db)
-	c.varrer(nfse.NewDPSReconciler(repo, c.receita, c.cofre, -time.Minute, time.Hour, 50).Run)
+	c.varrer(nfse.NewDPSReconciler(repo, c.receita, c.cofre, -time.Minute, time.Hour, 50).WithPublisher(&c.eventos).Run)
 }
 
 // consultarProtocolo é o outro caminho do worker, o das notas com protocolo.
@@ -420,6 +439,118 @@ func TestLimite_VoltaAoTrialComNotaEmProcessamento(t *testing.T) {
 	c.assinaturaMudou("customer.subscription.deleted", "canceled")
 	c.reconciliar()
 	c.exigirTotal("autorizada depois do fim da assinatura", 1)
+}
+
+// mudarDeMes passa para o mês anterior a linha do mês e as notas, como na virada.
+func (c *cenarioLimite) mudarDeMes() {
+	c.t.Helper()
+	executar(c.t, c.db, `
+		UPDATE emissoes_mensais SET competencia = to_char(NOW() AT TIME ZONE 'UTC' - INTERVAL '1 month', 'YYYY-MM')
+		WHERE empresa_id = $1`, c.empresa.id)
+	executar(c.t, c.db, `UPDATE notas_fiscais SET created_at = created_at - INTERVAL '1 month' WHERE empresa_id = $1`, c.empresa.id)
+}
+
+// A nota esperou a Receita durante a virada do mês. Vale o plano de quando ela foi gravada.
+func TestLimite_AutorizadaNoMesSeguinte(t *testing.T) {
+	for _, tc := range []struct {
+		antes, depois string
+		contaAgora    int
+	}{
+		{"Trial A Teste Limite", "Pago B Teste Limite", 0},
+		{"Trial A Teste Limite", "Trial B Teste Limite", 0},
+		{"Pago A Teste Limite", "Pago B Teste Limite", 1},
+		{"Pago A Teste Limite", "Trial B Teste Limite", 1},
+	} {
+		for _, tipo := range tiposDoLimite {
+			t.Run(tc.antes+" e "+tc.depois+" "+tipo, func(t *testing.T) {
+				c := novoCenarioLimite(t, tipo, nil)
+				c.noPlano(tc.antes, 3)
+				naGravacao := 1 - tc.contaAgora
+				c.exigirEmissao(receitaSemResposta, http.StatusAccepted, naGravacao)
+				c.mudarDeMes()
+				c.noPlano(tc.depois, 3)
+
+				c.consultarProtocolo()
+				c.exigirTotal("autorizada no mês seguinte", tc.contaAgora)
+				total := contar(t, c.db, `SELECT SUM(total_emitidas) FROM emissoes_mensais WHERE empresa_id = $1`, c.empresa.id)
+				if total != 1 {
+					t.Fatalf("a nota contou %d vezes nos dois meses, quero 1", total)
+				}
+			})
+		}
+	}
+}
+
+// semGravarAutorizacao faz o banco recusar a autorização enquanto fn roda.
+func (c *cenarioLimite) semGravarAutorizacao(fn func()) {
+	c.t.Helper()
+	desfazer := func() {
+		executar(c.t, c.db, `DROP TRIGGER IF EXISTS teste_limite_recusa ON notas_fiscais`)
+		executar(c.t, c.db, `DROP FUNCTION IF EXISTS teste_limite_recusa()`)
+	}
+	desfazer()
+	defer desfazer()
+	executar(c.t, c.db, `CREATE FUNCTION teste_limite_recusa() RETURNS trigger LANGUAGE plpgsql AS
+		$$ BEGIN RAISE EXCEPTION 'falha de teste ao autorizar'; END $$`)
+	executar(c.t, c.db, `CREATE TRIGGER teste_limite_recusa BEFORE UPDATE ON notas_fiscais
+		FOR EACH ROW WHEN (NEW.status = 'AUTORIZADA' AND OLD.status <> 'AUTORIZADA') EXECUTE FUNCTION teste_limite_recusa()`)
+	fn()
+}
+
+// pedirComAviso manda o pedido com webhook e devolve o id da nota.
+func (c *cenarioLimite) pedirComAviso(caminho, campoID string, status int) string {
+	c.t.Helper()
+	pedido := pedidoDeNota()
+	pedido["webhook_url"] = "http://localhost/aviso"
+	pedido["substituicao"] = map[string]any{"codigo_motivo": "01", "descricao_motivo": "motivo de teste da substituição"}
+	corpo, _ := json.Marshal(pedido)
+	got, resposta := c.postar(caminho, corpo, map[string]string{"Authorization": "Bearer " + c.chaveDe})
+	if got != status {
+		c.t.Fatalf("%s: status = %d, quero %d; corpo=%s", caminho, got, status, resposta)
+	}
+	var r map[string]any
+	if err := json.Unmarshal([]byte(resposta), &r); err != nil {
+		c.t.Fatal(err)
+	}
+	id, _ := r[campoID].(string)
+	return id
+}
+
+func (c *cenarioLimite) exigirAvisos(quando, notaID string, quer int) {
+	c.t.Helper()
+	c.eventos.mu.Lock()
+	defer c.eventos.mu.Unlock()
+	n := 0
+	for _, evento := range c.eventos.deNota[notaID] {
+		if evento == webhookcliente.EventAutorizada {
+			n++
+		}
+	}
+	if n != quer {
+		c.t.Fatalf("%s: %d aviso(s) de nota autorizada, quero %d", quando, n, quer)
+	}
+}
+
+// O cliente recebe um aviso por nota autorizada, mesmo quando a autorização só é
+// gravada depois, pelo worker.
+func TestLimite_AvisoDeAutorizadaUmaVez(t *testing.T) {
+	c := novoCenarioLimite(t, "ME", nil)
+	c.noPlano(planoPago, 5)
+
+	normal := c.pedirComAviso("/v1/nfse", "nota_id", http.StatusCreated)
+	c.exigirAvisos("autorização gravada na hora", normal, 1)
+
+	var atrasada, substituta string
+	c.semGravarAutorizacao(func() {
+		atrasada = c.pedirComAviso("/v1/nfse", "nota_id", http.StatusCreated)
+		substituta = c.pedirComAviso("/v1/nfse/"+normal+"/substituir", "nota_substituta_id", http.StatusCreated)
+	})
+	c.exigirTotal("sem gravar a autorização", 1)
+	c.reconciliar()
+	c.exigirTotal("as duas autorizadas pelo worker", 3)
+	c.exigirAvisos("emissão autorizada depois", atrasada, 1)
+	c.exigirAvisos("substituta autorizada depois", substituta, 1)
+	c.exigirAvisos("a primeira não muda", normal, 1)
 }
 
 // emitirJuntos faz os pedidos ao mesmo tempo e devolve quantos tiveram cada status.

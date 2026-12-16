@@ -40,7 +40,7 @@ type NFSeHandler struct {
 	authRepo     *auth.Repository // required to look up MEI's mirror empresas row
 	billingRepo  *billing.Repository
 	billingGrd   *billing.Guard
-	publisher    *webhook.Publisher
+	publisher    nfse.WebhookPublisher
 	nbsValidator *document.NBSValidator
 	issLookup    *document.ISSLookup
 	sc           *stripeClient.Client // optional — nil disables metered billing
@@ -61,7 +61,7 @@ func NewNFSeHandler(
 	certProv CertProvider,
 	billingRepo *billing.Repository,
 	billingGrd *billing.Guard,
-	publisher *webhook.Publisher,
+	publisher nfse.WebhookPublisher,
 	apiBase, whSecret string,
 ) *NFSeHandler {
 	return &NFSeHandler{
@@ -516,7 +516,7 @@ func (h *NFSeHandler) emitirNotaME(c *fiber.Ctx, req document.EmissaoRequest, em
 		// by chaveAcesso under the unified DPS model.
 		autorizacao, autErr := h.notaRepo.AutorizarNaCota(ctx, nota.ID, success.ChaveAcesso, "", "")
 		if autErr != nil {
-			// A nota fica em PROCESSANDO e o DPSReconciler a autoriza e conta depois.
+			// A nota fica em PROCESSANDO, e o DPSReconciler a autoriza, conta e avisa depois.
 			log.Ctx(ctx).Error().Err(autErr).Str("nota_id", nota.ID.String()).Msg("falha ao gravar a autorização da nota")
 		}
 		// XML oficial da NFS-e (#275) — é ele que o "Download XML" entrega.
@@ -526,7 +526,9 @@ func (h *NFSeHandler) emitirNotaME(c *fiber.Ctx, req document.EmissaoRequest, em
 			Str("chave_acesso", success.ChaveAcesso).
 			Str("id_dps", success.IDDps).
 			Msg("nota autorizada pela SEFIN Nacional")
-		h.publishEvent(ctx, nota, webhook.EventAutorizada, success.ChaveAcesso, "", "", "")
+		if autorizacao.Mudou { // quem grava a autorização avisa o cliente, uma vez só
+			h.publishEvent(ctx, nota, webhook.EventAutorizada, success.ChaveAcesso, "", "", "")
+		}
 		if autorizacao.Contou {
 			h.reportOverageIfNeeded(ctx, nota.ID.String(), autorizacao.Total, em.PlanoLimite, em)
 		}
@@ -1088,7 +1090,11 @@ func (h *NFSeHandler) SubstituirNota(c *fiber.Ctx) error {
 	}
 
 	// Persist the new chave on the substitute and authorize it.
-	_, _ = h.notaRepo.Autorizar(ctx, nova.ID, success.ChaveAcesso, "", "")
+	// Se não gravar, o DPSReconciler autoriza e avisa o cliente depois.
+	autorizou, autErr := h.notaRepo.Autorizar(ctx, nova.ID, success.ChaveAcesso, "", "")
+	if autErr != nil {
+		log.Ctx(ctx).Error().Err(autErr).Str("nota_id", nova.ID.String()).Msg("falha ao gravar a autorização da nota substituta")
+	}
 	h.xmlArchiver().GuardarResposta(ctx, empresa.ID, nova.ID, success)
 
 	// ── Step 3: Emit evento e105102 against the ORIGINAL chave ──────────────
@@ -1137,7 +1143,9 @@ func (h *NFSeHandler) SubstituirNota(c *fiber.Ctx) error {
 		log.Ctx(c.UserContext()).Warn().Err(err).Msg("erro ao atualizar status da original (non-fatal)")
 	}
 	h.publishEvent(ctx, original, webhook.EventCancelada, "", "", "", "")
-	h.publishEvent(ctx, nova, webhook.EventAutorizada, success.ChaveAcesso, "", "", "")
+	if autorizou {
+		h.publishEvent(ctx, nova, webhook.EventAutorizada, success.ChaveAcesso, "", "", "")
+	}
 
 	resp := fiber.Map{
 		"nota_original_id":   original.ID,

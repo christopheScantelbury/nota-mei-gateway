@@ -44,9 +44,10 @@ func (c cotaDoMes) conferir() error {
 	}
 }
 
-// tentativaJaContou diz se uma nota autorizada agora já tinha contado quando foi
-// gravada. Isso vale no Trial, menos quando ele veio do fim de uma assinatura: a nota
-// é do plano pago, que só conta na autorização.
+// tentativaJaContou diz se uma nota já tinha contado quando foi gravada; c é o mês da
+// gravação. Isso vale no Trial, menos quando ele veio do fim de uma assinatura: a nota
+// é do plano pago, que só conta na autorização. Quem sai do Trial no meio do mês tem o
+// contador refeito só com as autorizadas, e a que ainda espera conta depois.
 func (c cotaDoMes) tentativaJaContou() bool {
 	switch c.status {
 	case "canceled", "unpaid", "incomplete_expired", "paused":
@@ -159,11 +160,17 @@ func (r *NotaRepository) AutorizarNaCota(ctx context.Context, notaID uuid.UUID, 
 		}
 		a.Mudou = true
 
-		var linhaDoMes uuid.UUID
+		// A nota pode ter sido gravada no mês anterior, com outro plano.
+		var linhaDoMes, linhaDaGravacao uuid.UUID
 		err = tx.QueryRow(ctx, `
-			SELECT em.id FROM emissoes_mensais em JOIN notas_fiscais n ON n.empresa_id = em.empresa_id
-			WHERE n.id = $1 AND em.competencia = to_char(NOW() AT TIME ZONE 'UTC', 'YYYY-MM')
-		`, notaID).Scan(&linhaDoMes)
+			SELECT em.id, COALESCE(gravacao.id, em.id)
+			FROM notas_fiscais n
+			JOIN emissoes_mensais em ON em.empresa_id = n.empresa_id
+			 AND em.competencia = to_char(NOW() AT TIME ZONE 'UTC', 'YYYY-MM')
+			LEFT JOIN emissoes_mensais gravacao ON gravacao.empresa_id = n.empresa_id
+			 AND gravacao.competencia = to_char(n.created_at AT TIME ZONE 'UTC', 'YYYY-MM')
+			WHERE n.id = $1
+		`, notaID).Scan(&linhaDoMes, &linhaDaGravacao)
 		if errors.Is(err, pgx.ErrNoRows) {
 			log.Ctx(ctx).Warn().Str("nota_id", notaID.String()).Msg("nota autorizada sem linha do mês, não contou na cota")
 			return nil
@@ -171,7 +178,7 @@ func (r *NotaRepository) AutorizarNaCota(ctx context.Context, notaID uuid.UUID, 
 		if err != nil {
 			return err
 		}
-		c, err := lerCota(ctx, tx, linhaDoMes, true)
+		c, err := lerCota(ctx, tx, linhaDaGravacao, true)
 		if err != nil || c.tentativaJaContou() {
 			return err
 		}
