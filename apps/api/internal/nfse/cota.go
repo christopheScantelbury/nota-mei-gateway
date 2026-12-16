@@ -54,6 +54,10 @@ func (c cotaDoMes) tentativaJaContou() bool {
 // StatusDoFimDaAssinatura são os status em que o Trial veio do fim de uma assinatura.
 var StatusDoFimDaAssinatura = []string{"canceled", "unpaid", "incomplete_expired", "paused"}
 
+// aguardaReceita é a nota (n) que a Receita ainda pode autorizar.
+const aguardaReceita = `n.numero_nfse IS NULL AND (n.status = 'PROCESSANDO'
+	OR (n.status = 'ERRO_TEMPORARIO' AND COALESCE(n.erro_codigo, '') IN ('', '` + ErroCodigoAguardandoReceita + `', 'STUCK')))`
+
 // lerCota lê a linha do mês. Com travar, a linha fica presa até o fim da transação.
 //
 // São duas consultas de propósito: a segunda só roda com a linha já travada e, por
@@ -79,13 +83,10 @@ func lerCota(ctx context.Context, q billing.Consultas, linhaDoMes uuid.UUID, tra
 	err = q.QueryRow(ctx, `
 		SELECT COALESCE(p.nome, ''), COALESCE(p.emissoes_limite, 5),
 		       (SELECT COUNT(*) FROM notas_fiscais n
-		        WHERE n.empresa_id = $2
-		          AND (n.status = 'PROCESSANDO'
-		               OR (n.status = 'ERRO_TEMPORARIO' AND COALESCE(n.erro_codigo, '') IN ('', $3, 'STUCK')))
-		          AND n.numero_nfse IS NULL
+		        WHERE n.empresa_id = $2 AND `+aguardaReceita+`
 		          AND n.created_at > NOW() - INTERVAL '7 days')
 		FROM (SELECT $1::uuid AS id) escolhido LEFT JOIN planos p ON p.id = escolhido.id
-	`, planoID, empresaID, ErroCodigoAguardandoReceita).Scan(&nome, &c.limite, &c.aguardando)
+	`, planoID, empresaID).Scan(&nome, &c.limite, &c.aguardando)
 	if err != nil {
 		return c, fmt.Errorf("ler o plano e as notas pendentes: %w", err)
 	}
@@ -200,4 +201,27 @@ func contarNota(ctx context.Context, tx pgx.Tx, linhaDoMes uuid.UUID) (total int
 		return 0, fmt.Errorf("contar a nota no mês: %w", err)
 	}
 	return total, nil
+}
+
+// ContarPendentes soma ao mês as notas dele que ainda esperam a Receita. É para a linha
+// que está virando Trial sem vir do fim de uma assinatura: dali em diante a autorização
+// trata toda nota do mês como já contada (tentativaJaContou). Se elas já contaram, não
+// muda nada. A linha fica travada até o fim da transação.
+func ContarPendentes(ctx context.Context, tx pgx.Tx, linhaDoMes uuid.UUID) error {
+	c, err := lerCota(ctx, tx, linhaDoMes, true)
+	if err != nil || c.tentativaJaContou() {
+		return err
+	}
+	_, err = tx.Exec(ctx, `
+		UPDATE emissoes_mensais em SET total_emitidas = COALESCE(em.total_emitidas, 0) + (
+			SELECT COUNT(*) FROM notas_fiscais n
+			WHERE n.empresa_id = em.empresa_id
+			  AND to_char(n.created_at AT TIME ZONE 'UTC', 'YYYY-MM') = em.competencia
+			  AND `+aguardaReceita+`)
+		WHERE em.id = $1
+	`, linhaDoMes)
+	if err != nil {
+		return fmt.Errorf("contar as notas pendentes do mês: %w", err)
+	}
+	return nil
 }

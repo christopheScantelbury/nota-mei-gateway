@@ -16,7 +16,7 @@
 // Nomes canônicos aceitos. O resolver é substring-based, então variações
 // (lowercase, acentos, "MEI Premium" vs "premium") caem no tier correto.
 export type PlanName =
-  // Legacy (mantidos pra compat com PLAN_ORDER e admin)
+  // Legacy (mantidos pra compat com normalizePlanName)
   | 'Trial'
   | 'Starter'
   | 'Basic'
@@ -166,9 +166,6 @@ export function normalizePlanName(raw: string | null | undefined): PlanName {
     case 'business': return 'Business'
   }
 }
-
-/** Planos ordenados por tier (legacy — UI admin). */
-export const PLAN_ORDER: PlanName[] = ['Trial', 'Starter', 'Basic', 'Pro', 'Business']
 
 /** Catálogo novo completo — pra UI que precise listar planos reais do banco. */
 export const PLAN_CATALOG: PlanName[] = [

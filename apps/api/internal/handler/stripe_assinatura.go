@@ -65,11 +65,8 @@ func (h *StripeWebhookHandler) sincronizarAssinatura(ctx context.Context, subID 
 		if err := gravarAssinatura(ctx, tx, empresaID, sub, planoID); err != nil {
 			return err
 		}
-		// ME/EPP que assinou sai da liberação do trial.
-		if _, err := tx.Exec(ctx, `
-			UPDATE empresas SET trial_me = false, updated_at = NOW() WHERE id = $1 AND tipo <> 'MEI' AND trial_me
-		`, empresaID); err != nil {
-			return fmt.Errorf("encerrar o trial da empresa: %w", err)
+		if err := encerrarTrialME(ctx, tx, empresaID); err != nil {
+			return err
 		}
 		if !vinhaDoTrial {
 			return nil
@@ -86,6 +83,17 @@ func (h *StripeWebhookHandler) sincronizarAssinatura(ctx context.Context, subID 
 		}
 	}
 	return sub, nil
+}
+
+// encerrarTrialME tira a ME/EPP com plano da liberação do trial.
+func encerrarTrialME(ctx context.Context, tx pgx.Tx, empresaID uuid.UUID) error {
+	_, err := tx.Exec(ctx, `
+		UPDATE empresas SET trial_me = false, updated_at = NOW() WHERE id = $1 AND tipo <> 'MEI' AND trial_me
+	`, empresaID)
+	if err != nil {
+		return fmt.Errorf("encerrar o trial da empresa: %w", err)
+	}
+	return nil
 }
 
 // assinaturaVale decide se a assinatura do evento é, ou passa a ser, a atual da empresa.

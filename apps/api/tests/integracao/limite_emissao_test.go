@@ -141,7 +141,9 @@ func novoCenarioLimite(t *testing.T, tipo string, guarda *billing.Guard) *cenari
 		billing.NewRepository(c.db), guarda, &c.eventos, "http://localhost", "segredo-de-teste",
 	).WithAuthRepo(authRepo)
 	app := fiber.New(fiber.Config{DisableStartupMessage: true})
-	app.Post("/v1/webhooks/stripe", handler.NewStripeWebhookHandler(segredoWebhookLimite, c.db).Handle)
+	stripeWH := handler.NewStripeWebhookHandler(segredoWebhookLimite, c.db).WithBillingGuard(guarda)
+	app.Post("/v1/webhooks/stripe", stripeWH.Handle)
+	c.rotaDoAdmin(app, stripeWH)
 	app.Post("/v1/nfse", auth.Middleware(authRepo), notas.EmitirNota)
 	app.Post("/v1/nfse/:id/substituir", auth.Middleware(authRepo), notas.SubstituirNota)
 	porta, err := net.Listen("tcp", "127.0.0.1:0")
@@ -222,7 +224,11 @@ const (
 )
 
 func (c *cenarioLimite) postar(caminho string, corpo []byte, cabecalhos map[string]string) (int, string) {
-	req, err := http.NewRequest(http.MethodPost, c.url+caminho, bytes.NewReader(corpo))
+	return c.pedir(http.MethodPost, caminho, corpo, cabecalhos)
+}
+
+func (c *cenarioLimite) pedir(metodo, caminho string, corpo []byte, cabecalhos map[string]string) (int, string) {
+	req, err := http.NewRequest(metodo, c.url+caminho, bytes.NewReader(corpo))
 	if err != nil {
 		return 0, err.Error()
 	}
