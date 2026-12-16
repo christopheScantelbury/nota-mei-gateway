@@ -279,7 +279,7 @@ func (h *NFSeHandler) emitirNotaME(c *fiber.Ctx, req document.EmissaoRequest, em
 	}
 
 	// ── IBS/CBS (#296) ────────────────────────────────────────────────────
-	// Antes da cota (o guard incrementa o contador) e do número da DPS.
+	// Antes da cota e do número da DPS.
 	if barrado, resp := ibscbsPreflight(c, req, empresa); barrado {
 		return resp
 	}
@@ -295,19 +295,10 @@ func (h *NFSeHandler) emitirNotaME(c *fiber.Ctx, req document.EmissaoRequest, em
 		return resp
 	}
 
-	// Bypass billing guard when trial_me is active.
+	// trial_me libera a emissão sem limite.
 	if !empresa.TrialMe {
-		allowed, guardErr := h.billingGrd.Allow(ctx, empresa.ID, empresa.PlanoLimite)
-		if guardErr != nil {
-			log.Ctx(ctx).Error().Err(guardErr).Str("empresa_id", empresa.ID.String()).Msg("billing guard error")
-			return internalError(c, "erro ao verificar limite de emissões")
-		}
-		if !allowed {
-			return c.Status(fiber.StatusPaymentRequired).JSON(fiber.Map{
-				"error":      "PLAN_LIMIT_REACHED",
-				"message":    fmt.Sprintf("limite de %d notas mensais atingido", empresa.PlanoLimite),
-				"request_id": c.Locals("request_id"),
-			})
+		if err := h.notaRepo.ConferirCota(ctx, em.ID); err != nil {
+			return h.recusarPelaCota(c, err, empresa.ID, idemKey)
 		}
 	}
 
@@ -391,7 +382,7 @@ func (h *NFSeHandler) emitirNotaME(c *fiber.Ctx, req document.EmissaoRequest, em
 	if empresa.Tipo == "MEI" {
 		meiIDForRow = empresa.ID
 	}
-	nota, err := h.notaRepo.Create(ctx, nfse.CreateNotaInput{
+	nota, err := h.notaRepo.CreateNaCota(ctx, nfse.CreateNotaInput{
 		MeiID:            meiIDForRow,
 		EmpresaID:        empresa.ID,
 		NumeroRPS:        numeroDPS,
@@ -406,8 +397,12 @@ func (h *NFSeHandler) emitirNotaME(c *fiber.Ctx, req document.EmissaoRequest, em
 		ISSRetido:        issRetidoPtr(empresa.RegimeTributario, dpsResult.ISSRetido),
 		DadosEmissao:     req.DadosEmissaoJSON(),
 		AutoEmailDestino: req.AutoEmailDestino(),
-	})
+	}, em.ID, empresa.TrialMe)
 	if err != nil {
+		var esgotada nfse.CotaEsgotada
+		if errors.As(err, &esgotada) {
+			return h.recusarPelaCota(c, err, empresa.ID, idemKey)
+		}
 		var conflict nfse.ErrIdempotencyConflict
 		if errors.As(err, &conflict) {
 			// Retry concorrente com a mesma chave: o outro request gravou primeiro.
@@ -468,17 +463,8 @@ func (h *NFSeHandler) emitirNotaME(c *fiber.Ctx, req document.EmissaoRequest, em
 		warnings = append(warnings, "ISS forçado para retido: tomador é órgão público (Art. 6 LC 116/2003)")
 	}
 
-	// Regra de cota em trial: qualquer tentativa consome 1 — autorizada,
-	// rejeitada, erro transient ou PROCESSANDO. Evita que user trial fique
-	// tentando ajustar payload até autorizar de graça. Em planos pagos só
-	// AUTORIZADA conta (linha mais abaixo).
-	isTrial := billing.IsTrialPlanName(em.PlanoNome)
-
 	success, failure, envErr := h.adapter.EnviarNFSeNacional(ctx, signedXML, cert)
 	if envErr != nil && failure == nil {
-		if isTrial {
-			_, _ = h.billingRepo.IncrementEmitidasEmpresa(ctx, empresa.ID)
-		}
 		log.Ctx(ctx).Warn().Err(envErr).Str("nota_id", nota.ID.String()).Msg("envio DPS falhou (transient), mantendo PROCESSANDO")
 		resp := fiber.Map{
 			"nota_id":           nota.ID,
@@ -502,14 +488,10 @@ func (h *NFSeHandler) emitirNotaME(c *fiber.Ctx, req document.EmissaoRequest, em
 			descricao = nfse.DescricaoRejeicao(codigo)
 		}
 		_, _ = h.notaRepo.Rejeitar(ctx, nota.ID, codigo, descricao)
-		if isTrial {
-			_, _ = h.billingRepo.IncrementEmitidasEmpresa(ctx, empresa.ID)
-		}
 		log.Ctx(ctx).Warn().
 			Str("nota_id", nota.ID.String()).
 			Str("erro_codigo", codigo).
 			Str("erro_descricao", descricao).
-			Bool("trial_counted", isTrial).
 			Msg("nota rejeitada pela SEFIN Nacional")
 		h.publishEvent(ctx, nota, webhook.EventRejeitada, "", "", codigo, descricao)
 		// 422 RECEITA_REJECTION (contrato documentado): antes voltava 202, e
@@ -531,17 +513,22 @@ func (h *NFSeHandler) emitirNotaME(c *fiber.Ctx, req document.EmissaoRequest, em
 		// Store chaveAcesso (50-char NFS-e Nacional access key) in numero_nfse
 		// column for compatibility — the old "numero_nfse" semantic is replaced
 		// by chaveAcesso under the unified DPS model.
-		_, _ = h.notaRepo.Autorizar(ctx, nota.ID, success.ChaveAcesso, "", "")
+		autorizacao, autErr := h.notaRepo.AutorizarNaCota(ctx, nota.ID, success.ChaveAcesso, "", "")
+		if autErr != nil {
+			// A nota fica em PROCESSANDO e o DPSReconciler a autoriza e conta depois.
+			log.Ctx(ctx).Error().Err(autErr).Str("nota_id", nota.ID.String()).Msg("falha ao gravar a autorização da nota")
+		}
 		// XML oficial da NFS-e (#275) — é ele que o "Download XML" entrega.
 		h.xmlArchiver().GuardarResposta(ctx, empresa.ID, nota.ID, success)
-		total, _ := h.billingRepo.IncrementEmitidasEmpresa(ctx, empresa.ID)
 		log.Ctx(ctx).Info().
 			Str("nota_id", nota.ID.String()).
 			Str("chave_acesso", success.ChaveAcesso).
 			Str("id_dps", success.IDDps).
 			Msg("nota autorizada pela SEFIN Nacional")
 		h.publishEvent(ctx, nota, webhook.EventAutorizada, success.ChaveAcesso, "", "", "")
-		h.reportOverageIfNeeded(ctx, nota.ID.String(), total, empresa.PlanoLimite, em)
+		if autorizacao.Contou {
+			h.reportOverageIfNeeded(ctx, nota.ID.String(), autorizacao.Total, empresa.PlanoLimite, em)
+		}
 
 		resp := fiber.Map{
 			"nota_id":           nota.ID,
@@ -559,12 +546,6 @@ func (h *NFSeHandler) emitirNotaME(c *fiber.Ctx, req document.EmissaoRequest, em
 		return c.Status(fiber.StatusCreated).JSON(resp)
 	}
 
-	// Trial: PROCESSANDO final também consome cota (não foi rejeitada nem
-	// autorizada — Receita pode autorizar depois via poller, mas o usuário
-	// já gastou uma tentativa).
-	if isTrial {
-		_, _ = h.billingRepo.IncrementEmitidasEmpresa(ctx, empresa.ID)
-	}
 	resp := fiber.Map{
 		"nota_id":           nota.ID,
 		"status":            "PROCESSANDO",
@@ -578,6 +559,30 @@ func (h *NFSeHandler) emitirNotaME(c *fiber.Ctx, req document.EmissaoRequest, em
 		resp["avisos"] = warnings
 	}
 	return c.Status(fiber.StatusAccepted).JSON(resp)
+}
+
+// recusarPelaCota responde a um erro de ConferirCota ou CreateNaCota. A repetição de
+// um pedido que ocupou a última vaga recebe a nota dele, e não a recusa.
+func (h *NFSeHandler) recusarPelaCota(c *fiber.Ctx, err error, empresaID uuid.UUID, idemKey string) error {
+	var esgotada nfse.CotaEsgotada
+	if !errors.As(err, &esgotada) {
+		log.Ctx(c.Context()).Error().Err(err).Str("empresa_id", empresaID.String()).Msg("falha ao conferir a cota")
+		return internalError(c, "erro ao verificar limite de emissões")
+	}
+	if idemKey != "" {
+		if existente, findErr := h.notaRepo.FindByIdempotencyKey(c.Context(), empresaID, idemKey); findErr == nil {
+			return replayNota(c, *existente)
+		}
+	}
+	mensagem := fmt.Sprintf("limite de %d notas mensais atingido", esgotada.Limite)
+	if esgotada.Aguardando > 0 {
+		mensagem += fmt.Sprintf(" (%d já contadas e %d aguardando resposta da Receita)", esgotada.Emitidas, esgotada.Aguardando)
+	}
+	return c.Status(fiber.StatusPaymentRequired).JSON(fiber.Map{
+		"error":      "PLAN_LIMIT_REACHED",
+		"message":    mensagem,
+		"request_id": c.Locals("request_id"),
+	})
 }
 
 // ─── GET /v1/nfse ──────────────────────────────────────────────────────────

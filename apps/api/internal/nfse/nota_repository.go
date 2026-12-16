@@ -149,12 +149,29 @@ type CreateNotaInput struct {
 // Create inserts a new nota with status PROCESSANDO and returns it.
 // Always sets empresa_id (required NOT NULL after ARCH-03 migration).
 func (r *NotaRepository) Create(ctx context.Context, in CreateNotaInput) (*Nota, error) {
-	// EmpresaID must always be set; for MEI it equals MeiID.
-	empresaID := in.EmpresaID
-	if empresaID == uuid.Nil {
-		empresaID = in.MeiID
+	id, err := inserirNota(ctx, r.db.Pool(), in)
+	if err != nil {
+		return nil, err
 	}
+	return r.carregarCriada(ctx, id, in)
+}
 
+// empresa is the owner of the nota; for MEI it defaults to MeiID.
+func (in CreateNotaInput) empresa() uuid.UUID {
+	if in.EmpresaID == uuid.Nil {
+		return in.MeiID
+	}
+	return in.EmpresaID
+}
+
+func (r *NotaRepository) carregarCriada(ctx context.Context, id uuid.UUID, in CreateNotaInput) (*Nota, error) {
+	if in.MeiID != uuid.Nil {
+		return r.FindByID(ctx, id, in.MeiID)
+	}
+	return r.FindByIDForEmpresa(ctx, id, in.empresa())
+}
+
+func inserirNota(ctx context.Context, q consultas, in CreateNotaInput) (uuid.UUID, error) {
 	var meiIDParam interface{}
 	if in.MeiID != uuid.Nil {
 		meiIDParam = in.MeiID
@@ -166,7 +183,7 @@ func (r *NotaRepository) Create(ctx context.Context, in CreateNotaInput) (*Nota,
 	}
 
 	var id uuid.UUID
-	err := r.db.Pool().QueryRow(ctx, `
+	err := q.QueryRow(ctx, `
 		INSERT INTO notas_fiscais (
 			mei_id, empresa_id, numero_rps, status, xml_enviado,
 			webhook_url, idempotency_key,
@@ -176,7 +193,7 @@ func (r *NotaRepository) Create(ctx context.Context, in CreateNotaInput) (*Nota,
 		) VALUES ($1,$2,$3,'PROCESSANDO',$4,$5,$6,$7,$8,$9,$10,$11,$12,$13::jsonb,$14,$15)
 		RETURNING id
 	`,
-		meiIDParam, empresaID, in.NumeroRPS, nullStr(in.XMLEnviado),
+		meiIDParam, in.empresa(), in.NumeroRPS, nullStr(in.XMLEnviado),
 		nullStr(in.WebhookURL), nullStr(in.IdempotencyKey),
 		nullStr(in.TomadorDoc), nullStr(in.TomadorNome),
 		in.ValorServico, nullStr(in.Competencia),
@@ -187,16 +204,11 @@ func (r *NotaRepository) Create(ctx context.Context, in CreateNotaInput) (*Nota,
 		var pgErr *pgconn.PgError
 		if errors.As(err, &pgErr) && pgErr.Code == "23505" &&
 			strings.Contains(pgErr.ConstraintName, "idempotency") {
-			return nil, ErrIdempotencyConflict{}
+			return uuid.Nil, ErrIdempotencyConflict{}
 		}
-		return nil, err
+		return uuid.Nil, err
 	}
-
-	// Load the freshly created nota.
-	if in.MeiID != uuid.Nil {
-		return r.FindByID(ctx, id, in.MeiID)
-	}
-	return r.FindByIDForEmpresa(ctx, id, empresaID)
+	return id, nil
 }
 
 // FindByID loads a nota by its UUID, restricted to the given MEI.
@@ -479,8 +491,17 @@ func (r *NotaRepository) SetProtocolo(ctx context.Context, notaID uuid.UUID, pro
 // ERRO_TEMPORARIO também é aceito: a Receita pode ter autorizado uma DPS cujo
 // POST caiu em timeout (a nota foi marcada antes da resposta chegar, ou é a
 // reconciliação via GET /dps/{id} que descobriu a autorização — issue #273).
+// Não mexe na cota do mês: para isso, use AutorizarNaCota.
 func (r *NotaRepository) Autorizar(ctx context.Context, notaID uuid.UUID, numeroNFSe, codVerificacao, xmlRetorno string) (bool, error) {
-	tag, err := r.db.Pool().Exec(ctx, `
+	tag, err := r.db.Pool().Exec(ctx, autorizarSQL, numeroNFSe, codVerificacao, xmlRetorno, notaID)
+	if err != nil {
+		return false, err
+	}
+	return tag.RowsAffected() > 0, nil
+}
+
+// autorizarSQL é o UPDATE de Autorizar e de AutorizarNaCota.
+const autorizarSQL = `
 		UPDATE notas_fiscais
 		SET status = 'AUTORIZADA',
 		    numero_nfse = $1,
@@ -492,12 +513,7 @@ func (r *NotaRepository) Autorizar(ctx context.Context, notaID uuid.UUID, numero
 		    updated_at = NOW()
 		WHERE id = $4
 		  AND status IN ('PROCESSANDO', 'ERRO_TEMPORARIO')
-	`, numeroNFSe, codVerificacao, xmlRetorno, notaID)
-	if err != nil {
-		return false, err
-	}
-	return tag.RowsAffected() > 0, nil
-}
+	`
 
 // Rejeitar marks a nota as REJEITADA with error details.
 // The WHERE clause guards on status = 'PROCESSANDO' for the same reason as

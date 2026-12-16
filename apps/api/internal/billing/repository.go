@@ -177,41 +177,6 @@ func (r *Repository) RenewMonth(ctx context.Context, competencia string) (int, e
 	return int(tag.RowsAffected()), nil
 }
 
-// IncrementEmitidas atomically increments the MEI's monthly emission counter.
-func (r *Repository) IncrementEmitidas(ctx context.Context, meiID uuid.UUID) (int, error) {
-	row := r.db.Pool().QueryRow(ctx, `
-		UPDATE emissoes_mensais
-		SET total_emitidas = total_emitidas + 1
-		WHERE mei_id = $1
-		  AND competencia = to_char(NOW() AT TIME ZONE 'UTC', 'YYYY-MM')
-		RETURNING total_emitidas
-	`, meiID)
-
-	var total int
-	if err := row.Scan(&total); err != nil {
-		return 0, err
-	}
-	return total, nil
-}
-
-// IncrementEmitidasEmpresa atomically increments the ME/EPP monthly emission counter.
-// Uses empresa_id column (guaranteed NOT NULL for all rows after ARCH-03).
-func (r *Repository) IncrementEmitidasEmpresa(ctx context.Context, empresaID uuid.UUID) (int, error) {
-	row := r.db.Pool().QueryRow(ctx, `
-		UPDATE emissoes_mensais
-		SET total_emitidas = total_emitidas + 1
-		WHERE empresa_id = $1
-		  AND competencia = to_char(NOW() AT TIME ZONE 'UTC', 'YYYY-MM')
-		RETURNING total_emitidas
-	`, empresaID)
-
-	var total int
-	if err := row.Scan(&total); err != nil {
-		return 0, err
-	}
-	return total, nil
-}
-
 // GetEmpresaBillingInfo returns the trial status and tipo for a given empresa.
 // Called by BillingGuard.Check to determine whether the trial bypass applies.
 func (r *Repository) GetEmpresaBillingInfo(ctx context.Context, empresaID uuid.UUID) (*EmpresaBillingInfo, error) {
