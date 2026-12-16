@@ -185,10 +185,11 @@ func darPlano(ctx context.Context, tx pgx.Tx, troca trocaDePlano) (antes string,
 
 	if _, err := tx.Exec(ctx, `
 		INSERT INTO admin_audit_log (user_id, action, target_kind, target_id, before_data, after_data)
-		VALUES ($1, 'empresa_plan_change', 'empresa', $2,
-		        jsonb_build_object('plano', NULLIF($3::text, '')),
-		        jsonb_build_object('plano', $4::text, 'competencia', $5::text))
-	`, troca.admin, troca.empresaID.String(), mes.PlanoNome, troca.plano.Nome, mes.Competencia); err != nil {
+		SELECT $1, 'empresa_plan_change', 'empresa', em.empresa_id::text,
+		       jsonb_build_object('plano', NULLIF($3::text, ''), 'total_emitidas', $4::int),
+		       jsonb_build_object('plano', $5::text, 'total_emitidas', em.total_emitidas, 'competencia', em.competencia)
+		FROM emissoes_mensais em WHERE em.id = $2
+	`, troca.admin, mes.ID, mes.PlanoNome, mes.TotalEmitidas, troca.plano.Nome); err != nil {
 		return "", fmt.Errorf("registrar a troca: %w", err)
 	}
 	return mes.PlanoNome, nil

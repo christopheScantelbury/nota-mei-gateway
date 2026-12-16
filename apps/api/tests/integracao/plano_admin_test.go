@@ -157,7 +157,7 @@ func TestPlanoAdmin_CadaConta(t *testing.T) {
 				FROM admin_audit_log WHERE action = 'empresa_plan_change'`)
 			for _, trecho := range []string{
 				strings.TrimPrefix(admin, "sessao-") + " empresa_plan_change empresa " + conta.empresa.id.String(),
-				`"plano": "Starter"`, `"plano": "` + nomeDoPlano + `"`,
+				`{"plano": "Starter", "total_emitidas": 4}`, `"plano": "` + nomeDoPlano + `"`, `"total_emitidas": 4}`,
 			} {
 				if !strings.Contains(registro, trecho) {
 					t.Errorf("registro = %s\nsem %s", registro, trecho)
@@ -204,6 +204,11 @@ func TestPlanoAdmin_SoAdminTroca(t *testing.T) {
 		}, http.StatusForbidden},
 		"super_admin desligado": {func(c *cenarioCobranca, _ uuid.UUID, _ string) string {
 			s := c.novoAdmin("super_admin")
+			executar(c.t, c.db, `UPDATE admin_users SET ativo = false WHERE user_id = $1`, strings.TrimPrefix(s, "sessao-"))
+			return s
+		}, http.StatusForbidden},
+		"admin da tela desligado": {func(c *cenarioCobranca, _ uuid.UUID, _ string) string {
+			s := c.novoAdmin("admin", "/admin/usuarios")
 			executar(c.t, c.db, `UPDATE admin_users SET ativo = false WHERE user_id = $1`, strings.TrimPrefix(s, "sessao-"))
 			return s
 		}, http.StatusForbidden},
@@ -420,32 +425,49 @@ func TestPlanoAdmin_FalhaNaoTroca(t *testing.T) {
 // Aviso repetido ou atrasado da assinatura encerrada não tira o plano dado nem traz o
 // status de volta. Uma assinatura nova continua valendo.
 func TestPlanoAdmin_AvisoDaEncerradaNaoDesfaz(t *testing.T) {
-	const noMes, anterior, some = "fim gravado neste mês", "fim não gravado no mês anterior", "assinatura que o Stripe não conhece"
+	const (
+		noMes        = "de mês anterior, fim gravado neste mês"
+		anterior     = "de mês anterior, fim não gravado"
+		some         = "que o Stripe não conhece"
+		nasceu       = "nascida neste mês, fim gravado"
+		nasceuSemFim = "nascida neste mês, fim não gravado"
+	)
 	for _, tipo := range tiposDeEmpresa {
-		for _, caso := range []string{noMes, anterior, some} {
+		for _, caso := range []string{noMes, anterior, some, nasceu, nasceuSemFim} {
 			t.Run(tipo+"/"+caso, func(t *testing.T) {
 				c := novoCenarioCobranca(t)
 				e, _ := c.empresaDoTipo(tipo)
 				velha, nova := c.par(tipo, e)
 				velha = velha.com("canceled")
-				c.doMes(e.id, 1, planoTesteCobranca, velha.id, "active", 1)
 				if caso != some {
 					c.noStripe(velha)
 				}
-				if caso == noMes {
+				switch caso {
+				case nasceu:
 					c.doMes(e.id, 0, "Trial ME", velha.id, "canceled", 0)
+				case nasceuSemFim:
+					c.doMes(e.id, 0, planoTesteCobranca, velha.id, "active", 0)
+				default:
+					c.doMes(e.id, 1, planoTesteCobranca, velha.id, "active", 1)
+					if caso == noMes {
+						c.doMes(e.id, 0, "Trial ME", velha.id, "canceled", 0)
+					}
 				}
 
 				status, corpo := c.trocarPlano(c.novoAdmin("super_admin"), c.contaDe(e.id), e.id, c.plano("Serve a Todos", "ALL", ""))
 				exigirResposta(t, status, corpo, http.StatusOK)
 				quer := fmt.Sprintf("- - Serve a Todos, 0 notas, trial_me %t", tipo == "MEI")
 				c.exigirLinha(e.id, "depois da troca", quer)
+				executar(t, c.db, `UPDATE emissoes_mensais SET total_emitidas = 3 WHERE empresa_id = $1 AND competencia = $2`, e.id, mesAnterior(0))
+				quer = strings.Replace(quer, "0 notas", "3 notas", 1)
 
 				c.noStripe(velha)
-				c.avisarAssinatura(velha)
-				c.fatura("invoice.paid", velha.id)
-				c.fatura("invoice.payment_failed", velha.id)
-				c.exigirLinha(e.id, "depois dos avisos da encerrada", quer)
+				for _, vez := range []string{"atrasado", "repetido"} {
+					c.avisarAssinatura(velha)
+					c.fatura("invoice.paid", velha.id)
+					c.fatura("invoice.payment_failed", velha.id)
+					c.exigirLinha(e.id, "depois do aviso "+vez+" da encerrada", quer)
+				}
 
 				c.mudou(nova)
 				if got := c.linha(e.id); !strings.HasPrefix(got, "sub_nova active ME Pro, ") {
@@ -514,6 +536,13 @@ func (c *cenarioLimite) trocar(plano string, total int) string {
 		map[string]string{"Authorization": "Bearer " + c.novoAdmin("super_admin")})
 	exigirResposta(c.t, status, resposta, http.StatusOK)
 	c.exigirTotal("ao trocar para "+plano, total)
+	var gravado int
+	if err := c.db.Pool().QueryRow(context.Background(), `
+		SELECT (after_data->>'total_emitidas')::int FROM admin_audit_log
+		WHERE action = 'empresa_plan_change' ORDER BY created_at DESC LIMIT 1
+	`).Scan(&gravado); err != nil || gravado != total {
+		c.t.Fatalf("registro da troca para %s: total %d, quero %d (erro %v)", plano, gravado, total, err)
+	}
 	return resposta
 }
 
