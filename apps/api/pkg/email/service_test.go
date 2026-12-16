@@ -76,3 +76,30 @@ func TestNotaTomadorHTML_EscapaEDestinaAoTomador(t *testing.T) {
 		t.Error("e-mail do tomador não deve trazer o WhatsApp do suporte do NotaFácil")
 	}
 }
+
+func TestPagamentoFalhouHTML(t *testing.T) {
+	p := email.PagamentoFalhouParams{
+		RazaoSocial: "Silva & Filhos <b>", CNPJ: "11111111000101", PlanoNome: "ME Pro", ValorBRL: "149,90",
+		PainelURL: "https://site.example.com/billing", VariasEmpresas: true,
+	}
+	conferir := func(h string, quer, naoQuer []string) {
+		t.Helper()
+		for _, s := range quer {
+			if !strings.Contains(h, s) {
+				t.Errorf("HTML sem %q", s)
+			}
+		}
+		for _, s := range naoQuer {
+			if strings.Contains(h, s) {
+				t.Errorf("HTML não deveria ter %q", s)
+			}
+		}
+	}
+	conferir(email.PagamentoFalhouHTML(p), []string{
+		"Silva &amp; Filhos &lt;b&gt;", "11.111.111/0001-01", "ME Pro", "R$ 149,90",
+		`href="https://site.example.com/billing"`, "mais de uma empresa",
+	}, []string{"24 horas", "Filhos <b>"})
+
+	p.PlanoNome, p.VariasEmpresas = "", false
+	conferir(email.PagamentoFalhouHTML(p), []string{"R$ 149,90"}, []string{">Plano<", "mais de uma empresa"})
+}

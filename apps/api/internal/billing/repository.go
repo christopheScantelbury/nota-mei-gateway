@@ -3,11 +3,13 @@ package billing
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 
 	"github.com/christopheScantelbury/nota-mei-gateway/api/pkg/supabase"
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 )
 
 // Plano holds the billing plan data for a MEI or ME/EPP empresa.
@@ -19,6 +21,16 @@ type Plano struct {
 	PrecMensalBRL    float64
 	PrecExcedenteBRL float64
 	StripePriceID    *string
+}
+
+// Atende diz se uma empresa deste tipo pode contratar o plano: ALL serve a todos, a
+// EPP contrata os planos de ME e o plano sem tipo é de MEI (catálogo antigo).
+func (p *Plano) Atende(tipoEmpresa string) bool {
+	tipo := "MEI"
+	if p.TipoEmpresa != nil {
+		tipo = *p.TipoEmpresa
+	}
+	return tipo == "ALL" || tipo == tipoEmpresa || (tipo == "ME" && tipoEmpresa == "EPP")
 }
 
 // EmpresaBillingInfo holds the minimum empresa data needed by BillingGuard.Check.
@@ -191,6 +203,28 @@ func (r *Repository) GetEmpresaBillingInfo(ctx context.Context, empresaID uuid.U
 	return &info, nil
 }
 
+// FindStripeCustomer devolve o cliente do Stripe da empresa, ou "" quando ela
+// ainda não assinou. O id da empresa de um MEI é o mesmo nas duas tabelas; a
+// assinatura feita como MEI fica em meis e a feita como ME/EPP, em empresas.
+// Por isso a tabela do tipo atual vem primeiro e a outra só completa.
+func (r *Repository) FindStripeCustomer(ctx context.Context, empresaID uuid.UUID) (string, error) {
+	var cliente string
+	err := r.db.Pool().QueryRow(ctx, `
+		SELECT COALESCE(
+			CASE WHEN e.tipo <> 'MEI' THEN NULLIF(e.stripe_customer_id, '') END,
+			NULLIF(m.stripe_customer_id, ''),
+			NULLIF(e.stripe_customer_id, ''),
+			'')
+		FROM (SELECT $1::uuid AS id) alvo
+		LEFT JOIN empresas e ON e.id = alvo.id
+		LEFT JOIN meis     m ON m.id = alvo.id
+	`, empresaID).Scan(&cliente)
+	if err != nil {
+		return "", fmt.Errorf("FindStripeCustomer: %w", err)
+	}
+	return cliente, nil
+}
+
 // GetPlano returns the active plan for a given plan ID.
 // If planoID is nil, falls back to the Trial plan for the given tipoEmpresa
 // (e.g. "Trial ME" for tipo="ME").
@@ -269,26 +303,40 @@ func slugToPlanoNome(slug string) string {
 	return ""
 }
 
-// FindStripePriceBySlug resolves a frontend plan slug to its current
-// stripe_price_id by querying the planos table. Returns "" if the slug is
-// unknown or the plan has no price (e.g. EPP placeholder).
-func (r *Repository) FindStripePriceBySlug(ctx context.Context, slug string) (string, string, error) {
+// FindPlanoBySlug busca na tabela planos o plano ativo que corresponde ao slug do
+// checkout. Devolve nil, sem erro, quando o slug não existe ou o plano não está no banco.
+func (r *Repository) FindPlanoBySlug(ctx context.Context, slug string) (*Plano, error) {
 	nome := slugToPlanoNome(slug)
 	if nome == "" {
-		return "", "", nil
+		return nil, nil
 	}
-	var priceID *string
+	var p Plano
 	err := r.db.Pool().QueryRow(ctx, `
-		SELECT stripe_price_id
+		SELECT id, nome, tipo_empresa, stripe_price_id
 		FROM planos
 		WHERE nome = $1 AND ativo = true
 		LIMIT 1
-	`, nome).Scan(&priceID)
+	`, nome).Scan(&p.ID, &p.Nome, &p.TipoEmpresa, &p.StripePriceID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
 	if err != nil {
-		return "", nome, fmt.Errorf("FindStripePriceBySlug(%s): %w", slug, err)
+		return nil, fmt.Errorf("FindPlanoBySlug(%s): %w", slug, err)
 	}
-	if priceID == nil {
-		return "", nome, nil
+	return &p, nil
+}
+
+// FindTipoEmpresa devolve o tipo atual da empresa (MEI, ME ou EPP). Quem migrou de
+// MEI para ME continua com a chave antiga, então o tipo vem sempre do cadastro. Sem
+// linha em empresas é o MEI antigo.
+func (r *Repository) FindTipoEmpresa(ctx context.Context, empresaID uuid.UUID) (string, error) {
+	var tipo string
+	err := r.db.Pool().QueryRow(ctx, `SELECT tipo FROM empresas WHERE id = $1`, empresaID).Scan(&tipo)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "MEI", nil
 	}
-	return *priceID, nome, nil
+	if err != nil {
+		return "", fmt.Errorf("FindTipoEmpresa: %w", err)
+	}
+	return tipo, nil
 }

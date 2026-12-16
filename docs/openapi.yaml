@@ -528,6 +528,12 @@ paths:
                     type: string
                     format: uri
                     example: "https://billing.stripe.com/session/live_xxx"
+        "400":
+          description: A empresa da chave ainda não tem assinatura (`NO_STRIPE_CUSTOMER`)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         "401":
           $ref: '#/components/responses/Unauthorized'
         "500":

@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/christopheScantelbury/nota-mei-gateway/api/internal/billing"
+	"github.com/christopheScantelbury/nota-mei-gateway/api/internal/config"
 	"github.com/christopheScantelbury/nota-mei-gateway/api/pkg/email"
 	"github.com/christopheScantelbury/nota-mei-gateway/api/pkg/supabase"
 	"github.com/gofiber/fiber/v2"
@@ -24,12 +25,13 @@ type StripeWebhookHandler struct {
 	db         *supabase.Client
 	billingGrd *billing.Guard // optional — invalidates subscription cache on events
 	emailSvc   *email.Service // optional — sends transactional emails
+	siteURL    string         // endereço do site, para os links dos e-mails
 }
 
 // NewStripeWebhookHandler creates a handler that validates Stripe events
 // using the given webhook signing secret.
 func NewStripeWebhookHandler(secret string, db *supabase.Client) *StripeWebhookHandler {
-	return &StripeWebhookHandler{secret: secret, db: db}
+	return &StripeWebhookHandler{secret: secret, db: db, siteURL: config.DefaultSiteURL}
 }
 
 // WithBillingGuard sets the BillingGuard so the webhook handler can invalidate
@@ -45,6 +47,12 @@ func (h *StripeWebhookHandler) WithBillingGuard(g *billing.Guard) *StripeWebhook
 // on billing events (e.g. invoice.payment_failed).
 func (h *StripeWebhookHandler) WithEmailService(svc *email.Service) *StripeWebhookHandler {
 	h.emailSvc = svc
+	return h
+}
+
+// WithSiteURL define o endereço do site usado nos links dos e-mails.
+func (h *StripeWebhookHandler) WithSiteURL(siteURL string) *StripeWebhookHandler {
+	h.siteURL = siteURL
 	return h
 }
 
@@ -529,55 +537,49 @@ func (h *StripeWebhookHandler) handleInvoicePaymentFailed(ctx context.Context, e
 	}
 	h.invalidateCacheBySubscriptionID(ctx, inv.SubscriptionID)
 
-	// Send payment-failed email asynchronously — fetch MEI details from DB.
+	// O aviso sai em segundo plano: e-mail fora do ar não pode fazer o Stripe reenviar o evento.
 	if h.emailSvc != nil {
-		subID := inv.SubscriptionID
-		amountDue := inv.AmountDue
-		emailSvc := h.emailSvc
-		db := h.db
 		go func(baseCtx context.Context) { //nolint:contextcheck
 			ctx2, cancel := context.WithTimeout(baseCtx, 10*time.Second)
 			defer cancel()
-
-			// Owner = MEI OR empresa. Try empresas first (ME/EPP), fall back to meis.
-			type ownerRow struct {
-				Email       string
-				RazaoSocial string
-			}
-			var owner ownerRow
-			row := db.Pool().QueryRow(ctx2, `
-				SELECT e.email, e.razao_social
-				FROM empresas e
-				JOIN emissoes_mensais em ON em.empresa_id = e.id
-				WHERE em.stripe_subscription_id = $1
-				LIMIT 1
-			`, subID)
-			if err := row.Scan(&owner.Email, &owner.RazaoSocial); err != nil {
-				row = db.Pool().QueryRow(ctx2, `
-					SELECT m.email, m.razao_social
-					FROM meis m
-					JOIN emissoes_mensais em ON em.mei_id = m.id
-					WHERE em.stripe_subscription_id = $1
-					LIMIT 1
-				`, subID)
-				if err := row.Scan(&owner.Email, &owner.RazaoSocial); err != nil {
-					log.Ctx(ctx2).Warn().Err(err).Str("sub_id", subID).
-						Msg("stripe webhook: could not fetch owner for payment-failed email")
-					return
-				}
-			}
-
-			// Format amount: Stripe stores in centavos (BRL).
-			valorBRL := fmt.Sprintf("%.2f", float64(amountDue)/100.0)
-			portalURL := "https://billing.stripe.com/p/login/"
-
-			if err := emailSvc.SendPagamentoFalhou(ctx2, owner.Email, owner.RazaoSocial, "", valorBRL, portalURL); err != nil {
-				log.Ctx(ctx2).Warn().Err(err).Msg("email pagamento-falhou falhou")
-			}
+			h.avisarPagamentoRecusado(ctx2, inv)
 		}(context.WithoutCancel(ctx))
 	}
 
 	return nil
+}
+
+// avisarPagamentoRecusado manda o e-mail para a empresa dona da assinatura. O
+// botão leva à página de plano do painel: o endereço do portal do Stripe só vale
+// por alguns minutos e não serve para e-mail.
+func (h *StripeWebhookHandler) avisarPagamentoRecusado(ctx context.Context, inv invoiceEvent) {
+	var para, planoNome string
+	p := email.PagamentoFalhouParams{
+		ValorBRL:  email.FormatBRL(float64(inv.AmountDue) / 100), // o Stripe manda centavos
+		PainelURL: h.siteURL + "/billing",
+	}
+	err := h.db.Pool().QueryRow(ctx, `
+		SELECT e.email, e.razao_social, e.cnpj, COALESCE(p.nome, ''),
+		       EXISTS (SELECT 1 FROM empresas o WHERE o.user_id = e.user_id AND o.id <> e.id)
+		FROM emissoes_mensais em
+		JOIN empresas e ON e.id = em.empresa_id
+		LEFT JOIN planos p ON p.id = em.plano_id
+		WHERE em.stripe_subscription_id = $1
+		ORDER BY em.competencia DESC
+		LIMIT 1
+	`, inv.SubscriptionID).Scan(&para, &p.RazaoSocial, &p.CNPJ, &planoNome, &p.VariasEmpresas)
+	if err != nil {
+		log.Ctx(ctx).Warn().Err(err).Str("sub_id", inv.SubscriptionID).
+			Msg("stripe webhook: could not fetch owner for payment-failed email")
+		return
+	}
+	// Trial não é cobrado: se aparece aqui, o plano da assinatura não foi gravado.
+	if !billing.IsTrialPlanName(planoNome) {
+		p.PlanoNome = planoNome
+	}
+	if err := h.emailSvc.SendPagamentoFalhou(ctx, para, p); err != nil {
+		log.Ctx(ctx).Warn().Err(err).Msg("email pagamento-falhou falhou")
+	}
 }
 
 // invalidateCacheBySubscriptionID looks up the owner (MEI or empresa) for a

@@ -263,29 +263,49 @@ func BoasVindasHTML(p BoasVindasParams) string {
 
 // PagamentoFalhouParams holds the data for the payment-failed email.
 type PagamentoFalhouParams struct {
-	RazaoSocial string
-	PlanoNome   string
-	ValorBRL    string
-	PortalURL   string
+	RazaoSocial    string
+	CNPJ           string
+	PlanoNome      string // vazio: plano desconhecido, a linha não aparece
+	ValorBRL       string
+	PainelURL      string // página de plano do painel
+	VariasEmpresas bool   // a conta tem outras empresas
 }
 
 // PagamentoFalhouHTML returns the HTML body for a payment-failed notification.
 func PagamentoFalhouHTML(p PagamentoFalhouParams) string {
+	empresa := html.EscapeString(p.RazaoSocial)
+	var plano, conferir string
+	if p.PlanoNome != "" {
+		plano = fmt.Sprintf(`
+  <div class="label">Plano</div>
+  <div class="value">%s</div>`, html.EscapeString(p.PlanoNome))
+	}
+	if p.VariasEmpresas {
+		conferir = fmt.Sprintf(`
+  <p>Sua conta tem mais de uma empresa. Confira se a empresa selecionada no painel é <strong>%s</strong>.</p>`, empresa)
+	}
 	return htmlOpen() + fmt.Sprintf(`
 <div class="body">
-  <h2>Falha no Pagamento</h2>
-  <p>Olá, <strong>%s</strong>. Não foi possível processar o pagamento da sua assinatura. Para evitar a interrupção do serviço, atualize seu método de pagamento.</p>
-  <hr class="divider"/>
-  <div class="label">Plano</div>
-  <div class="value">%s</div>
+  <h2>O pagamento da assinatura foi recusado</h2>
+  <p>Olá. Não conseguimos cobrar a assinatura da empresa <strong>%s</strong> (CNPJ %s) no NotaFácil. Enquanto o pagamento não for feito, ela não consegue emitir notas.</p>
+  <hr class="divider"/>%s
   <div class="label">Valor</div>
   <div class="value">R$ %s</div>
   <hr class="divider"/>
-  <p><a class="btn" href="%s">Atualizar Pagamento</a></p>
-  <p class="hint" style="margin-top:16px;">O link acima expira em 24 horas. Se precisar de ajuda, entre em contato com nosso suporte.</p>
+  <p>Para trocar o cartão, abra a página do seu plano no botão abaixo e clique em <strong>Gerenciar Plano</strong>.</p>%s
+  <p><a class="btn" href="%s">Atualizar pagamento</a></p>
 </div>
-`, p.RazaoSocial, p.PlanoNome, p.ValorBRL, p.PortalURL) +
+`, empresa, html.EscapeString(formatCNPJ(p.CNPJ)), plano, html.EscapeString(p.ValorBRL), conferir, html.EscapeString(p.PainelURL)) +
 		htmlClose()
+}
+
+// formatCNPJ põe a pontuação: 11111111000101 → 11.111.111/0001-01. Fora do
+// tamanho esperado, devolve como veio.
+func formatCNPJ(c string) string {
+	if len(c) != 14 {
+		return c
+	}
+	return c[:2] + "." + c[2:5] + "." + c[5:8] + "/" + c[8:12] + "-" + c[12:]
 }
 
 // BoasVindasMEParams holds the data for the ME welcome email.
