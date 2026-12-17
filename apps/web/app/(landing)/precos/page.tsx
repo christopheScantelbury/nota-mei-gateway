@@ -30,7 +30,6 @@ const FEATURE_TABLE_STATIC = [
   { feature: 'Simples Nacional + LP',   trial: '✓',    starter: '✓',       basic: '✓',          pro: '✓',         business: '✓' },
   { feature: 'Multi-empresa',           trial: '✓',    starter: '✓',       basic: '✓',          pro: '✓',         business: '✓' },
   { feature: 'Modelos de nota',         trial: '—',    starter: '—',       basic: '✓',          pro: '✓',         business: '✓' },
-  { feature: 'Notas recorrentes',       trial: '—',    starter: '—',       basic: '✓',          pro: '✓',         business: '✓' },
   { feature: 'Links de cobrança',       trial: '—',    starter: '—',       basic: '✓',          pro: '✓',         business: '✓' },
   { feature: 'Chaves de API',           trial: '—',    starter: '—',       basic: '—',          pro: '✓',         business: '✓' },
   { feature: 'Notificações automáticas', trial: '—',   starter: '—',       basic: '—',          pro: '✓',         business: '✓' },
