@@ -31,6 +31,7 @@ import {
   validarHoras,
   type ErrosHoras,
 } from '@/lib/horas'
+import { competenciaValida } from '@/lib/repetir-mes'
 import type { NotaTemplate } from '@/app/api/templates/route'
 import type { Cliente, ClienteAutocomplete } from '@/lib/types-cliente'
 import type { RegimeTributario } from '@/lib/types'
@@ -314,15 +315,18 @@ export default function NovaNota() {
         if (saida.signal.aborted || !esperandoRef.current.includes('de')) return
         if (!r?.servico || !r.tomador) return concluir(['de'], false)
         if (r.servico.codigo_nbs) setCodigoNbs(r.servico.codigo_nbs)
+        // A Virada do mês manda o mês da nota nova; sem ele, vale o da copiada.
+        const pedida = searchParams.get('competencia')
+        const competenciaNova = competenciaValida(pedida) ? pedida : r.competencia
         // #308: no modo horas, o valor continua sendo horas × valor da hora
         // e o trecho padrão é mantido na descrição copiada.
         aplicarServicoBase(
           r.servico.discriminacao || horasRef.current.discriminacao,
           r.servico.valor != null ? String(r.servico.valor) : null,
-          r.competencia || horasRef.current.competencia,
+          competenciaNova || horasRef.current.competencia,
         )
         if (r.servico.aliquota_iss != null && r.servico.aliquota_iss > 0) setAliquotaIss(String(r.servico.aliquota_iss))
-        if (r.competencia) setCompetencia(r.competencia)
+        if (competenciaNova) setCompetencia(competenciaNova)
         setTipoPessoa(r.tomador.tipo)
         if (r.tomador.documento) {
           setDocumento(r.tomador.tipo === 'PJ' ? maskCNPJ(r.tomador.documento) : maskCPF(r.tomador.documento))
