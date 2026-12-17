@@ -25,7 +25,7 @@ const BENEFICIOS = [
     titulo: 'Qualquer município do Brasil',
     descricao:
       'Funciona para ME prestando serviço em qualquer município ' +
-      'já integrado ao NFS-e Nacional — não só Manaus.',
+      'já integrado ao NFS-e Nacional.',
   },
   {
     icone: '⚡',

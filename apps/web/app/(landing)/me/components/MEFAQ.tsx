@@ -33,9 +33,8 @@ const FAQS = [
   {
     pergunta: 'Quanto custa?',
     resposta:
-      'Estamos em trial gratuito para ME durante o período de lançamento. ' +
-      'Os planos definitivos serão comunicados por e-mail antes da ativação. ' +
-      'Não há cobrança automática — você decide quando e se ativar um plano pago.',
+      'O teste tem 5 notas e não pede cartão. Depois, você escolhe um dos planos desta página. ' +
+      'Não há cobrança automática: o plano pago só começa quando você assina.',
   },
   {
     pergunta: 'Posso cancelar ou substituir uma nota emitida?',

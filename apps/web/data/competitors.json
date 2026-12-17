@@ -9,10 +9,8 @@
     "plugnotas": "PlugNotas"
   },
   "features": [
-    { "id": "client_data_saved",      "label": "Dados do cliente salvos para reusar",         "highlight": true,  "values": { "notafacil": "✅", "emissor_nacional": "❌",        "focus_nfe": "✅",         "enotas": "✅",            "plugnotas": "✅" } },
-    { "id": "fast_emission",          "label": "Emissão em ~30 segundos",                     "highlight": true,  "values": { "notafacil": "✅", "emissor_nacional": "❌",        "focus_nfe": "Parcial",    "enotas": "Parcial",       "plugnotas": "Parcial" } },
-    { "id": "email_auto",             "label": "PDF + XML automáticos por e-mail",            "highlight": false, "values": { "notafacil": "✅", "emissor_nacional": "❌",        "focus_nfe": "✅",         "enotas": "✅",            "plugnotas": "✅" } },
-    { "id": "recurring_emission",     "label": "Emissão recorrente / em lote",                "highlight": false, "values": { "notafacil": "✅", "emissor_nacional": "❌",        "focus_nfe": "Parcial",    "enotas": "Parcial",       "plugnotas": "Parcial" } },
+    { "id": "client_data_saved",      "label": "Dados do cliente salvos para reusar",         "highlight": true,  "values": { "notafacil": "✅", "emissor_nacional": "Últimos tomadores",        "focus_nfe": "✅",         "enotas": "✅",            "plugnotas": "✅" } },
+    { "id": "email_auto",             "label": "Nota enviada ao cliente por e-mail",          "highlight": false, "values": { "notafacil": "✅", "emissor_nacional": "Não consta no guia",        "focus_nfe": "✅",         "enotas": "✅",            "plugnotas": "✅" } },
     { "id": "rest_json",              "label": "API REST · JSON · Bearer",                    "highlight": false, "values": { "notafacil": "✅", "emissor_nacional": "❌",        "focus_nfe": "✅",         "enotas": "Parcial",       "plugnotas": "✅" } },
     { "id": "sandbox_no_signup",      "label": "Sandbox público sem cadastro",                "highlight": true,  "values": { "notafacil": "✅", "emissor_nacional": "❌",        "focus_nfe": "❌",         "enotas": "❌",            "plugnotas": "❌" } },
     { "id": "mei_dedicated",          "label": "Produto dedicado para MEI",                   "highlight": true,  "values": { "notafacil": "✅", "emissor_nacional": "Genérico",  "focus_nfe": "❌",         "enotas": "❌ (não atende MEI)", "plugnotas": "❌" } },
