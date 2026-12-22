@@ -6,7 +6,7 @@ Desde 1º de novembro de 2026, ME e EPP optantes do Simples Nacional que prestam
 
 ## Para quem emite nota (MEI, ME, EPP)
 
-- [NotaFácil para ME e EPP](https://www.emitirnotafacil.com.br/me): emissão pelo painel, clientes salvos, "emitir outra igual", envio do PDF e do XML oficial ao tomador por e-mail, notas recorrentes nos planos acima do Start.
+- [NotaFácil para ME e EPP](https://www.emitirnotafacil.com.br/me): emissão pelo painel, clientes salvos, "emitir outra igual" e envio ao tomador, por e-mail, do link oficial da nota (PDF e XML). Indicado para quem emite várias notas por mês para os mesmos clientes; quem emite uma ou duas resolve no emissor gratuito do governo.
 - [NotaFácil para MEI](https://www.emitirnotafacil.com.br/mei): emissão de NFS-e para microempreendedor individual.
 - [Preços](https://www.emitirnotafacil.com.br/precos): planos mensais com cota de notas e teste grátis de 5 notas. Valores atualizados nesta página.
 - [Certificado A1](https://www.emitirnotafacil.com.br/certificado-a1): a emissão exige certificado digital A1 (.pfx) da empresa.

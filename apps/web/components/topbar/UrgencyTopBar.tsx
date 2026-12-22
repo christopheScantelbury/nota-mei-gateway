@@ -3,7 +3,6 @@
 import { useEffect, useState } from 'react'
 import Link from 'next/link'
 import { isTopbarDismissed, dismissTopbar } from '@/lib/cookies/topbar'
-import { VIGENCIA_DATE } from '@/lib/dates/countdown'
 import { trackTopbarView, trackTopbarDismiss, trackCtaClick } from '@/lib/analytics/events'
 
 /**
@@ -28,10 +27,8 @@ interface UrgencyTopBarProps {
 export default function UrgencyTopBar({ initialDismissed = false }: UrgencyTopBarProps) {
   // SSR já sabe se está dismissed (via cookie lido no servidor) — sem flash.
   const [visible, setVisible] = useState(!initialDismissed)
-  const [isPostVigencia, setIsPostVigencia] = useState(false)
 
   useEffect(() => {
-    setIsPostVigencia(new Date() >= VIGENCIA_DATE)
     // Reconfirma do cookie do browser (cobre caso de cookie expirar entre SSR
     // e hydration, ou dismiss em outra aba). Mantém em sincronia.
     const dismissed = isTopbarDismissed()
@@ -58,9 +55,7 @@ export default function UrgencyTopBar({ initialDismissed = false }: UrgencyTopBa
 
   if (!visible) return null
 
-  const message = isPostVigencia
-    ? 'NFS-e Nacional obrigatória para ME e EPP desde 01/11/2026 — emita a sua agora'
-    : 'NFS-e Nacional obrigatória em Nov/2026 — Migre antes da multidão'
+  const message = 'NFS-e Nacional obrigatória para ME e EPP do Simples desde 01/11/2026'
 
   return (
     <div
