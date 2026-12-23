@@ -30,20 +30,23 @@ export const metadata: Metadata = {
   alternates: { canonical: 'https://emitirnotafacil.com.br/gateway' },
 }
 
+// Roda como está: a chave é a pública do sandbox, que não emite nota.
 const curlSnippet = `curl -X POST https://api.emitirnotafacil.com.br/v1/nfse \\
-  -H "Authorization: Bearer $API_KEY" \\
+  -H "Authorization: Bearer sk_test_sandbox_demo" \\
   -H "Content-Type: application/json" \\
   -d '{
+    "competencia": "2026-12",
     "tomador": {
-      "cnpj": "12345678000190",
+      "tipo": "PJ",
+      "documento": "12345678000190",
       "razao_social": "Cliente LTDA"
     },
     "servico": {
-      "descricao": "Consultoria em software",
+      "discriminacao": "Consultoria em software",
       "valor": 1500.00,
       "codigo_nbs": "01.01.01.10"
     },
-    "webhook_url": "https://meusite.com/webhooks/nfse"
+    "webhook_url": "https://seusistema.example/webhooks/nfse"
   }'`
 
 const infraStack = [
@@ -109,7 +112,7 @@ export default function GatewayLandingPage() {
       <section className="pt-32 pb-16 px-4">
         <div className="mx-auto max-w-6xl flex flex-col lg:flex-row items-start gap-12">
           {/* Texto */}
-          <div className="flex-1">
+          <div className="flex-1 w-full min-w-0">
             <span className="inline-block bg-navy-700 border border-navy-600 text-persona-api text-xs font-semibold px-3 py-1 rounded-full mb-6">
               NotaFácil API — by ScantelburyDevs
             </span>
@@ -149,7 +152,7 @@ export default function GatewayLandingPage() {
           </div>
 
           {/* Code snippet */}
-          <div className="flex-1 w-full">
+          <div className="flex-1 w-full min-w-0">
             <div className="bg-navy-700 border border-navy-600 rounded-2xl overflow-hidden">
               <div className="flex items-center gap-2 px-4 py-3 border-b border-navy-600 bg-navy-900/50">
                 <span className="w-3 h-3 rounded-full bg-red-500/70" />
