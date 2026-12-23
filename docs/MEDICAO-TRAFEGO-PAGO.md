@@ -106,6 +106,24 @@ ORDER BY created_at DESC;
 > ℹ️ Depende do **auto-tagging** do Google Ads estar ligado (padrão: sim) pra o `gclid`
 > chegar na URL. Vale conferir em *Configurações da conta → Tagging automática*.
 
+### (B.1) Cadastro de desenvolvedor
+
+O `/cadastro/dev` não cria linha em `empresas`. A origem fica em `auth.users.raw_app_meta_data->'atribuicao'`
+(sem migration), gravada pela rota `/api/auth/register-dev`:
+
+```sql
+SELECT created_at::date AS dia,
+       COALESCE(raw_app_meta_data->'atribuicao'->>'utm_source',
+                CASE WHEN raw_app_meta_data->'atribuicao' ? 'gclid' THEN 'google(gclid)' END,
+                'orgânico/direto') AS origem,
+       raw_app_meta_data->'atribuicao'->>'utm_campaign' AS campanha,
+       COUNT(*) AS cadastros
+FROM auth.users
+WHERE raw_user_meta_data->>'is_dev_account' = 'true'
+GROUP BY 1, 2, 3
+ORDER BY 1 DESC;
+```
+
 ---
 
 ## 3. (C) Proposta em aberto — repensar o banner
