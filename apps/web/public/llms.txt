@@ -21,7 +21,6 @@ Desde 1º de novembro de 2026, ME e EPP optantes do Simples Nacional que prestam
 - [Erros da API e rejeições reais da Receita](https://www.emitirnotafacil.com.br/docs/erros): E0014, E0121, E0166, E0600, E0625, E0710, E0714.
 - [Webhooks](https://www.emitirnotafacil.com.br/docs/webhooks)
 - [Ambientes](https://www.emitirnotafacil.com.br/docs/ambientes)
-- [SDKs (beta)](https://www.emitirnotafacil.com.br/docs/sdks)
 - [Especificação OpenAPI](https://www.emitirnotafacil.com.br/openapi.yaml)
 
 ## Optional

@@ -84,9 +84,9 @@ nota-mei-gateway/
 │       ├── app/(landing)/      # Landing page (SSG)
 │       └── app/(onboarding)/   # Cadastro + Login
 ├── packages/
-│   ├── sdk-node/               # SDK Node.js oficial
-│   ├── sdk-python/             # SDK Python oficial
-│   └── sdk-woo/                # Plugin WooCommerce
+│   ├── sdk-node/               # SDK Node.js (não publicado)
+│   ├── sdk-python/             # SDK Python (não publicado)
+│   └── sdk-woo/                # Plugin WooCommerce (não publicado)
 ├── supabase/
 │   └── migrations/             # Migrations SQL versionadas
 ├── docs/
@@ -219,15 +219,11 @@ Consulte `docs/openapi.yaml` para o contrato completo ou importe `docs/postman-c
 
 ---
 
-## SDKs oficiais
+## SDKs
 
-| SDK | Instalação |
-|---|---|
-| Node.js | `npm install @nota-mei/sdk` |
-| Python | `pip install nota-mei-sdk` |
-| WooCommerce | Plugin disponível em `packages/sdk-woo/` |
-| Zapier | App disponível em `packages/sdk-zapier/` |
-| Google Sheets | Add-on em `packages/sdk-sheets/` |
+O código está em `packages/` (Node.js, Python, WooCommerce, Zapier e Google Sheets), mas **nenhum pacote foi publicado** no npm,
+no PyPI, no WordPress nem no Zapier. Não divulgar comando de instalação antes de publicar: qualquer pessoa pode registrar o nome.
+Por enquanto, a integração é direta pela API REST.
 
 ---
 

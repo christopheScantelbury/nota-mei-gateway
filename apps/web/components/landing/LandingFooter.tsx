@@ -75,7 +75,6 @@ export default function LandingFooter() {
               <ul className="flex flex-col gap-2.5 text-sm text-text-2">
                 <li><Link href="/docs"             className="hover:text-text-1 transition">Documentação</Link></li>
                 <li><Link href="/docs/quickstart"  className="hover:text-text-1 transition">Quickstart</Link></li>
-                <li><Link href="/docs/sdks"        className="hover:text-text-1 transition">SDKs</Link></li>
                 <li><Link href="/sandbox"          className="hover:text-text-1 transition">Sandbox</Link></li>
                 <li><Link href="/status"           className="hover:text-text-1 transition">Status da API</Link></li>
               </ul>

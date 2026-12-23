@@ -16,7 +16,7 @@ const ATALHOS = [
   { href: '/gateway', emoji: '🔌', title: 'NotaFácil API',     desc: 'Integre emissão de NFS-e no seu SaaS via API REST' },
   { href: '/blog',    emoji: '📚', title: 'Blog',              desc: 'Guias práticos sobre NFS-e, certificado A1 e tributação' },
   { href: '/precos',  emoji: '💳', title: 'Preços',            desc: 'Planos a partir do gratuito · sem cartão de crédito' },
-  { href: '/docs',    emoji: '⚙️', title: 'Documentação',      desc: 'API REST, webhooks, SDKs e exemplos prontos' },
+  { href: '/docs',    emoji: '⚙️', title: 'Documentação',      desc: 'API REST, webhooks e exemplos prontos' },
 ]
 
 export default function NotFound() {

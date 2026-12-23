@@ -58,21 +58,17 @@ const infraStack = [
   { name: 'Prometheus', color: '#E6522C' },
 ]
 
-type SdkPackage = { type: 'package'; name: string; subtitle: string; install: string; docsHref: string }
-type SdkAccess  = { type: 'access';  name: string; subtitle: string; cadastroHref: string }
-type Sdk = SdkPackage | SdkAccess
-
-const sdks: Sdk[] = [
-  { type: 'package', name: 'Node.js',     subtitle: 'TypeScript · Mantido oficialmente',        install: 'npm install @notamei/gateway', docsHref: '/docs' },
-  { type: 'package', name: 'Python',      subtitle: 'Python 3.10+ · Mantido oficialmente',      install: 'pip install notamei',           docsHref: '/docs' },
-  { type: 'access',  name: 'WooCommerce', subtitle: 'Plugin WordPress · Instalação em 1 clique', cadastroHref: '/cadastro/dev?origem=sdk-woocommerce' },
-  { type: 'access',  name: 'Zapier',      subtitle: 'No-code · 6.000+ integrações',               cadastroHref: '/cadastro/dev?origem=sdk-zapier' },
+const recursos = [
+  { nome: 'Primeiros passos',   desc: 'Da chave à primeira nota, com exemplo em curl e a verificação do webhook.', href: '/docs/quickstart' },
+  { nome: 'Referência da API',  desc: 'Todos os endpoints, campos e respostas.',                                              href: '/docs/referencia' },
+  { nome: 'Erros e rejeições',  desc: 'Os erros da API e as rejeições da Receita, com o que fazer em cada uma.',               href: '/docs/erros' },
+  { nome: 'OpenAPI 3.1',        desc: 'O arquivo da especificação, para importar no Postman ou gerar o cliente na sua linguagem.', href: '/openapi.yaml' },
 ]
 
 const faqs = [
   {
     q: 'Quanto tempo leva para integrar?',
-    a: 'Em média uma tarde. A API segue padrões REST com JSON. Você faz um POST, recebe 202 Accepted com nota_id, e o resultado chega via webhook assinado. Há SDKs prontos para Node.js e Python.',
+    a: 'Em média uma tarde. A API segue padrões REST com JSON. Você faz um POST, recebe 202 Accepted com nota_id, e o resultado chega via webhook assinado.',
   },
   {
     q: 'A API funciona em modo sandbox?',
@@ -299,7 +295,7 @@ export default function GatewayLandingPage() {
               </div>
               <ul className="flex flex-col gap-3">
                 {[
-                  'Integrado em 1 tarde com o SDK',
+                  'Integrado em 1 tarde',
                   'Atualizações automáticas quando a Receita muda',
                   'Certificado A1 cifrado com AES-256-GCM',
                   '5.000+ municípios cobertos',
@@ -317,79 +313,41 @@ export default function GatewayLandingPage() {
         </div>
       </AnimatedSection>
 
-      {/* SDKs — Tasks 1, 2, 3 */}
+      {/* Documentação */}
       <AnimatedSection className="py-24 px-4 bg-navy-700/40" delay={0.1}>
         <div className="mx-auto max-w-4xl">
           <h2 className="font-display text-3xl font-extrabold text-center mb-4">
             Integre em qualquer linguagem
           </h2>
           <p className="text-text-2 text-center mb-12">
-            Bibliotecas oficiais mantidas pela ScantelburyDevs.
-            Suporte garantido. Atualizações automáticas com cada versão da API.
+            A API é REST com JSON. Se a sua linguagem faz uma requisição HTTP, ela emite nota.
           </p>
           <div className="grid sm:grid-cols-2 lg:grid-cols-4 gap-4">
-            {sdks.map((sdk) => (
-              <div
-                key={sdk.name}
-                className="bg-navy-700 border border-navy-600 rounded-xl p-5 flex flex-col gap-3"
+            {recursos.map(({ nome, desc, href }) => (
+              <a
+                key={href}
+                href={href}
+                className="bg-navy-700 border border-navy-600 rounded-xl p-5 flex flex-col gap-3 hover:border-persona-api transition"
               >
-                <div className="flex items-start justify-between gap-x-2 gap-y-1 flex-wrap">
-                  <p className="font-display font-bold text-text-1">{sdk.name}</p>
-                  <span className="text-xs font-mono px-2 py-0.5 rounded-full bg-nota-autorizada/10 text-nota-autorizada border border-nota-autorizada/20 shrink-0">
-                    Oficial
-                  </span>
-                </div>
-                <p className="text-text-2 text-xs">{sdk.subtitle}</p>
-                {sdk.type === 'package' ? (
-                  <>
-                    <div className="bg-navy-900 rounded-lg px-3 py-2 overflow-x-auto">
-                      <code className="text-xs font-mono text-persona-api whitespace-nowrap">
-                        {sdk.install}
-                      </code>
-                    </div>
-                    <Link
-                      href={sdk.docsHref}
-                      className="text-xs text-persona-api font-semibold hover:underline mt-auto"
-                    >
-                      Ver documentação →
-                    </Link>
-                  </>
-                ) : (
-                  <>
-                    {/* Spacer para alinhar com os cards de package */}
-                    <div className="flex-1" />
-                  <Link
-                    href={sdk.cadastroHref}
-                    className="text-center text-sm font-semibold py-2 rounded-lg border border-navy-600 text-text-1 hover:border-persona-api transition"
-                  >
-                    Acessar SDK →
-                  </Link>
-                  </>
-                )}
-              </div>
+                <p className="font-display font-bold text-text-1">{nome}</p>
+                <p className="text-text-2 text-xs leading-relaxed">{desc}</p>
+              </a>
             ))}
           </div>
 
-          {/* CTA abaixo dos SDKs — Task 3 */}
-          <div className="mt-12 text-center">
-            <p className="text-sm text-text-2 mb-4">Precisa de uma linguagem não listada?</p>
-            <div className="flex gap-3 justify-center flex-wrap">
-              <Link
-                href="/cadastro/dev"
-                className="bg-persona-api text-white font-semibold px-6 py-2.5 rounded-lg text-sm hover:opacity-90 transition"
-              >
-                Criar conta e acessar SDKs →
-              </Link>
-              <Link
-                href="/docs/sdks"
-                className="border border-navy-600 text-text-1 font-semibold px-6 py-2.5 rounded-lg text-sm hover:border-persona-api transition"
-              >
-                Ver documentação completa
-              </Link>
-            </div>
-            <p className="text-xs text-text-2 mt-4">
-              Todos os SDKs inclusos em qualquer plano · Suporte técnico garantido
-            </p>
+          <div className="mt-12 flex gap-3 justify-center flex-wrap">
+            <Link
+              href="/cadastro/dev"
+              className="bg-persona-api text-white font-semibold px-6 py-2.5 rounded-lg text-sm hover:opacity-90 transition"
+            >
+              Criar chave de teste →
+            </Link>
+            <Link
+              href="/docs"
+              className="border border-navy-600 text-text-1 font-semibold px-6 py-2.5 rounded-lg text-sm hover:border-persona-api transition"
+            >
+              Ver documentação completa
+            </Link>
           </div>
         </div>
       </AnimatedSection>
@@ -432,7 +390,6 @@ export default function GatewayLandingPage() {
                     { feature: 'Certificado A1 gerenciado na nuvem',                 direto: false, genericas: false as boolean | null, gateway: true },
                     { feature: 'Cancelamento e substituição (e101101/e105102)',      direto: false, genericas: null  as boolean | null, gateway: true },
                     { feature: 'Sandbox incluso sem custo adicional',                direto: false, genericas: null  as boolean | null, gateway: true },
-                    { feature: 'SDK Node.js, Python e PHP mantidos',                 direto: false, genericas: null  as boolean | null, gateway: true },
                     { feature: 'Webhooks assinados (HMAC-SHA256) com retry',         direto: false, genericas: null  as boolean | null, gateway: true },
                     { feature: 'NFS-e Nacional v1.01 (obrigatória nov/2026)', direto: false, genericas: null  as boolean | null, gateway: true },
                     { feature: 'Suporte técnico em pt-BR',                           direto: false, genericas: null  as boolean | null, gateway: true },

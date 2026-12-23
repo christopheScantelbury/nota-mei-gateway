@@ -8,7 +8,7 @@ const CHANGELOG: Entry[] = [
     items: [
       'Sandbox público sem cadastro (sk_test_sandbox_demo) — testa em 30 segundos',
       'Developer portal com referência interativa Scalar, guias e playground',
-      'Spec OpenAPI 3.1 completa em docs/openapi.yaml — fonte de verdade para SDKs',
+      'Spec OpenAPI 3.1 completa em docs/openapi.yaml',
       'Tipos TypeScript gerados automaticamente via openapi-typescript no CI',
       'Rate limiter in-memory por IP para o sandbox (20 req/hora)',
     ],

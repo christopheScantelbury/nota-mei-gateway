@@ -65,7 +65,7 @@ export const ANCHOR_PLAN_META: PricingPlanMeta[] = [
     bullets: [
       'API REST · JSON · Bearer',
       'Webhooks HMAC-SHA256',
-      'SDKs Node/Python/PHP',
+      'Especificação OpenAPI 3.1 pública',
       'Sandbox público sem cadastro',
     ],
     primaryCta: {

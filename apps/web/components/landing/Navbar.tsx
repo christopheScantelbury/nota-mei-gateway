@@ -91,7 +91,7 @@ function getMobileLinks(pathname: string) {
   ]
 }
 
-// Dropdown "Gateway API" com submenu (Overview, Docs, Sandbox, SDKs, Status).
+// Dropdown "Gateway API" com submenu (Overview, Docs, Sandbox, Status).
 // Spec: HIST-3.2 + D-08 (mantém hierarquia, sandbox dentro do produto Gateway).
 //
 // Hover: o painel fica colado no botão (pt-2 transparente em vez de mt-2) e o
@@ -170,7 +170,6 @@ function GatewayMenu() {
               ⚡ Sandbox <span className="text-[10px] text-brand-cyan ml-1">sem cadastro</span>
             </Link>
             <Link role="menuitem" href="/docs"      onClick={() => setOpen(false)} className={itemClass}>Documentação</Link>
-            <Link role="menuitem" href="/docs/sdks" onClick={() => setOpen(false)} className={itemClass}>SDKs</Link>
             <Link role="menuitem" href="/status"    onClick={() => setOpen(false)} className={itemClass}>Status</Link>
           </div>
         </div>
