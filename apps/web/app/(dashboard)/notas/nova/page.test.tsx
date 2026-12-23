@@ -214,7 +214,10 @@ describe('#308 — nova nota calculada por horas', () => {
     await user.click(screen.getByRole('radio', { name: 'Calcular por horas' }))
     await user.type(screen.getByPlaceholderText('00.000.000/0000-00'), TOMADOR.documento)
     await waitFor(() => expect(screen.getByText('Último valor usado para este tomador.')).toBeTruthy())
-    expect((screen.getByLabelText('Valor da hora') as HTMLInputElement).value).toBe('150,00')
+    // O aviso aparece um render antes do campo: o MoneyInput copia o valor novo
+    // do pai num efeito, então no instante em que o texto surge o campo ainda
+    // está vazio (#373). O valor também espera, como os outros testes do arquivo.
+    await waitFor(() => expect((screen.getByLabelText('Valor da hora') as HTMLInputElement).value).toBe('150,00'))
   })
 
   // Formulário completo via nota copiada (?de=), já com o modo horas ligado
