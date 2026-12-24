@@ -113,6 +113,13 @@ func (r *Repository) FindByHash(ctx context.Context, hash string) (*APIKey, erro
 	return &k, nil
 }
 
+// TemMEI diz se o id também tem linha em meis.
+func (r *Repository) TemMEI(ctx context.Context, id uuid.UUID) (bool, error) {
+	var existe bool
+	err := r.db.Pool().QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM meis WHERE id = $1)`, id).Scan(&existe)
+	return existe, err
+}
+
 // IsDevSandboxKey reports whether hash belongs to an active developer sandbox
 // key: sk_test_ created by /cadastro/dev, tied to a user and to no MEI/empresa.
 // Those keys are served by the sandbox (simulated notas), never the real flow.

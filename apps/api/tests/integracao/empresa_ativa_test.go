@@ -20,6 +20,7 @@ import (
 	"github.com/christopheScantelbury/nota-mei-gateway/api/internal/document"
 	"github.com/christopheScantelbury/nota-mei-gateway/api/internal/handler"
 	"github.com/christopheScantelbury/nota-mei-gateway/api/internal/nfse"
+	"github.com/christopheScantelbury/nota-mei-gateway/api/internal/recorrencia"
 	"github.com/christopheScantelbury/nota-mei-gateway/api/pkg/email"
 	"github.com/christopheScantelbury/nota-mei-gateway/api/pkg/supabase"
 	"github.com/gofiber/fiber/v2"
@@ -171,7 +172,7 @@ func novoCenario(t *testing.T) *cenario {
 		billing.NewRepository(db), nil, nil, "http://localhost", "segredo-de-teste",
 	).WithAuthRepo(authRepo).WithEmailService(emails).WithDevMode()
 
-	handler.RegistrarRotasNFSe(c.app, handler.RotasNFSe{
+	v1 := handler.RegistrarRotasNFSe(c.app, handler.RotasNFSe{
 		Auth:        authRepo,
 		SupabaseURL: supabaseAuth.URL,
 		ServiceKey:  "chave-de-teste",
@@ -179,6 +180,14 @@ func novoCenario(t *testing.T) *cenario {
 		NFSe:        notas,
 		Certificado: handler.NewCertificateHandler(c.cofre, authRepo, db),
 	})
+	// As mesmas rotas de automação que o main liga.
+	rec := handler.NewRecorrenciaHandler(recorrencia.NewRepository(db.Pool()))
+	v1.Get("/recorrencias", rec.ListRecorrencias)
+	v1.Post("/recorrencias", rec.CreateRecorrencia)
+	v1.Get("/recorrencias/:id", rec.GetRecorrencia)
+	v1.Put("/recorrencias/:id", rec.UpdateRecorrencia)
+	v1.Delete("/recorrencias/:id", rec.DeleteRecorrencia)
+	v1.Post("/recorrencias/:id/tentar-novamente", rec.TentarNovamente)
 	return c
 }
 

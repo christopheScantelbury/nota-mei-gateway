@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/tls"
 	"errors"
+	"fmt"
 	"regexp"
 	"time"
 
@@ -20,6 +21,7 @@ import (
 // autorizado mesmo assim — reemitir geraria NFS-e em duplicidade. O
 // DPSReconciler consulta GET /dps/{idDps} para essas notas:
 //   - existe  → AUTORIZADA (conta na cota + webhook), como se o POST tivesse respondido;
+//   - 200 sem prova de que a NFS-e é desta DPS (dhEmi) → AGUARDANDO_RECEITA;
 //   - 404     → ERRO_TEMPORARIO "NAO_RECEBIDA": seguro emitir de novo;
 //   - erro    → ERRO_TEMPORARIO "AGUARDANDO_RECEITA" (não reemitir ainda); tenta de novo no próximo ciclo.
 
@@ -52,6 +54,9 @@ func extractIDDPS(xmlEnviado string) string {
 	return m[1]
 }
 
+// IDDPSDoXML lê o Id da DPS de um XML assinado ("" se não houver).
+func IDDPSDoXML(xmlEnviado string) string { return extractIDDPS(xmlEnviado) }
+
 // idDPSDaNota usa o Id gravado no XML enviado quando ele está no banco; senão
 // (XML só no storage, desde o STOR-01) recalcula como o DPSBuilder:
 // município + CNPJ + série + número da DPS.
@@ -81,6 +86,12 @@ type reconcileRepo interface {
 
 type dpsConsultor interface {
 	ConsultarDPSPorID(ctx context.Context, idDPS string, cert *tls.Certificate) (*NacionalSuccess, error)
+	ConsultarNFSe(ctx context.Context, chaveAcesso string, cert *tls.Certificate) ([]byte, error)
+}
+
+// leitorXML lê do object storage o XML que saiu do banco (STOR-01).
+type leitorXML interface {
+	Get(ctx context.Context, key string) ([]byte, error)
 }
 
 // EmpresaEmissaoCounter incrementa o contador mensal de uma empresa ME/EPP.
@@ -101,6 +112,7 @@ type DPSReconciler struct {
 	counter   EmpresaEmissaoCounter // opcional
 	publisher WebhookPublisher      // opcional
 	locker    StuckLocker           // opcional
+	store     leitorXML             // opcional
 	age       time.Duration
 	interval  time.Duration
 	limit     int
@@ -119,6 +131,34 @@ func (r *DPSReconciler) WithPublisher(p WebhookPublisher) *DPSReconciler { r.pub
 
 // WithLocker define o lock distribuído que evita varreduras concorrentes.
 func (r *DPSReconciler) WithLocker(l StuckLocker) *DPSReconciler { r.locker = l; return r }
+
+// WithStore define onde ler o XML enviado que não está mais no banco.
+func (r *DPSReconciler) WithStore(s leitorXML) *DPSReconciler { r.store = s; return r }
+
+// comprovar diz se a NFS-e da chave saiu da DPS desta nota. O número da DPS
+// sozinho não prova: ele pode ter virado NFS-e por outra DPS.
+func (r *DPSReconciler) comprovar(ctx context.Context, n NotaParaReconciliar, chave string, cert *tls.Certificate) error {
+	var enviado []byte
+	switch {
+	case n.XMLEnviado != nil && *n.XMLEnviado != "":
+		enviado = []byte(*n.XMLEnviado)
+	case n.XMLS3Key != nil && r.store != nil:
+		var err error
+		if enviado, err = r.store.Get(ctx, *n.XMLS3Key); err != nil {
+			return fmt.Errorf("ler o XML enviado: %w", err)
+		}
+	default:
+		return errors.New("XML enviado indisponível")
+	}
+	doc, err := r.consultor.ConsultarNFSe(ctx, chave, cert)
+	if err != nil {
+		return fmt.Errorf("consultar o XML da NFS-e: %w", err)
+	}
+	if !GeradaPorDPS(doc, string(enviado)) {
+		return errors.New("a NFS-e deste número não é desta DPS")
+	}
+	return nil
+}
 
 // Run varre imediatamente e depois a cada interval, até ctx ser cancelado.
 func (r *DPSReconciler) Run(ctx context.Context) {
@@ -193,6 +233,10 @@ func (r *DPSReconciler) reconciliar(ctx context.Context, n NotaParaReconciliar) 
 	case err != nil:
 		aguardar("consulta GET /dps falhou", err)
 	default:
+		if err := r.comprovar(ctx, n, res.ChaveAcesso, cert); err != nil {
+			aguardar("sem comprovar que a NFS-e é desta DPS", err)
+			return
+		}
 		// GET /dps/{id} não traz o XML da NFS-e: o XMLBackfill (API) busca em
 		// GET /nfse/{chave} e o download também, sob demanda (#275).
 		updated, aErr := r.repo.Autorizar(ctx, n.ID, res.ChaveAcesso, "", "")

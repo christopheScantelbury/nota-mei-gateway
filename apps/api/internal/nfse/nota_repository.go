@@ -144,7 +144,14 @@ type CreateNotaInput struct {
 	// AutoEmailDestino, quando preenchido, liga o envio automático da nota
 	// autorizada para este e-mail (#274; ver internal/notaemail).
 	AutoEmailDestino string
+	// RecorrenciaID liga a nota à automação que a emitiu ("" nas demais).
+	RecorrenciaID string
 }
+
+// ErrRecorrenciaDuplicada indica que a automação já tem nota viva nesta competência.
+type ErrRecorrenciaDuplicada struct{}
+
+func (ErrRecorrenciaDuplicada) Error() string { return "recorrência já tem nota nesta competência" }
 
 // Create inserts a new nota with status PROCESSANDO and returns it.
 // Always sets empresa_id (required NOT NULL after ARCH-03 migration).
@@ -165,8 +172,7 @@ func (r *NotaRepository) Create(ctx context.Context, in CreateNotaInput) (*Nota,
 		regimeParam = in.RegimeTributario
 	}
 
-	var id uuid.UUID
-	err := r.db.Pool().QueryRow(ctx, `
+	query := `
 		INSERT INTO notas_fiscais (
 			mei_id, empresa_id, numero_rps, status, xml_enviado,
 			webhook_url, idempotency_key,
@@ -175,19 +181,33 @@ func (r *NotaRepository) Create(ctx context.Context, in CreateNotaInput) (*Nota,
 			dados_emissao, auto_email_tomador, auto_email_destino
 		) VALUES ($1,$2,$3,'PROCESSANDO',$4,$5,$6,$7,$8,$9,$10,$11,$12,$13::jsonb,$14,$15)
 		RETURNING id
-	`,
+	`
+	args := []any{
 		meiIDParam, empresaID, in.NumeroRPS, nullStr(in.XMLEnviado),
 		nullStr(in.WebhookURL), nullStr(in.IdempotencyKey),
 		nullStr(in.TomadorDoc), nullStr(in.TomadorNome),
 		in.ValorServico, nullStr(in.Competencia),
 		regimeParam, in.ISSRetido,
 		nullJSON(in.DadosEmissao), in.AutoEmailDestino != "", nullStr(in.AutoEmailDestino),
-	).Scan(&id)
-	if err != nil {
+	}
+	// A coluna só entra quando há automação: a emissão avulsa não depende da
+	// migration ter sido aplicada.
+	if in.RecorrenciaID != "" {
+		query = strings.Replace(query, "auto_email_destino\n", "auto_email_destino, recorrencia_id\n", 1)
+		query = strings.Replace(query, "$15)", "$15,$16)", 1)
+		args = append(args, in.RecorrenciaID)
+	}
+
+	var id uuid.UUID
+	if err := r.db.Pool().QueryRow(ctx, query, args...).Scan(&id); err != nil {
 		var pgErr *pgconn.PgError
 		if errors.As(err, &pgErr) && pgErr.Code == "23505" &&
 			strings.Contains(pgErr.ConstraintName, "idempotency") {
 			return nil, ErrIdempotencyConflict{}
+		}
+		if errors.As(err, &pgErr) && pgErr.Code == "23505" &&
+			strings.Contains(pgErr.ConstraintName, "recorrencia_competencia") {
+			return nil, ErrRecorrenciaDuplicada{}
 		}
 		return nil, err
 	}
@@ -499,6 +519,55 @@ func (r *NotaRepository) Autorizar(ctx context.Context, notaID uuid.UUID, numero
 	return tag.RowsAffected() > 0, nil
 }
 
+// DPSEnviada é o XML que uma nota mandou à Receita.
+type DPSEnviada struct {
+	NotaID uuid.UUID
+	XML    string
+}
+
+// DPSDoMesmoNumero lista o que a recorrência já enviou com o número de DPS
+// desta nota, na mesma competência (inclusive o dela).
+func (r *NotaRepository) DPSDoMesmoNumero(ctx context.Context, notaID uuid.UUID) ([]DPSEnviada, error) {
+	rows, err := r.db.Pool().Query(ctx, `
+		SELECT o.id, o.xml_enviado
+		FROM notas_fiscais n
+		JOIN notas_fiscais o ON o.recorrencia_id = n.recorrencia_id
+		 AND o.competencia = n.competencia AND o.numero_rps = n.numero_rps
+		WHERE n.id = $1 AND o.xml_enviado IS NOT NULL
+		ORDER BY o.created_at
+	`, notaID)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, pgx.RowToStructByPos[DPSEnviada])
+}
+
+// AutorizarQuemEnviou grava a NFS-e na nota cuja DPS a gerou. Se não for a
+// nota viva, esta sai (rejeitada) na mesma transação.
+func (r *NotaRepository) AutorizarQuemEnviou(ctx context.Context, vivaID, autoraID uuid.UUID, chave, erroCodigo, erroDescricao string) error {
+	return pgx.BeginFunc(ctx, r.db.Pool(), func(tx pgx.Tx) error {
+		if autoraID != vivaID {
+			if _, err := tx.Exec(ctx, `
+				UPDATE notas_fiscais
+				SET status = 'REJEITADA', erro_codigo = $1, erro_descricao = $2, updated_at = NOW()
+				WHERE id = $3 AND status IN ('PROCESSANDO', 'ERRO_TEMPORARIO')
+			`, erroCodigo, erroDescricao, vivaID); err != nil {
+				return err
+			}
+		}
+		tag, err := tx.Exec(ctx, `
+			UPDATE notas_fiscais
+			SET status = 'AUTORIZADA', numero_nfse = $1, erro_codigo = NULL, erro_descricao = NULL,
+			    emitida_em = NOW(), updated_at = NOW()
+			WHERE id = $2 AND status IN ('PROCESSANDO', 'ERRO_TEMPORARIO')
+		`, chave, autoraID)
+		if err == nil && tag.RowsAffected() == 0 {
+			err = errors.New("nota da DPS já finalizada")
+		}
+		return err
+	})
+}
+
 // Rejeitar marks a nota as REJEITADA with error details.
 // The WHERE clause guards on status = 'PROCESSANDO' for the same reason as
 // Autorizar — prevents duplicate processing across concurrent Worker instances.
@@ -513,6 +582,20 @@ func (r *NotaRepository) Rejeitar(ctx context.Context, notaID uuid.UUID, erroCod
 		    updated_at = NOW()
 		WHERE id = $3
 		  AND status = 'PROCESSANDO'
+	`, erroCodigo, erroDescricao, notaID)
+	if err != nil {
+		return false, err
+	}
+	return tag.RowsAffected() > 0, nil
+}
+
+// RejeitarSemConfirmacao grava a rejeição de um reenvio: a nota pode estar em
+// ERRO_TEMPORARIO, que Rejeitar não toca.
+func (r *NotaRepository) RejeitarSemConfirmacao(ctx context.Context, notaID uuid.UUID, erroCodigo, erroDescricao string) (bool, error) {
+	tag, err := r.db.Pool().Exec(ctx, `
+		UPDATE notas_fiscais
+		SET status = 'REJEITADA', erro_codigo = $1, erro_descricao = $2, updated_at = NOW()
+		WHERE id = $3 AND status IN ('PROCESSANDO', 'ERRO_TEMPORARIO')
 	`, erroCodigo, erroDescricao, notaID)
 	if err != nil {
 		return false, err
@@ -793,6 +876,7 @@ type NotaParaReconciliar struct {
 	Status        string
 	ErroCodigo    *string
 	XMLEnviado    *string
+	XMLS3Key      *string
 	WebhookURL    *string
 	CertSecretARN *string
 	CreatedAt     time.Time
@@ -808,7 +892,7 @@ func (r *NotaRepository) FindParaReconciliar(ctx context.Context, olderThan time
 	threshold := time.Now().UTC().Add(-olderThan)
 	rows, err := r.db.Pool().Query(ctx, `
 		SELECT n.id, n.empresa_id, n.status, n.erro_codigo, n.xml_enviado, n.webhook_url,
-		       e.cert_secret_arn, n.created_at, n.numero_rps, e.cnpj, e.municipio_ibge
+		       e.cert_secret_arn, n.created_at, n.numero_rps, e.cnpj, e.municipio_ibge, n.xml_s3_key
 		FROM notas_fiscais n
 		JOIN empresas e ON e.id = n.empresa_id
 		WHERE (n.status = 'PROCESSANDO'
@@ -829,7 +913,7 @@ func (r *NotaRepository) FindParaReconciliar(ctx context.Context, olderThan time
 	for rows.Next() {
 		var n NotaParaReconciliar
 		if err := rows.Scan(&n.ID, &n.EmpresaID, &n.Status, &n.ErroCodigo, &n.XMLEnviado,
-			&n.WebhookURL, &n.CertSecretARN, &n.CreatedAt, &n.NumeroDPS, &n.CNPJ, &n.MunicipioIBGE); err != nil {
+			&n.WebhookURL, &n.CertSecretARN, &n.CreatedAt, &n.NumeroDPS, &n.CNPJ, &n.MunicipioIBGE, &n.XMLS3Key); err != nil {
 			return nil, err
 		}
 		out = append(out, n)

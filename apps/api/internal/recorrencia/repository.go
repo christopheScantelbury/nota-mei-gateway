@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -32,7 +33,69 @@ type Recorrencia struct {
 	UltimaEmissao  *string         `json:"ultima_emissao,omitempty"`
 	CreatedAt      time.Time       `json:"created_at"`
 	UpdatedAt      time.Time       `json:"updated_at"`
+
+	// Estado da automação: ATIVA, AGUARDANDO_CERTIFICADO, TENTANDO ou RECUSADA.
+	Estado                   string     `json:"estado"`
+	PendenteCertificadoDesde *time.Time `json:"pendente_certificado_desde"`
+	Tentativas               int        `json:"tentativas"`
+	ProximaTentativaEm       *time.Time `json:"proxima_tentativa_em"`
+	RecusadaEm               *time.Time `json:"recusada_em"`
+	RecusaCompetencia        string     `json:"recusa_competencia,omitempty"`
+	RecusaCodigo             string     `json:"recusa_codigo,omitempty"`
+	RecusaMotivo             string     `json:"recusa_motivo,omitempty"`
+	TentativaDados           string     `json:"-"`
+	// EmpresaID é "" nas linhas antigas; Inconsistente, quando ela não combina com o
+	// mei_id (nada é emitido).
+	EmpresaID     string `json:"-"`
+	Inconsistente bool   `json:"-"`
 }
+
+func (r *Recorrencia) estado() string {
+	switch {
+	case r.RecusadaEm != nil:
+		return "RECUSADA"
+	case r.PendenteCertificadoDesde != nil:
+		return "AGUARDANDO_CERTIFICADO"
+	case r.Tentativas > 0 || r.RecusaCodigo == ReenvioPedido:
+		return "TENTANDO"
+	}
+	return "ATIVA"
+}
+
+// contaDe é a conta (usuário) dona de um id de empresa ou de mei_id; cadastro
+// antigo, sem user_id, é a própria conta.
+func contaDe(id string) string {
+	return "COALESCE((SELECT user_id FROM empresas WHERE empresas.id = " + id + "), " + id + ")"
+}
+
+// empresaDaLinha é quem emite: empresa_id, ou mei_id nas linhas antigas.
+const empresaDaLinha = "COALESCE(empresa_id, mei_id)"
+
+// empresaCombina: a empresa da linha é coerente com o mei_id dela.
+var empresaCombina = contaDe(empresaDaLinha) + " = " + contaDe("mei_id")
+
+// Alcance diz quais automações um pedido enxerga: com login, as da conta; com
+// chave de API, as da empresa da chave.
+type Alcance struct {
+	Empresa string // empresa que responde pelo pedido
+	Conta   bool
+}
+
+// filtro restringe ao alcance usando os parâmetros $n (empresa) e $n+1 (conta).
+func (Alcance) filtro(n int) string {
+	p, conta := fmt.Sprintf("$%d::uuid", n), fmt.Sprintf("$%d::boolean", n+1)
+	return " AND " + empresaCombina + " AND CASE WHEN " + conta +
+		" THEN " + contaDe("mei_id") + " = " + contaDe(p) +
+		" ELSE " + empresaDaLinha + " = " + p + " END"
+}
+
+var colunas = `id, mei_id, nome, ativo, dia_vencimento,
+		       servico, tomador, webhook_url,
+		       proxima_emissao, ultima_emissao,
+		       created_at, updated_at,
+		       pendente_certificado_desde, tentativas, proxima_tentativa_em,
+		       recusada_em, recusa_competencia, recusa_codigo, recusa_motivo, tentativa_dados,
+		       COALESCE(empresa_id::text, ''), NOT (` + empresaCombina + `)`
 
 // CreateRequest holds fields required to create a new Recorrencia.
 type CreateRequest struct {
@@ -55,6 +118,14 @@ type UpdateRequest struct {
 	ProximaEmissao *string
 }
 
+// Emitente é a empresa por onde a automação emite.
+func (rec Recorrencia) Emitente() string {
+	if rec.EmpresaID != "" {
+		return rec.EmpresaID
+	}
+	return rec.MeiID
+}
+
 // Repository handles all DB operations for the nota_recorrencias table.
 type Repository struct {
 	pool *pgxpool.Pool
@@ -65,17 +136,14 @@ func NewRepository(pool *pgxpool.Pool) *Repository {
 	return &Repository{pool: pool}
 }
 
-// List returns all active recorrencias for a MEI, ordered by proxima_emissao ASC.
-func (r *Repository) List(ctx context.Context, meiID string) ([]Recorrencia, error) {
+// List returns the active recorrencias within reach, by proxima_emissao ASC.
+func (r *Repository) List(ctx context.Context, a Alcance) ([]Recorrencia, error) {
 	rows, err := r.pool.Query(ctx, `
-		SELECT id, mei_id, nome, ativo, dia_vencimento,
-		       servico, tomador, webhook_url,
-		       proxima_emissao, ultima_emissao,
-		       created_at, updated_at
+		SELECT `+colunas+`
 		FROM nota_recorrencias
-		WHERE mei_id = $1 AND ativo = true
+		WHERE ativo = true`+a.filtro(1)+`
 		ORDER BY proxima_emissao ASC
-	`, meiID)
+	`, a.Empresa, a.Conta)
 	if err != nil {
 		return nil, err
 	}
@@ -94,15 +162,11 @@ func (r *Repository) List(ctx context.Context, meiID string) ([]Recorrencia, err
 
 // Get returns a single active recorrencia by ID, restricted to the given MEI.
 // Returns ErrNotFound if it does not exist or belongs to a different MEI.
-func (r *Repository) Get(ctx context.Context, id, meiID string) (*Recorrencia, error) {
+func (r *Repository) Get(ctx context.Context, id string, a Alcance) (*Recorrencia, error) {
 	row := r.pool.QueryRow(ctx, `
-		SELECT id, mei_id, nome, ativo, dia_vencimento,
-		       servico, tomador, webhook_url,
-		       proxima_emissao, ultima_emissao,
-		       created_at, updated_at
+		SELECT `+colunas+`
 		FROM nota_recorrencias
-		WHERE id = $1 AND mei_id = $2 AND ativo = true
-	`, id, meiID)
+		WHERE id = $1 AND ativo = true`+a.filtro(2), id, a.Empresa, a.Conta)
 	rec, err := scanRecorrencia(row)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
@@ -113,43 +177,46 @@ func (r *Repository) Get(ctx context.Context, id, meiID string) (*Recorrencia, e
 	return rec, nil
 }
 
-// Create inserts a new recorrencia and returns it.
-func (r *Repository) Create(ctx context.Context, meiID string, req CreateRequest) (*Recorrencia, error) {
+// Create inserts a new recorrencia for the company and returns it. mei_id é o da
+// conta quando ela tem um (é o que o painel grava).
+func (r *Repository) Create(ctx context.Context, empresaID string, req CreateRequest) (*Recorrencia, error) {
 	var id string
 	webhookVal := nullableString(req.WebhookURL)
 	err := r.pool.QueryRow(ctx, `
 		INSERT INTO nota_recorrencias
-		  (mei_id, nome, dia_vencimento, servico, tomador, webhook_url, proxima_emissao)
-		VALUES ($1, $2, $3, $4, $5, $6, $7)
+		  (mei_id, empresa_id, nome, dia_vencimento, servico, tomador, webhook_url, proxima_emissao)
+		VALUES (
+		  COALESCE((SELECT m.id FROM empresas e JOIN meis m ON m.id = e.user_id WHERE e.id = $1::uuid), $1::uuid),
+		  (SELECT id FROM empresas WHERE id = $1::uuid),
+		  $2, $3, $4, $5, $6, $7)
 		RETURNING id
-	`, meiID, req.Nome, req.DiaVencimento,
+	`, empresaID, req.Nome, req.DiaVencimento,
 		[]byte(req.Servico), []byte(req.Tomador),
 		webhookVal, req.ProximaEmissao,
 	).Scan(&id)
 	if err != nil {
 		return nil, err
 	}
-	return r.Get(ctx, id, meiID)
+	return r.Get(ctx, id, Alcance{Empresa: empresaID})
 }
 
 // Update modifies an existing active recorrencia.
 // Only fields with non-nil values are changed.
-// Returns ErrNotFound if the record does not exist or belongs to another MEI.
-func (r *Repository) Update(ctx context.Context, id, meiID string, req UpdateRequest) (*Recorrencia, error) {
+// Returns ErrNotFound if the record does not exist or is out of reach.
+func (r *Repository) Update(ctx context.Context, id string, a Alcance, req UpdateRequest) (*Recorrencia, error) {
 	tag, err := r.pool.Exec(ctx, `
 		UPDATE nota_recorrencias
 		SET
-		  nome            = COALESCE($3, nome),
-		  ativo           = COALESCE($4, ativo),
-		  dia_vencimento  = COALESCE($5, dia_vencimento),
-		  servico         = COALESCE($6, servico),
-		  tomador         = COALESCE($7, tomador),
-		  webhook_url     = CASE WHEN $8::text IS NOT NULL THEN $8 ELSE webhook_url END,
-		  proxima_emissao = COALESCE($9::date, proxima_emissao),
+		  nome            = COALESCE($4, nome),
+		  ativo           = COALESCE($5, ativo),
+		  dia_vencimento  = COALESCE($6, dia_vencimento),
+		  servico         = COALESCE($7, servico),
+		  tomador         = COALESCE($8, tomador),
+		  webhook_url     = CASE WHEN $9::text IS NOT NULL THEN $9 ELSE webhook_url END,
+		  proxima_emissao = COALESCE($10::date, proxima_emissao),
 		  updated_at      = NOW()
-		WHERE id = $1 AND mei_id = $2 AND ativo = true
-	`,
-		id, meiID,
+		WHERE id = $1 AND ativo = true`+a.filtro(2),
+		id, a.Empresa, a.Conta,
 		req.Nome,
 		req.Ativo,
 		req.DiaVencimento,
@@ -164,17 +231,16 @@ func (r *Repository) Update(ctx context.Context, id, meiID string, req UpdateReq
 	if tag.RowsAffected() == 0 {
 		return nil, ErrNotFound
 	}
-	return r.Get(ctx, id, meiID)
+	return r.Get(ctx, id, a)
 }
 
 // Delete soft-deletes a recorrencia (sets ativo=false).
-// Returns ErrNotFound if it does not exist or belongs to another MEI.
-func (r *Repository) Delete(ctx context.Context, id, meiID string) error {
+// Returns ErrNotFound if it does not exist or is out of reach.
+func (r *Repository) Delete(ctx context.Context, id string, a Alcance) error {
 	tag, err := r.pool.Exec(ctx, `
 		UPDATE nota_recorrencias
 		SET ativo = false, updated_at = NOW()
-		WHERE id = $1 AND mei_id = $2 AND ativo = true
-	`, id, meiID)
+		WHERE id = $1 AND ativo = true`+a.filtro(2), id, a.Empresa, a.Conta)
 	if err != nil {
 		return err
 	}
@@ -188,10 +254,7 @@ func (r *Repository) Delete(ctx context.Context, id, meiID string) error {
 // Used by the scheduler to find records that need to be emitted.
 func (r *Repository) ListDue(ctx context.Context, asOf time.Time) ([]Recorrencia, error) {
 	rows, err := r.pool.Query(ctx, `
-		SELECT id, mei_id, nome, ativo, dia_vencimento,
-		       servico, tomador, webhook_url,
-		       proxima_emissao, ultima_emissao,
-		       created_at, updated_at
+		SELECT `+colunas+`
 		FROM nota_recorrencias
 		WHERE ativo = true AND proxima_emissao <= $1
 		ORDER BY proxima_emissao ASC
@@ -227,7 +290,11 @@ func (r *Repository) EmailConfig(ctx context.Context, id string) (enviar bool, d
 
 // MarkEmitted sets ultima_emissao = emittedDate and advances proxima_emissao by 1 month
 // (preserving the dia_vencimento, capped at 28). Also updates updated_at.
-func (r *Repository) MarkEmitted(ctx context.Context, id string, emittedDate time.Time) error {
+//
+// retomada ("YYYY-MM", "" na emissão normal) é a competência que saiu depois de
+// nova tentativa, talvez já no mês seguinte: a próxima é o mês depois dela, sem
+// voltar para antes do mês corrente, para não pular o mês em que a retomada caiu.
+func (r *Repository) MarkEmitted(ctx context.Context, id string, emittedDate time.Time, retomada string) error {
 	emittedStr := emittedDate.Format("2006-01-02")
 	_, err := r.pool.Exec(ctx, `
 		UPDATE nota_recorrencias
@@ -236,12 +303,16 @@ func (r *Repository) MarkEmitted(ctx context.Context, id string, emittedDate tim
 		  proxima_emissao = (
 		    -- Advance by exactly 1 month; use dia_vencimento as the day,
 		    -- but never exceed the last day of that month (capped at 28 by the CHECK).
-		    date_trunc('month', $2::date + INTERVAL '1 month')
+		    CASE WHEN $3 = '' THEN date_trunc('month', $2::date + INTERVAL '1 month')
+		         ELSE GREATEST(to_date($3, 'YYYY-MM') + INTERVAL '1 month', date_trunc('month', $2::date))
+		    END
 		    + (dia_vencimento - 1) * INTERVAL '1 day'
 		  )::date,
+		  tentativas = 0, proxima_tentativa_em = NULL, recusada_em = NULL,
+		  recusa_competencia = NULL, recusa_codigo = NULL, recusa_motivo = NULL,
 		  updated_at = NOW()
 		WHERE id = $1
-	`, id, emittedStr)
+	`, id, emittedStr, retomada)
 	return err
 }
 
@@ -254,7 +325,7 @@ type rowScanner interface {
 func scanRecorrencia(row rowScanner) (*Recorrencia, error) {
 	var rec Recorrencia
 	var servico, tomador []byte
-	var webhookURL *string
+	var webhookURL, recComp, recCodigo, recMotivo, dados *string
 	var proximaEmissao time.Time
 	var ultimaEmissao *time.Time
 
@@ -263,6 +334,9 @@ func scanRecorrencia(row rowScanner) (*Recorrencia, error) {
 		&servico, &tomador, &webhookURL,
 		&proximaEmissao, &ultimaEmissao,
 		&rec.CreatedAt, &rec.UpdatedAt,
+		&rec.PendenteCertificadoDesde, &rec.Tentativas, &rec.ProximaTentativaEm,
+		&rec.RecusadaEm, &recComp, &recCodigo, &recMotivo, &dados,
+		&rec.EmpresaID, &rec.Inconsistente,
 	)
 	if err != nil {
 		return nil, err
@@ -278,7 +352,17 @@ func scanRecorrencia(row rowScanner) (*Recorrencia, error) {
 		s := ultimaEmissao.Format("2006-01-02")
 		rec.UltimaEmissao = &s
 	}
+	rec.RecusaCompetencia, rec.RecusaCodigo = texto(recComp), texto(recCodigo)
+	rec.RecusaMotivo, rec.TentativaDados = texto(recMotivo), texto(dados)
+	rec.Estado = rec.estado()
 	return &rec, nil
+}
+
+func texto(s *string) string {
+	if s == nil {
+		return ""
+	}
+	return *s
 }
 
 func rawBytes(raw json.RawMessage) interface{} {

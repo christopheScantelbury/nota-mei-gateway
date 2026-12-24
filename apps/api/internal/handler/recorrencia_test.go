@@ -26,13 +26,18 @@ type stubRecorrenciaRepo struct {
 	updateResult *recorrencia.Recorrencia
 	updateErr    error
 	deleteErr    error
+	retryErr     error
 }
 
-func (s *stubRecorrenciaRepo) List(_ context.Context, _ string) ([]recorrencia.Recorrencia, error) {
+func (s *stubRecorrenciaRepo) TentarNovamente(_ context.Context, _ string, _ recorrencia.Alcance) error {
+	return s.retryErr
+}
+
+func (s *stubRecorrenciaRepo) List(_ context.Context, _ recorrencia.Alcance) ([]recorrencia.Recorrencia, error) {
 	return s.listResult, s.listErr
 }
 
-func (s *stubRecorrenciaRepo) Get(_ context.Context, _, _ string) (*recorrencia.Recorrencia, error) {
+func (s *stubRecorrenciaRepo) Get(_ context.Context, _ string, _ recorrencia.Alcance) (*recorrencia.Recorrencia, error) {
 	return s.getResult, s.getErr
 }
 
@@ -40,11 +45,11 @@ func (s *stubRecorrenciaRepo) Create(_ context.Context, _ string, _ recorrencia.
 	return s.createResult, s.createErr
 }
 
-func (s *stubRecorrenciaRepo) Update(_ context.Context, _, _ string, _ recorrencia.UpdateRequest) (*recorrencia.Recorrencia, error) {
+func (s *stubRecorrenciaRepo) Update(_ context.Context, _ string, _ recorrencia.Alcance, _ recorrencia.UpdateRequest) (*recorrencia.Recorrencia, error) {
 	return s.updateResult, s.updateErr
 }
 
-func (s *stubRecorrenciaRepo) Delete(_ context.Context, _, _ string) error {
+func (s *stubRecorrenciaRepo) Delete(_ context.Context, _ string, _ recorrencia.Alcance) error {
 	return s.deleteErr
 }
 
@@ -66,6 +71,7 @@ func newRecorrenciaApp(stub *stubRecorrenciaRepo) *fiber.App {
 	v1.Get("/recorrencias/:id", h.GetRecorrencia)
 	v1.Put("/recorrencias/:id", h.UpdateRecorrencia)
 	v1.Delete("/recorrencias/:id", h.DeleteRecorrencia)
+	v1.Post("/recorrencias/:id/tentar-novamente", h.TentarNovamente)
 
 	return app
 }
@@ -321,4 +327,26 @@ func assertRecorrenciaFieldError(t *testing.T, resp *http.Response, name string)
 		}
 	}
 	t.Errorf("field %q not found in errors: %v", name, fields)
+}
+
+func TestTentarNovamente(t *testing.T) {
+	casos := map[string]struct {
+		err    error
+		status int
+	}{
+		"reabre":            {nil, http.StatusAccepted},
+		"de outro dono":     {recorrencia.ErrNotFound, http.StatusNotFound},
+		"não está recusada": {recorrencia.ErrNaoRecusada, http.StatusConflict},
+	}
+	for nome, caso := range casos {
+		app := newRecorrenciaApp(&stubRecorrenciaRepo{retryErr: caso.err})
+		resp, err := app.Test(recorrenciaReq(http.MethodPost, "/v1/recorrencias/abc/tentar-novamente", ""))
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = resp.Body.Close()
+		if resp.StatusCode != caso.status {
+			t.Errorf("%s: status = %d, quero %d", nome, resp.StatusCode, caso.status)
+		}
+	}
 }
