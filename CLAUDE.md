@@ -719,11 +719,12 @@ vercel --prod               # deploy manual produção
 
 ### Configuração dos serviços no Railway
 
-O Railway deixa de ler `railway*.toml` em 01/01/2027, então os valores moram no painel de cada serviço.
+Desde 01/01/2027 o Railway não lê mais `railway*.toml`: os valores moram no painel de cada serviço.
 Não há mais arquivo `railway*.toml` no repositório. Mudou algo no painel? Atualize esta tabela.
 
 | Campo | `api` | `worker` |
 |---|---|---|
+| Builder | `RAILPACK` | `RAILPACK` |
 | Dockerfile Path | `Dockerfile` (raiz do repositório) | `Dockerfile` (raiz do repositório) |
 | Root Directory | vazio | vazio |
 | Start Command | `./server` | `./worker` |
@@ -732,9 +733,14 @@ Não há mais arquivo `railway*.toml` no repositório. Mudou algo no painel? Atu
 | Restart Policy | On Failure, 3 tentativas | On Failure, 5 tentativas |
 | Réplicas | 1 | 1 |
 
+O Builder aparece como `RAILPACK` porque o painel não aceita gravar `DOCKERFILE`. O build usa o
+`Dockerfile` pelo Dockerfile Path gravado. No primeiro deploy sem arquivo de config, confirme no log do
+build que foi o `Dockerfile`.
+
 Depois de um deploy, o log do worker precisa ter `webhook worker iniciado`; o da API, `servidor iniciado`.
-Cuidado ao usar Redeploy em commit antigo que ainda tenha `railway.toml` na raiz: aquele arquivo manda
-`./server`, inclusive no worker.
+Desde 01/01/2027 o Redeploy ou rollback de um commit antigo usa os valores do painel, mesmo que o commit
+ainda tenha `railway.toml`. Antes de publicar um commit desses, confira que o corte do Railway aconteceu
+mesmo: se ele ainda ler arquivos, o `railway.toml` antigo manda `./server`, inclusive no worker.
 
 ### Resultado prático
 
