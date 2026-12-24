@@ -631,8 +631,8 @@ func TestRecorrencia_RodadasSimultaneasNoReenvio(t *testing.T) {
 	}
 }
 
-// Os campos de controle são do servidor; o painel (role authenticated) segue
-// criando, editando, pausando e apagando.
+// Os campos de controle são do servidor; o painel segue criando, editando,
+// pausando e apagando.
 func TestRecorrencia_CamposDeControleSaoDoServidor(t *testing.T) {
 	c := novaRecorrencia(t)
 	c.receita.responder(http.StatusCreated, respAceita)
@@ -653,11 +653,9 @@ func TestRecorrencia_CamposDeControleSaoDoServidor(t *testing.T) {
 	}
 	exec(`INSERT INTO auth.users (id, email) VALUES ($1, 'painel@example.com')`, usuario)
 	exec(`UPDATE empresas SET user_id = $1 WHERE id = $2`, usuario, c.mei)
-	// No Postgres do CI auth.uid() é sempre nulo: aqui ele lê o usuário da sessão,
-	// como no Supabase, para a RLS valer de verdade.
+	// Prepara, só nesta transação, a sessão do painel.
 	exec(`CREATE OR REPLACE FUNCTION auth.uid() RETURNS uuid LANGUAGE sql STABLE
 		AS $$ SELECT NULLIF(current_setting('request.jwt.claim.sub', true), '')::uuid $$`)
-	// Os mesmos privilégios que o Supabase dá por padrão.
 	exec(`GRANT USAGE ON SCHEMA public, auth TO authenticated`)
 	exec(`GRANT SELECT, INSERT, UPDATE, DELETE ON nota_recorrencias, notas_fiscais TO authenticated`)
 	exec(`GRANT SELECT ON empresas TO authenticated`)

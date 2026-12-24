@@ -23,8 +23,7 @@ ALTER TABLE nota_recorrencias
   ADD COLUMN IF NOT EXISTS recusa_motivo           TEXT,
   ADD COLUMN IF NOT EXISTS recusa_avisada_competencia VARCHAR(7);
 
--- Campos de controle da recorrência: só o servidor grava. O painel usa a role
--- authenticated, que tem UPDATE na tabela inteira, então a RLS não basta.
+-- Campos de controle da recorrência: só o servidor grava.
 CREATE OR REPLACE FUNCTION proteger_controle_recorrencia() RETURNS trigger
 LANGUAGE plpgsql SECURITY INVOKER SET search_path = public AS $$
 DECLARE
