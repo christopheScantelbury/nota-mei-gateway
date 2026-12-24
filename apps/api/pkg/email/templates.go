@@ -345,6 +345,33 @@ func BoasVindasMEHTML(p BoasVindasMEParams) string {
 		htmlClose()
 }
 
+// RecorrenciaRecusadaHTML avisa que a nota automática de um mês parou.
+func RecorrenciaRecusadaHTML(razaoSocial, nomeRecorrencia, mes, motivo, automacoesURL string, conferirAntes bool) string {
+	titulo := "Sua nota automática de " + mes + " não saiu"
+	aconteceu := "não conseguiu emitir a nota de " + mes + " e parou de tentar."
+	orientacao := "Corrija o que for preciso na automação ou no cadastro da empresa e tentamos de novo em até 1 hora. " +
+		"Se preferir, emita à mão com a competência " + mes + ", e a automação segue no mês seguinte."
+	if conferirAntes {
+		titulo = "Confira a nota automática de " + mes
+		aconteceu = "tentou emitir a nota de " + mes + " e não tivemos confirmação. Paramos de tentar."
+		orientacao = "Antes de emitir à mão, confira no portal nacional da NFS-e se essa nota já existe. " +
+			"Se tiver dúvida, fale com a gente."
+	}
+	return htmlOpenNeutro() + fmt.Sprintf(`
+<div class="body">
+  <h2>%s</h2>
+  <p>Olá, <strong>%s</strong>. A automação <strong>%s</strong> %s</p>
+  <div class="label">Motivo</div>
+  <div class="value">%s</div>
+  <p>%s</p>
+  <p><a class="btn" href="%s">Ver a automação</a></p>
+  <p class="hint" style="margin-top:16px;">Este aviso é enviado uma única vez por mês de cada automação.</p>
+</div>
+`, html.EscapeString(titulo), html.EscapeString(razaoSocial), html.EscapeString(nomeRecorrencia),
+		html.EscapeString(aconteceu), html.EscapeString(motivo), html.EscapeString(orientacao), automacoesURL) +
+		htmlClose()
+}
+
 // RecorrenciaSemCertificadoHTML avisa que uma automação parou por falta do A1.
 func RecorrenciaSemCertificadoHTML(razaoSocial, nomeRecorrencia, configURL string) string {
 	return htmlOpen() + fmt.Sprintf(`

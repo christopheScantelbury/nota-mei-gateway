@@ -4,8 +4,8 @@ import (
 	"context"
 	"crypto/tls"
 	"encoding/json"
+	"errors"
 	"fmt"
-	"time"
 
 	"github.com/christopheScantelbury/nota-mei-gateway/api/internal/auth"
 	"github.com/christopheScantelbury/nota-mei-gateway/api/internal/document"
@@ -82,9 +82,9 @@ func NewRealEmissor(
 // EmitirNota turns a stored recorrencia (mei_id + JSON servico/tomador/competencia)
 // into an autorizada NFS-e via the NFS-e Nacional DPS path.
 //
-// Returns the persisted nota_id on success. Non-authorized responses (4xx from
-// Receita) still persist the nota with status REJEITADA and return the id so
-// callers can render the error.
+// Devolve o nota_id e nil só com a nota autorizada. ErrRecusada é definitiva
+// (a nota rejeitada pela Receita fica REJEITADA); ErrSemResposta deixa a nota em
+// PROCESSANDO.
 func (e *RealEmissor) EmitirNota(ctx context.Context, meiID string, reqMap map[string]interface{}) (string, error) {
 	ownerID, err := uuid.Parse(meiID)
 	if err != nil {
@@ -98,9 +98,10 @@ func (e *RealEmissor) EmitirNota(ctx context.Context, meiID string, reqMap map[s
 	}
 
 	// 2. Unmarshal the request map back into EmissaoRequest.
+	tentativa, _ := reqMap[chaveTentativa].(Tentativa)
 	req, err := mapToEmissaoRequest(reqMap)
 	if err != nil {
-		return "", fmt.Errorf("emissao request decode: %w", err)
+		return "", ErrRecusada{RecusaDadosInvalidos, "Os dados da automação estão incompletos ou em formato errado."}
 	}
 
 	// Certificado antes de alocar o número da DPS: sem ele não há emissão e o
@@ -117,25 +118,27 @@ func (e *RealEmissor) EmitirNota(ctx context.Context, meiID string, reqMap map[s
 	// vem do JSON gravado na recorrência, e o padrão vem do cadastro. Com erro
 	// aqui o tick falha sem queimar número de DPS.
 	if err := document.ValidateIBSCBS(req, empresa); err != nil {
-		return "", fmt.Errorf("classificação de IBS/CBS: %w", err)
+		return "", ErrRecusada{RecusaDadosInvalidos, "Classificação de IBS/CBS: " + err.Error()}
 	}
 
-	// 3. Allocate DPS sequence number (atomic).
-	numeroDPS, err := e.notaRepo.NextNumeroDPS(ctx, empresa.ID)
-	if err != nil {
-		return "", fmt.Errorf("alocar numero dps: %w", err)
+	// 3. Número da DPS: o da tentativa anterior não recebida, ou um novo.
+	numeroDPS := tentativa.NumeroDPS
+	if numeroDPS == 0 {
+		if numeroDPS, err = e.notaRepo.NextNumeroDPS(ctx, empresa.ID); err != nil {
+			return "", fmt.Errorf("alocar numero dps: %w", err)
+		}
 	}
 
-	// 4. Build DPS XML.
-	dpsResult, err := e.dpsBuilder.Build(req, empresa, numeroDPS)
-	if err != nil {
-		return "", fmt.Errorf("build dps: %w", err)
-	}
-
-	// 6. Sign.
-	signedXML, err := e.signer.Sign(ctx, dpsResult.XML, cert)
-	if err != nil {
-		return "", fmt.Errorf("sign: %w", err)
+	// 4 a 6. Monta e assina, ou reenvia a mesma DPS assinada.
+	signedXML := []byte(tentativa.XML)
+	if len(signedXML) == 0 {
+		dpsResult, err := e.dpsBuilder.Build(req, empresa, numeroDPS)
+		if err != nil {
+			return "", ErrRecusada{RecusaDadosInvalidos, err.Error()}
+		}
+		if signedXML, err = e.signer.Sign(ctx, dpsResult.XML, cert); err != nil {
+			return "", fmt.Errorf("sign: %w", err)
+		}
 	}
 
 	// 7. Persist nota (PROCESSANDO).
@@ -156,30 +159,38 @@ func (e *RealEmissor) EmitirNota(ctx context.Context, meiID string, reqMap map[s
 		RegimeTributario: empresa.RegimeTributario,
 		DadosEmissao:     req.DadosEmissaoJSON(),
 		AutoEmailDestino: req.AutoEmailDestino(),
+		RecorrenciaID:    tentativa.RecorrenciaID,
 	})
+	if errors.Is(err, nfse.ErrRecorrenciaDuplicada{}) {
+		return "", ErrNotaJaExiste
+	}
 	if err != nil {
 		return "", fmt.Errorf("persist nota: %w", err)
 	}
 
 	// 8. Send to Receita.
 	success, failure, envErr := e.adapter.EnviarNFSeNacional(ctx, signedXML, cert)
-	if envErr != nil && failure == nil {
-		// Transient error — leave nota as PROCESSANDO so the StuckPoller retries.
-		return nota.ID.String(), nil
-	}
 	if failure != nil && len(failure.Errors()) > 0 {
 		codigo, descricao := failure.FirstError()
-		_, _ = e.notaRepo.Rejeitar(ctx, nota.ID, codigo, descricao)
-		return nota.ID.String(), fmt.Errorf("rejeitada: %s %s", codigo, descricao)
+		if _, err := e.notaRepo.Rejeitar(ctx, nota.ID, codigo, descricao); err != nil {
+			return nota.ID.String(), fmt.Errorf("gravar rejeição %s: %w", codigo, err)
+		}
+		return nota.ID.String(), ErrRecusada{codigo, descricao}
 	}
-	if success != nil && success.ChaveAcesso != "" {
-		_, _ = e.notaRepo.Autorizar(ctx, nota.ID, success.ChaveAcesso, "", "")
-		// XML oficial da NFS-e (#275). Sem archiver, o backfill busca na Receita.
-		e.archiver.GuardarResposta(ctx, empresa.ID, nota.ID, success)
+	// Fora do ar, tempo esgotado ou resposta que não entendemos: a nota fica
+	// PROCESSANDO e o reconciliador pergunta à Receita.
+	if envErr != nil {
+		return nota.ID.String(), fmt.Errorf("%w: %v", ErrSemResposta, envErr)
 	}
+	if success == nil || success.ChaveAcesso == "" {
+		return nota.ID.String(), fmt.Errorf("%w: resposta sem chave de acesso", ErrSemResposta)
+	}
+	if _, err := e.notaRepo.Autorizar(ctx, nota.ID, success.ChaveAcesso, "", ""); err != nil {
+		return nota.ID.String(), fmt.Errorf("%w: gravar autorização: %v", ErrSemResposta, err)
+	}
+	// XML oficial da NFS-e (#275). Sem archiver, o backfill busca na Receita.
+	e.archiver.GuardarResposta(ctx, empresa.ID, nota.ID, success)
 	// Best-effort fire-and-forget — webhook delivery is the handler's job, not the scheduler's.
-
-	_ = time.Now() // silence unused import if all branches above return
 	return nota.ID.String(), nil
 }
 

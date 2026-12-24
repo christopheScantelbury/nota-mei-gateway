@@ -144,7 +144,14 @@ type CreateNotaInput struct {
 	// AutoEmailDestino, quando preenchido, liga o envio automático da nota
 	// autorizada para este e-mail (#274; ver internal/notaemail).
 	AutoEmailDestino string
+	// RecorrenciaID liga a nota à automação que a emitiu ("" nas demais).
+	RecorrenciaID string
 }
+
+// ErrRecorrenciaDuplicada indica que a automação já tem nota viva nesta competência.
+type ErrRecorrenciaDuplicada struct{}
+
+func (ErrRecorrenciaDuplicada) Error() string { return "recorrência já tem nota nesta competência" }
 
 // Create inserts a new nota with status PROCESSANDO and returns it.
 // Always sets empresa_id (required NOT NULL after ARCH-03 migration).
@@ -165,8 +172,7 @@ func (r *NotaRepository) Create(ctx context.Context, in CreateNotaInput) (*Nota,
 		regimeParam = in.RegimeTributario
 	}
 
-	var id uuid.UUID
-	err := r.db.Pool().QueryRow(ctx, `
+	query := `
 		INSERT INTO notas_fiscais (
 			mei_id, empresa_id, numero_rps, status, xml_enviado,
 			webhook_url, idempotency_key,
@@ -175,19 +181,33 @@ func (r *NotaRepository) Create(ctx context.Context, in CreateNotaInput) (*Nota,
 			dados_emissao, auto_email_tomador, auto_email_destino
 		) VALUES ($1,$2,$3,'PROCESSANDO',$4,$5,$6,$7,$8,$9,$10,$11,$12,$13::jsonb,$14,$15)
 		RETURNING id
-	`,
+	`
+	args := []any{
 		meiIDParam, empresaID, in.NumeroRPS, nullStr(in.XMLEnviado),
 		nullStr(in.WebhookURL), nullStr(in.IdempotencyKey),
 		nullStr(in.TomadorDoc), nullStr(in.TomadorNome),
 		in.ValorServico, nullStr(in.Competencia),
 		regimeParam, in.ISSRetido,
 		nullJSON(in.DadosEmissao), in.AutoEmailDestino != "", nullStr(in.AutoEmailDestino),
-	).Scan(&id)
-	if err != nil {
+	}
+	// A coluna só entra quando há automação: a emissão avulsa não depende da
+	// migration ter sido aplicada.
+	if in.RecorrenciaID != "" {
+		query = strings.Replace(query, "auto_email_destino\n", "auto_email_destino, recorrencia_id\n", 1)
+		query = strings.Replace(query, "$15)", "$15,$16)", 1)
+		args = append(args, in.RecorrenciaID)
+	}
+
+	var id uuid.UUID
+	if err := r.db.Pool().QueryRow(ctx, query, args...).Scan(&id); err != nil {
 		var pgErr *pgconn.PgError
 		if errors.As(err, &pgErr) && pgErr.Code == "23505" &&
 			strings.Contains(pgErr.ConstraintName, "idempotency") {
 			return nil, ErrIdempotencyConflict{}
+		}
+		if errors.As(err, &pgErr) && pgErr.Code == "23505" &&
+			strings.Contains(pgErr.ConstraintName, "recorrencia_competencia") {
+			return nil, ErrRecorrenciaDuplicada{}
 		}
 		return nil, err
 	}

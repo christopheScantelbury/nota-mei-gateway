@@ -148,6 +148,27 @@ func (s *Service) SendBoasVindasME(
 	return s.enviar(ctx, Mensagem{Tipo: "boas_vindas_me", Para: toEmail, Assunto: "Bem-vindo ao Nota MEI Gateway — sua empresa ME foi cadastrada", HTML: html})
 }
 
+// SendRecorrenciaRecusada avisa que a nota automática de uma competência não
+// saiu. competencia em "YYYY-MM"; conferirAntes quando a nota pode existir.
+func (s *Service) SendRecorrenciaRecusada(ctx context.Context, toEmail, razaoSocial, nomeRecorrencia, competencia, motivo string, conferirAntes bool) error {
+	mes := competencia
+	if len(competencia) == 7 {
+		mes = competencia[5:] + "/" + competencia[:4]
+	}
+	html := RecorrenciaRecusadaHTML(razaoSocial, nomeRecorrencia, mes, motivo,
+		"https://www.emitirnotafacil.com.br/recorrencias", conferirAntes)
+	assunto := "Sua nota automática de " + mes + " não saiu"
+	if conferirAntes {
+		assunto = "Confira a nota automática de " + mes
+	}
+	return s.enviar(ctx, Mensagem{
+		Tipo:    "recorrencia_recusada",
+		Para:    toEmail,
+		Assunto: assunto,
+		HTML:    html,
+	})
+}
+
 // SendRecorrenciaSemCertificado avisa o dono que a automação está parada até
 // ele enviar o certificado A1 (#268/#270).
 func (s *Service) SendRecorrenciaSemCertificado(ctx context.Context, toEmail, razaoSocial, nomeRecorrencia string) error {

@@ -32,7 +32,37 @@ type Recorrencia struct {
 	UltimaEmissao  *string         `json:"ultima_emissao,omitempty"`
 	CreatedAt      time.Time       `json:"created_at"`
 	UpdatedAt      time.Time       `json:"updated_at"`
+
+	// Estado da automação: ATIVA, AGUARDANDO_CERTIFICADO, TENTANDO ou RECUSADA.
+	Estado                   string     `json:"estado"`
+	PendenteCertificadoDesde *time.Time `json:"pendente_certificado_desde"`
+	Tentativas               int        `json:"tentativas"`
+	ProximaTentativaEm       *time.Time `json:"proxima_tentativa_em"`
+	RecusadaEm               *time.Time `json:"recusada_em"`
+	RecusaCompetencia        string     `json:"recusa_competencia,omitempty"`
+	RecusaCodigo             string     `json:"recusa_codigo,omitempty"`
+	RecusaMotivo             string     `json:"recusa_motivo,omitempty"`
+	TentativaDados           string     `json:"-"`
 }
+
+func (r *Recorrencia) estado() string {
+	switch {
+	case r.RecusadaEm != nil:
+		return "RECUSADA"
+	case r.PendenteCertificadoDesde != nil:
+		return "AGUARDANDO_CERTIFICADO"
+	case r.Tentativas > 0:
+		return "TENTANDO"
+	}
+	return "ATIVA"
+}
+
+const colunas = `id, mei_id, nome, ativo, dia_vencimento,
+		       servico, tomador, webhook_url,
+		       proxima_emissao, ultima_emissao,
+		       created_at, updated_at,
+		       pendente_certificado_desde, tentativas, proxima_tentativa_em,
+		       recusada_em, recusa_competencia, recusa_codigo, recusa_motivo, tentativa_dados`
 
 // CreateRequest holds fields required to create a new Recorrencia.
 type CreateRequest struct {
@@ -68,10 +98,7 @@ func NewRepository(pool *pgxpool.Pool) *Repository {
 // List returns all active recorrencias for a MEI, ordered by proxima_emissao ASC.
 func (r *Repository) List(ctx context.Context, meiID string) ([]Recorrencia, error) {
 	rows, err := r.pool.Query(ctx, `
-		SELECT id, mei_id, nome, ativo, dia_vencimento,
-		       servico, tomador, webhook_url,
-		       proxima_emissao, ultima_emissao,
-		       created_at, updated_at
+		SELECT `+colunas+`
 		FROM nota_recorrencias
 		WHERE mei_id = $1 AND ativo = true
 		ORDER BY proxima_emissao ASC
@@ -96,10 +123,7 @@ func (r *Repository) List(ctx context.Context, meiID string) ([]Recorrencia, err
 // Returns ErrNotFound if it does not exist or belongs to a different MEI.
 func (r *Repository) Get(ctx context.Context, id, meiID string) (*Recorrencia, error) {
 	row := r.pool.QueryRow(ctx, `
-		SELECT id, mei_id, nome, ativo, dia_vencimento,
-		       servico, tomador, webhook_url,
-		       proxima_emissao, ultima_emissao,
-		       created_at, updated_at
+		SELECT `+colunas+`
 		FROM nota_recorrencias
 		WHERE id = $1 AND mei_id = $2 AND ativo = true
 	`, id, meiID)
@@ -188,10 +212,7 @@ func (r *Repository) Delete(ctx context.Context, id, meiID string) error {
 // Used by the scheduler to find records that need to be emitted.
 func (r *Repository) ListDue(ctx context.Context, asOf time.Time) ([]Recorrencia, error) {
 	rows, err := r.pool.Query(ctx, `
-		SELECT id, mei_id, nome, ativo, dia_vencimento,
-		       servico, tomador, webhook_url,
-		       proxima_emissao, ultima_emissao,
-		       created_at, updated_at
+		SELECT `+colunas+`
 		FROM nota_recorrencias
 		WHERE ativo = true AND proxima_emissao <= $1
 		ORDER BY proxima_emissao ASC
@@ -227,7 +248,11 @@ func (r *Repository) EmailConfig(ctx context.Context, id string) (enviar bool, d
 
 // MarkEmitted sets ultima_emissao = emittedDate and advances proxima_emissao by 1 month
 // (preserving the dia_vencimento, capped at 28). Also updates updated_at.
-func (r *Repository) MarkEmitted(ctx context.Context, id string, emittedDate time.Time) error {
+//
+// retomada ("YYYY-MM", "" na emissão normal) é a competência que saiu depois de
+// nova tentativa, talvez já no mês seguinte: a próxima é o mês depois dela, sem
+// voltar para antes do mês corrente, para não pular o mês em que a retomada caiu.
+func (r *Repository) MarkEmitted(ctx context.Context, id string, emittedDate time.Time, retomada string) error {
 	emittedStr := emittedDate.Format("2006-01-02")
 	_, err := r.pool.Exec(ctx, `
 		UPDATE nota_recorrencias
@@ -236,12 +261,16 @@ func (r *Repository) MarkEmitted(ctx context.Context, id string, emittedDate tim
 		  proxima_emissao = (
 		    -- Advance by exactly 1 month; use dia_vencimento as the day,
 		    -- but never exceed the last day of that month (capped at 28 by the CHECK).
-		    date_trunc('month', $2::date + INTERVAL '1 month')
+		    CASE WHEN $3 = '' THEN date_trunc('month', $2::date + INTERVAL '1 month')
+		         ELSE GREATEST(to_date($3, 'YYYY-MM') + INTERVAL '1 month', date_trunc('month', $2::date))
+		    END
 		    + (dia_vencimento - 1) * INTERVAL '1 day'
 		  )::date,
+		  tentativas = 0, proxima_tentativa_em = NULL, recusada_em = NULL,
+		  recusa_competencia = NULL, recusa_codigo = NULL, recusa_motivo = NULL,
 		  updated_at = NOW()
 		WHERE id = $1
-	`, id, emittedStr)
+	`, id, emittedStr, retomada)
 	return err
 }
 
@@ -254,7 +283,7 @@ type rowScanner interface {
 func scanRecorrencia(row rowScanner) (*Recorrencia, error) {
 	var rec Recorrencia
 	var servico, tomador []byte
-	var webhookURL *string
+	var webhookURL, recComp, recCodigo, recMotivo, dados *string
 	var proximaEmissao time.Time
 	var ultimaEmissao *time.Time
 
@@ -263,6 +292,8 @@ func scanRecorrencia(row rowScanner) (*Recorrencia, error) {
 		&servico, &tomador, &webhookURL,
 		&proximaEmissao, &ultimaEmissao,
 		&rec.CreatedAt, &rec.UpdatedAt,
+		&rec.PendenteCertificadoDesde, &rec.Tentativas, &rec.ProximaTentativaEm,
+		&rec.RecusadaEm, &recComp, &recCodigo, &recMotivo, &dados,
 	)
 	if err != nil {
 		return nil, err
@@ -278,7 +309,17 @@ func scanRecorrencia(row rowScanner) (*Recorrencia, error) {
 		s := ultimaEmissao.Format("2006-01-02")
 		rec.UltimaEmissao = &s
 	}
+	rec.RecusaCompetencia, rec.RecusaCodigo = texto(recComp), texto(recCodigo)
+	rec.RecusaMotivo, rec.TentativaDados = texto(recMotivo), texto(dados)
+	rec.Estado = rec.estado()
 	return &rec, nil
+}
+
+func texto(s *string) string {
+	if s == nil {
+		return ""
+	}
+	return *s
 }
 
 func rawBytes(raw json.RawMessage) interface{} {
