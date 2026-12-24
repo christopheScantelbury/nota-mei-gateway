@@ -17,6 +17,8 @@ const nextConfig = {
       { source: '/simples-nacional',  destination: '/me',       permanent: true },
       { source: '/desenvolvedor',     destination: '/gateway',  permanent: true },
       { source: '/developer',         destination: '/gateway',  permanent: true },
+      // Os pacotes anunciados nesta página nunca foram publicados no npm nem no PyPI.
+      { source: '/docs/sdks',         destination: '/docs/quickstart', permanent: false },
       // Auth aliases
       { source: '/entrar',            destination: '/login',    permanent: true },
       { source: '/registrar',         destination: '/cadastro', permanent: true },
