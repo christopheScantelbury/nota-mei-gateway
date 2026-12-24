@@ -713,10 +713,30 @@ vercel --prod               # deploy manual produção
 | Local | Mecanismo |
 |---|---|
 | **Vercel** (`apps/web/vercel.json`) | `ignoreCommand: bash .vercel-ignore-build.sh` — skippa build se nenhum arquivo de `apps/web/`, `packages/`, `docs/openapi.yaml`, `package*.json`, `turbo.json` mudou |
-| **Railway API** (`railway.toml` raiz + `apps/api/railway.toml`) | `watchPatterns = ["apps/api/**", "Dockerfile", "go.mod", "go.sum", "railway.toml"]` — só rebuilda quando código Go ou Dockerfile mudou |
+| **Railway API** (configuração no painel do serviço `api`) | `watchPatterns` = `apps/api/**`, `Dockerfile`, `go.mod`, `go.sum`, `railway.toml` — só rebuilda quando código Go ou Dockerfile mudou |
 | **GitHub Actions** (`.github/workflows/deploy.yml`) | `on.push.paths` com a mesma lista dos `watchPatterns` — o `railway up` do workflow só roda quando a API mudou (nos outros pushes o Railway já o marcava como SKIPPED; o filtro só evita rodar o job à toa) |
-| **Railway Worker** (`apps/api/railway.worker.toml`) | `watchPatterns = ["apps/api/**", "Dockerfile"]` (desde 2026-11-14) — só rebuilda quando muda o que entra na imagem. Antes não tinha filtro e o worker era redeployado em TODO push na `main`. Se o histórico do Railway mostrar o worker deployando em push só de docs/web, o filtro não pegou: conferir se o serviço lê mesmo esse arquivo de config |
+| **Railway Worker** (`apps/api/railway.worker.toml`) | `watchPatterns = ["apps/api/**", "Dockerfile"]` (desde 2026-11-14) — só rebuilda quando muda o que entra na imagem. Antes não tinha filtro e o worker era redeployado em TODO push na `main`. Se o histórico do Railway mostrar o worker deployando em push só de docs/web, o filtro não pegou: conferir a configuração do serviço. Os valores do arquivo também estão gravados no painel |
 | **IndexNow** (`.github/workflows/indexnow.yml`) | `on.push.paths` com a lista do `.vercel-ignore-build.sh` — só notifica buscadores quando o site foi publicado |
+
+### Configuração dos serviços no Railway
+
+O Railway deixa de ler `railway*.toml` em 01/01/2027, então os valores moram no painel de cada serviço.
+O `railway.toml` da raiz já foi removido. O do worker (`apps/api/railway.worker.toml`) ainda existe e
+não deve ser editado. Mudou algo no painel? Atualize esta tabela.
+
+| Campo | `api` | `worker` |
+|---|---|---|
+| Dockerfile Path | `Dockerfile` (raiz do repositório) | `Dockerfile` (raiz do repositório) |
+| Root Directory | vazio | vazio |
+| Start Command | `./server` | `./worker` |
+| Healthcheck Path | `/v1/health` (timeout 30 s) | nenhum (não abre porta HTTP) |
+| Watch Paths | `apps/api/**`, `Dockerfile`, `go.mod`, `go.sum`, `railway.toml` | `apps/api/**`, `Dockerfile` |
+| Restart Policy | On Failure, 3 tentativas | On Failure, 5 tentativas |
+| Réplicas | 1 | 1 |
+
+Depois de um deploy, o log do worker precisa ter `webhook worker iniciado`; o da API, `servidor iniciado`.
+Nunca deixe o worker sem arquivo de config apontando para um commit que ainda tenha `railway.toml` na raiz
+(Redeploy de commit antigo): aquele arquivo manda `./server`.
 
 ### Resultado prático
 
@@ -726,7 +746,7 @@ vercel --prod               # deploy manual produção
 | `apps/api/**` (Go) | ⛔ skip | ✅ sim |
 | `docs/**`, `memory/**`, `*.md` | ⛔ skip | ⛔ skip |
 | `supabase/migrations/**` | ⛔ skip | ⛔ skip (rodar `supabase db push` manual) |
-| `apps/web/vercel.json` ou `railway.toml` | ✅ sim | ✅ sim |
+| `apps/web/vercel.json` | ✅ sim | ⛔ skip |
 
 ### Convenções de commit pra Claude e devs
 
