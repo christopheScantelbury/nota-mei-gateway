@@ -6,6 +6,7 @@ import { AvisoAutomacao, SeloAutomacao } from '@/components/dashboard/AutomacaoE
 import { estadoDaRecorrencia, type CamposDeControle } from '@/lib/recorrencia-estado'
 import RecorrenciaModal from '@/components/dashboard/RecorrenciaModal'
 import { formatBRL } from '@/lib/format'
+import { diasAte, formatarData } from '@/lib/data-sem-hora'
 import type { EmpresaDaTela } from '@/lib/empresa-da-tela'
 import { Button } from '@/components/ui/Button'
 
@@ -25,16 +26,6 @@ interface Recorrencia extends CamposDeControle {
 interface Props {
   initialData: Recorrencia[]
   empresa:     EmpresaDaTela
-}
-
-function formatDate(iso: string) {
-  return new Intl.DateTimeFormat('pt-BR', { dateStyle: 'short', timeZone: 'America/Sao_Paulo' }).format(new Date(iso))
-}
-
-function diasAteProxima(iso: string): number {
-  const target = new Date(iso).getTime()
-  const now = Date.now()
-  return Math.ceil((target - now) / 86400_000)
 }
 
 export default function RecorrenciasList({ initialData, empresa }: Props) {
@@ -182,7 +173,7 @@ export default function RecorrenciasList({ initialData, empresa }: Props) {
           {/* ── Mobile: cards (< sm) ── */}
           <div className="sm:hidden space-y-3">
             {list.map(rec => {
-              const dias = diasAteProxima(rec.proxima_emissao)
+              const dias = diasAte(rec.proxima_emissao)
               const s = rec.servico as Record<string, unknown> | null
               return (
                 <div key={rec.id} className="rounded-xl border border-navy-600 bg-navy-700/50 p-4">
@@ -200,7 +191,7 @@ export default function RecorrenciasList({ initialData, empresa }: Props) {
 
                   <div className="flex flex-wrap items-center gap-1.5 text-xs text-text-2 mb-3">
                     <span className="inline-flex items-center gap-1 bg-navy-900 border border-navy-600 rounded-full px-2 py-0.5">
-                      📅 {formatDate(rec.proxima_emissao)}
+                      📅 {formatarData(rec.proxima_emissao)}
                       {rec.ativo && dias >= 0 && dias <= 7 && (
                         <span className="text-brand-cyan ml-1">· em {dias === 0 ? 'hoje' : `${dias}d`}</span>
                       )}
@@ -258,7 +249,7 @@ export default function RecorrenciasList({ initialData, empresa }: Props) {
             <ul className="divide-y divide-navy-600" aria-label="Automações">
               {list.map(rec => {
                 const s = rec.servico as Record<string, unknown> | null
-                const dias = diasAteProxima(rec.proxima_emissao)
+                const dias = diasAte(rec.proxima_emissao)
                 return (
                   <li
                     key={rec.id}
@@ -282,7 +273,7 @@ export default function RecorrenciasList({ initialData, empresa }: Props) {
                       Dia <span className="font-mono">{rec.dia_vencimento}</span>
                     </span>
                     <span className="text-sm font-mono text-brand-cyan">
-                      {formatDate(rec.proxima_emissao)}
+                      {formatarData(rec.proxima_emissao)}
                       {rec.ativo && dias >= 0 && dias <= 7 && (
                         <span className="text-text-2 text-xs ml-1">({dias === 0 ? 'hoje' : `${dias}d`})</span>
                       )}
