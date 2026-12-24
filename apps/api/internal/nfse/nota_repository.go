@@ -540,6 +540,20 @@ func (r *NotaRepository) Rejeitar(ctx context.Context, notaID uuid.UUID, erroCod
 	return tag.RowsAffected() > 0, nil
 }
 
+// RejeitarSemConfirmacao grava a rejeição de um reenvio: a nota pode estar em
+// ERRO_TEMPORARIO, que Rejeitar não toca.
+func (r *NotaRepository) RejeitarSemConfirmacao(ctx context.Context, notaID uuid.UUID, erroCodigo, erroDescricao string) (bool, error) {
+	tag, err := r.db.Pool().Exec(ctx, `
+		UPDATE notas_fiscais
+		SET status = 'REJEITADA', erro_codigo = $1, erro_descricao = $2, updated_at = NOW()
+		WHERE id = $3 AND status IN ('PROCESSANDO', 'ERRO_TEMPORARIO')
+	`, erroCodigo, erroDescricao, notaID)
+	if err != nil {
+		return false, err
+	}
+	return tag.RowsAffected() > 0, nil
+}
+
 // Cancelar marks a nota as CANCELADA (MEI path — filters by mei_id).
 func (r *NotaRepository) Cancelar(ctx context.Context, notaID, meiID uuid.UUID) error {
 	tag, err := r.db.Pool().Exec(ctx, `

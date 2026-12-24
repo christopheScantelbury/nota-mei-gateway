@@ -51,7 +51,7 @@ func (r *Recorrencia) estado() string {
 		return "RECUSADA"
 	case r.PendenteCertificadoDesde != nil:
 		return "AGUARDANDO_CERTIFICADO"
-	case r.Tentativas > 0:
+	case r.Tentativas > 0 || r.RecusaCodigo == ReenvioPedido:
 		return "TENTANDO"
 	}
 	return "ATIVA"

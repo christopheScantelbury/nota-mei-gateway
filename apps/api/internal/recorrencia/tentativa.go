@@ -39,6 +39,25 @@ func conferirAntes(codigo string) bool {
 	return codigo == RecusaSemConfirmacao || codigo == "E0014"
 }
 
+// Marcas em recusa_codigo sem recusada_em (a automação não está recusada).
+const (
+	// ReenvioPedido: a pessoa pediu para tentar de novo uma SEM_CONFIRMACAO; a
+	// mesma nota é reenviada, com o mesmo número e conteúdo, até haver resposta.
+	ReenvioPedido = "REENVIO_PEDIDO"
+	// EmitidaAMao: a competência foi pulada porque a mesma nota saiu avulsa.
+	EmitidaAMao = "EMITIDA_A_MAO"
+)
+
+// NotaAvulsa é a situação da nota igual emitida fora da automação.
+type NotaAvulsa string
+
+// Situações de NotaAvulsa.
+const (
+	SemAvulsa        NotaAvulsa = ""
+	AvulsaPendente   NotaAvulsa = "PENDENTE"
+	AvulsaAutorizada NotaAvulsa = "AUTORIZADA"
+)
+
 const (
 	maxTentativas = 8 // 1h, 2h, 4h, 8h, 16h, 24h, 24h: pouco mais de 3 dias
 	// prazoConfirmacao é a janela do reconciliador (FindParaReconciliar).
@@ -60,6 +79,7 @@ type Tentativa struct {
 	RecorrenciaID string
 	NumeroDPS     int64  // 0 = alocar um novo
 	XML           string // DPS assinada a reenviar como está ("" = montar)
+	NotaID        string // preenchido = reenviar esta mesma nota, sem criar outra
 }
 
 // chaveTentativa leva a Tentativa dentro do mapa do pedido.
@@ -67,6 +87,7 @@ const chaveTentativa = "_tentativa"
 
 // NotaDaRecorrencia é a última nota emitida para uma competência.
 type NotaDaRecorrencia struct {
+	ID         string
 	Status     string
 	ErroCodigo string
 	NumeroDPS  int64
@@ -90,19 +111,20 @@ type estadoRecorrencia interface {
 	ZerarTentativas(ctx context.Context, id string) error
 	Recusar(ctx context.Context, id, competencia, codigo, motivo string) (avisar bool, err error)
 	Reabrir(ctx context.Context, id string) error
-	ExisteNotaManual(ctx context.Context, id, competencia string) (bool, error)
+	NotaManual(ctx context.Context, id, competencia string) (NotaAvulsa, error)
+	MarcarEmitidaAMao(ctx context.Context, id, competencia, motivo string) error
 }
 
 // UltimaNota devolve nil quando a competência ainda não tem nota.
 func (r *Repository) UltimaNota(ctx context.Context, id, competencia string) (*NotaDaRecorrencia, error) {
 	var n NotaDaRecorrencia
 	err := r.pool.QueryRow(ctx, `
-		SELECT status, COALESCE(erro_codigo, ''), numero_rps, COALESCE(xml_enviado, ''), created_at
+		SELECT id::text, status, COALESCE(erro_codigo, ''), numero_rps, COALESCE(xml_enviado, ''), created_at
 		FROM notas_fiscais
 		WHERE recorrencia_id = $1 AND competencia = $2
 		ORDER BY created_at DESC
 		LIMIT 1
-	`, id, competencia).Scan(&n.Status, &n.ErroCodigo, &n.NumeroDPS, &n.XML, &n.Criada)
+	`, id, competencia).Scan(&n.ID, &n.Status, &n.ErroCodigo, &n.NumeroDPS, &n.XML, &n.Criada)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
 	}
@@ -180,36 +202,72 @@ func (r *Repository) Reabrir(ctx context.Context, id string) error {
 	return err
 }
 
-// ExisteNotaManual diz se o dono já emitiu à mão, para o mesmo tomador e
-// competência, a nota que a recorrência ia retomar.
-func (r *Repository) ExisteNotaManual(ctx context.Context, id, competencia string) (bool, error) {
-	var existe bool
+// NotaManual procura a mesma nota (tomador, competência, serviço e valor)
+// emitida fora da automação. Autorizada ganha de pendente; rejeitada, cancelada
+// e não recebida não contam. Serviço é o código NBS, o de tributação nacional e
+// a descrição, sem diferença de caixa e espaços.
+func (r *Repository) NotaManual(ctx context.Context, id, competencia string) (NotaAvulsa, error) {
+	var situacao string
 	err := r.pool.QueryRow(ctx, `
-		SELECT EXISTS (
-			SELECT 1
-			FROM nota_recorrencias r
-			JOIN notas_fiscais n ON n.empresa_id = r.mei_id OR n.mei_id = r.mei_id
-			WHERE r.id = $1
-			  AND n.recorrencia_id IS NULL
-			  AND left(n.competencia, 7) = $2
-			  AND regexp_replace(n.tomador_doc, '\D', '', 'g') = regexp_replace(r.tomador->>'documento', '\D', '', 'g')
-			  AND n.status IN ('PROCESSANDO', 'AUTORIZADA', 'ERRO_TEMPORARIO')
-			  AND COALESCE(n.erro_codigo, '') <> 'NAO_RECEBIDA'
-		)
-	`, id, competencia).Scan(&existe)
-	return existe, err
+		SELECT CASE WHEN n.status = 'AUTORIZADA' THEN 'AUTORIZADA' ELSE 'PENDENTE' END
+		FROM nota_recorrencias r
+		JOIN notas_fiscais n ON n.empresa_id = r.mei_id OR n.mei_id = r.mei_id
+		CROSS JOIN LATERAL (SELECT n.dados_emissao->'servico' AS nota, r.servico AS auto) s
+		WHERE r.id = $1
+		  AND n.recorrencia_id IS NULL
+		  AND left(n.competencia, 7) = $2
+		  AND regexp_replace(n.tomador_doc, '\D', '', 'g') = regexp_replace(r.tomador->>'documento', '\D', '', 'g')
+		  AND n.valor_servico = CASE WHEN jsonb_typeof(r.servico->'valor') = 'number'
+		                             THEN round((r.servico->>'valor')::numeric, 2) END
+		  AND regexp_replace(s.nota->>'codigo_nbs', '\D', '', 'g') = regexp_replace(s.auto->>'codigo_nbs', '\D', '', 'g')
+		  AND COALESCE(NULLIF(s.nota->>'codigo_tributacao_nacional', ''), left(regexp_replace(s.nota->>'codigo_nbs', '\D', '', 'g'), 6))
+		    = COALESCE(NULLIF(s.auto->>'codigo_tributacao_nacional', ''), left(regexp_replace(s.auto->>'codigo_nbs', '\D', '', 'g'), 6))
+		  AND lower(btrim(regexp_replace(s.nota->>'discriminacao', '\s+', ' ', 'g')))
+		    = lower(btrim(regexp_replace(s.auto->>'discriminacao', '\s+', ' ', 'g')))
+		  AND n.status IN ('PROCESSANDO', 'AUTORIZADA', 'ERRO_TEMPORARIO')
+		  AND COALESCE(n.erro_codigo, '') <> 'NAO_RECEBIDA'
+		ORDER BY (n.status = 'AUTORIZADA') DESC
+		LIMIT 1
+	`, id, competencia).Scan(&situacao)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return SemAvulsa, nil
+	}
+	return NotaAvulsa(situacao), err
 }
 
-// TentarNovamente é o pedido da pessoa para tentar de novo uma recusada.
+// MarcarEmitidaAMao deixa registrado, para o painel, que a competência foi
+// pulada. Some na emissão seguinte.
+func (r *Repository) MarcarEmitidaAMao(ctx context.Context, id, competencia, motivo string) error {
+	_, err := r.pool.Exec(ctx, `
+		UPDATE nota_recorrencias
+		SET recusa_competencia = $2, recusa_codigo = $3, recusa_motivo = $4, updated_at = NOW()
+		WHERE id = $1
+	`, id, competencia, EmitidaAMao, motivo)
+	return err
+}
+
+// TentarNovamente é o pedido da pessoa para tentar de novo uma recusada. Repetir
+// o pedido antes da próxima emissão não faz nada.
 func (r *Repository) TentarNovamente(ctx context.Context, id, meiID string) error {
+	tag, err := r.pool.Exec(ctx, `
+		UPDATE nota_recorrencias
+		SET recusada_em = NULL,
+		    recusa_codigo = CASE WHEN recusa_codigo = $3 THEN $4 END,
+		    recusa_motivo = NULL, tentativas = 0, proxima_tentativa_em = NULL, updated_at = NOW()
+		WHERE id = $1 AND mei_id = $2 AND ativo = true AND recusada_em IS NOT NULL
+	`, id, meiID, RecusaSemConfirmacao, ReenvioPedido)
+	if err != nil || tag.RowsAffected() > 0 {
+		return err
+	}
 	rec, err := r.Get(ctx, id, meiID)
 	if err != nil {
 		return err
 	}
-	if rec.RecusadaEm == nil {
-		return ErrNaoRecusada
+	reaberta := rec.RecusaCompetencia != "" && (rec.RecusaCodigo == "" || rec.RecusaCodigo == ReenvioPedido)
+	if reaberta || rec.RecusadaEm != nil {
+		return nil
 	}
-	return r.Reabrir(ctx, id)
+	return ErrNaoRecusada
 }
 
 // ErrNaoRecusada indica que não há recusa para tentar de novo.

@@ -52,6 +52,9 @@ func extractIDDPS(xmlEnviado string) string {
 	return m[1]
 }
 
+// IDDPSDoXML lê o Id da DPS de um XML assinado ("" se não houver).
+func IDDPSDoXML(xmlEnviado string) string { return extractIDDPS(xmlEnviado) }
+
 // idDPSDaNota usa o Id gravado no XML enviado quando ele está no banco; senão
 // (XML só no storage, desde o STOR-01) recalcula como o DPSBuilder:
 // município + CNPJ + série + número da DPS.

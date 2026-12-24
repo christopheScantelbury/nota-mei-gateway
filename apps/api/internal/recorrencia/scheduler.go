@@ -266,19 +266,25 @@ func (s *Scheduler) preparar(ctx context.Context, rec Recorrencia, competencia s
 		s.concluir(ctx, rec, "", competencia, competencia)
 		return Tentativa{}, false, false
 	}
-	// Retomando (ou recusada): quem já emitiu à mão não recebe outra, e a
-	// automação segue para o mês seguinte sem precisar editar nada.
+	// Retomando (ou recusada): quem já emitiu à mão a mesma nota não recebe
+	// outra, e a automação segue sem precisar editar nada.
 	retoma = nota != nil || rec.Tentativas > 0 || rec.RecusaCompetencia == competencia
 	if retoma {
-		manual, err := s.estado.ExisteNotaManual(ctx, rec.ID, competencia)
+		avulsa, err := s.estado.NotaManual(ctx, rec.ID, competencia)
 		if err != nil {
 			return falhou(err)
 		}
-		if manual {
-			logger.Info().Msg("recorrência: nota já emitida à mão nesta competência — avançando")
-			s.concluir(ctx, rec, "", competencia, competencia)
+		switch avulsa {
+		case AvulsaAutorizada:
+			s.pular(ctx, rec, competencia)
+			return Tentativa{}, false, false
+		case AvulsaPendente:
+			logger.Info().Msg("recorrência: aguardando o resultado da nota avulsa igual")
 			return Tentativa{}, false, false
 		}
+	}
+	if rec.RecusaCodigo == ReenvioPedido && rec.RecusaCompetencia == competencia && nota.viva() {
+		return s.prepararReenvio(ctx, rec, competencia, nota)
 	}
 	dados, err := s.estado.DadosHash(ctx, rec.ID)
 	if err != nil {
@@ -325,8 +331,44 @@ func (s *Scheduler) preparar(ctx context.Context, rec Recorrencia, competencia s
 	return t, retoma, true
 }
 
+// prepararReenvio trata o pedido explícito sobre uma nota sem confirmação:
+// mesma nota, mesmo número e mesmo conteúdo, para a Receita recusar a repetição
+// se já a tiver. Nunca gera número novo.
+func (s *Scheduler) prepararReenvio(ctx context.Context, rec Recorrencia, competencia string, nota *NotaDaRecorrencia) (Tentativa, bool, bool) {
+	if rec.ProximaTentativaEm != nil && rec.ProximaTentativaEm.After(time.Now()) {
+		return Tentativa{}, false, false
+	}
+	if nota.XML == "" || rec.Tentativas >= maxTentativas {
+		s.recusar(ctx, rec, competencia, RecusaSemConfirmacao,
+			"Não conseguimos confirmar com a Receita se esta nota foi emitida.")
+		return Tentativa{}, false, false
+	}
+	if err := s.estado.IniciarTentativa(ctx, rec.ID, rec.TentativaDados, espera(rec.Tentativas)); err != nil {
+		s.log.Error().Err(err).Str("recorrencia_id", rec.ID).Msg("recorrência: não foi possível gravar o estado — nada foi enviado")
+		return Tentativa{}, false, false
+	}
+	return Tentativa{RecorrenciaID: rec.ID, NotaID: nota.ID, NumeroDPS: nota.NumeroDPS, XML: nota.XML}, true, true
+}
+
+// pular avança a competência que já saiu avulsa e registra o motivo.
+func (s *Scheduler) pular(ctx context.Context, rec Recorrencia, competencia string) {
+	logger := s.log.With().Str("recorrencia_id", rec.ID).Str("competencia", competencia).Logger()
+	logger.Info().Msg("recorrência: a mesma nota já saiu avulsa nesta competência — avançando")
+	if !s.concluir(ctx, rec, "", competencia, competencia) {
+		return
+	}
+	mes := competencia
+	if len(competencia) == 7 {
+		mes = competencia[5:] + "/" + competencia[:4]
+	}
+	if err := s.estado.MarcarEmitidaAMao(ctx, rec.ID, competencia,
+		"A nota de "+mes+" já tinha sido emitida à mão; a automação não emitiu outra."); err != nil {
+		logger.Error().Err(err).Msg("não foi possível registrar que a competência foi pulada")
+	}
+}
+
 // concluir limpa as pendências e avança o agendamento.
-func (s *Scheduler) concluir(ctx context.Context, rec Recorrencia, notaID, competencia, retomada string) {
+func (s *Scheduler) concluir(ctx context.Context, rec Recorrencia, notaID, competencia, retomada string) bool {
 	logger := s.log.With().Str("recorrencia_id", rec.ID).Str("competencia", competencia).Logger()
 	if s.pendente != nil {
 		if clrErr := s.pendente.LimparPendenteCertificado(ctx, rec.ID); clrErr != nil {
@@ -336,9 +378,10 @@ func (s *Scheduler) concluir(ctx context.Context, rec Recorrencia, notaID, compe
 	if markErr := s.repo.MarkEmitted(ctx, rec.ID, time.Now(), retomada); markErr != nil {
 		logger.Error().Err(markErr).Str("nota_id", notaID).
 			Msg("nota emitida mas falha ao avançar proxima_emissao")
-		return
+		return false
 	}
 	logger.Info().Bool("success", true).Str("nota_id", notaID).Msg("nota recorrente emitida com sucesso")
+	return true
 }
 
 // recusar para de tentar a competência e avisa o dono UMA vez. Warn, não Error:

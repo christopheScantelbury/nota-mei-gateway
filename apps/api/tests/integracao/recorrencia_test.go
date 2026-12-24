@@ -3,17 +3,23 @@
 package integracao
 
 import (
+	"bytes"
+	"compress/gzip"
 	"context"
 	"crypto/tls"
+	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/rs/zerolog"
 	"github.com/rs/zerolog/log"
 
@@ -31,6 +37,9 @@ type receitaFalsa struct {
 	corpo  string // corpo do POST
 	posts  int
 	chave  string // o que GET /dps/{id} devolve ("" = 404)
+	// corpos são as DPS recebidas; nfse é o XML que GET /nfse/{chave} devolve.
+	corpos []string
+	nfse   string
 }
 
 const (
@@ -53,6 +62,14 @@ func (f *receitaFalsa) enviados() int {
 func (f *receitaFalsa) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/nfse/") {
+		var z bytes.Buffer
+		g := gzip.NewWriter(&z)
+		_, _ = g.Write([]byte(f.nfse))
+		_ = g.Close()
+		_, _ = io.WriteString(w, `{"nfseXmlGZipB64":"`+base64.StdEncoding.EncodeToString(z.Bytes())+`"}`)
+		return
+	}
 	if r.Method == http.MethodGet { // consulta da DPS
 		if f.chave == "" {
 			w.WriteHeader(http.StatusNotFound)
@@ -61,7 +78,7 @@ func (f *receitaFalsa) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		_, _ = io.WriteString(w, `{"chaveAcesso":"`+f.chave+`"}`)
 		return
 	}
-	_, _ = io.Copy(io.Discard, r.Body)
+	f.corpos = append(f.corpos, dpsRecebida(r.Body))
 	f.posts++
 	w.WriteHeader(f.status)
 	_, _ = io.WriteString(w, f.corpo)
@@ -348,10 +365,7 @@ func TestRecorrencia_EmitidaAMaoNaoSaiDeNovo(t *testing.T) {
 	c := novaRecorrencia(t)
 	c.receita.responder(http.StatusBadRequest, respRejeitada)
 	c.rodar(1)
-	executar(t, c.db, `
-		INSERT INTO notas_fiscais (mei_id, empresa_id, numero_rps, status, tomador_doc, valor_servico, competencia)
-		VALUES ($1, $1, 900, 'AUTORIZADA', '11222333000181', 100, $2)`,
-		c.mei, c.proxima.Format("2006-01"))
+	c.notaAvulsa("AUTORIZADA", servicoIgual, 100)
 	c.receita.responder(http.StatusCreated, respAceita)
 	c.rodar(2) // sem editar nada
 	if r := c.retrato(); r.posts != 1 || r.proxima == c.proxima.Format("2006-01-02") {
@@ -374,4 +388,320 @@ func TestRecorrencia_IndiceImpedeSegundaNota(t *testing.T) {
 	if _, err := repo.Create(context.Background(), in); !errors.Is(err, nfse.ErrRecorrenciaDuplicada{}) {
 		t.Fatalf("2ª nota: erro = %v", err)
 	}
+}
+
+func dpsRecebida(corpo io.Reader) string {
+	var req struct {
+		DPS string `json:"dpsXmlGZipB64"`
+	}
+	_ = json.NewDecoder(corpo).Decode(&req)
+	bruto, _ := base64.StdEncoding.DecodeString(req.DPS)
+	g, err := gzip.NewReader(bytes.NewReader(bruto))
+	if err != nil {
+		return ""
+	}
+	doc, _ := io.ReadAll(g)
+	return string(doc)
+}
+
+// semConfirmacao: a nota ficou 8 dias sem resposta e a automação foi recusada.
+func semConfirmacao(t *testing.T) *cenarioRec {
+	t.Helper()
+	c := novaRecorrencia(t)
+	c.receita.responder(http.StatusForbidden, "<html>gateway</html>")
+	c.rodar(1)
+	executar(t, c.db, `UPDATE notas_fiscais SET created_at = NOW() - interval '8 days' WHERE recorrencia_id = $1`, c.rec)
+	c.rodar(1)
+	if got := c.coluna("recusa_codigo"); got != "SEM_CONFIRMACAO" {
+		t.Fatalf("recusa_codigo = %q", got)
+	}
+	return c
+}
+
+func (c *cenarioRec) coluna(nome string) string {
+	c.t.Helper()
+	var v string
+	if err := c.db.Pool().QueryRow(context.Background(),
+		`SELECT COALESCE(`+nome+`::text, '') FROM nota_recorrencias WHERE id = $1`, c.rec).Scan(&v); err != nil {
+		c.t.Fatalf("ler %s: %v", nome, err)
+	}
+	return v
+}
+
+// pedir é o botão "tentar novamente", com clique duplo.
+func (c *cenarioRec) pedir() {
+	c.t.Helper()
+	repo := recorrencia.NewRepository(c.db.Pool())
+	for i := 1; i <= 2; i++ {
+		if err := repo.TentarNovamente(context.Background(), c.rec, c.mei); err != nil {
+			c.t.Fatalf("clique %d: %v", i, err)
+		}
+	}
+}
+
+func (c *cenarioRec) mesmaDPS() {
+	c.t.Helper()
+	n := len(c.receita.corpos)
+	if n < 2 || c.receita.corpos[n-1] != c.receita.corpos[0] || c.receita.corpos[0] == "" {
+		c.t.Errorf("o reenvio tem que levar a mesma DPS (%d envios)", n)
+	}
+}
+
+// A Receita não tinha a nota: o pedido reenvia a mesma DPS e ela é autorizada.
+func TestRecorrencia_PedidoSemConfirmacao_ReceitaNaoTinha(t *testing.T) {
+	c := semConfirmacao(t)
+	c.receita.responder(http.StatusCreated, respAceita)
+	c.pedir()
+	c.rodar(3)
+	r := c.retrato()
+	if r.posts != 2 || r.notas != 1 || r.dps != 1 || r.status != "AUTORIZADA" || r.proxima == c.proxima.Format("2006-01-02") {
+		t.Errorf("retrato = %+v", r)
+	}
+	c.mesmaDPS()
+}
+
+const respJaExiste = `{"erros":[{"codigo":"E0014","descricao":"DPS já gerou NFS-e"}]}`
+
+// A Receita já tinha: recusa a repetição, e gravamos a nota que ela aceitou.
+func TestRecorrencia_PedidoSemConfirmacao_ReceitaJaTinha(t *testing.T) {
+	c := semConfirmacao(t)
+	c.receita.responder(http.StatusBadRequest, respJaExiste)
+	c.receita.chave = "35503081234567890000000000000000000000000000000001"
+	c.receita.nfse = c.receita.corpos[0] // mesmo dhEmi: é a nossa
+	c.pedir()
+	c.rodar(3)
+	r := c.retrato()
+	if r.posts != 2 || r.notas != 1 || r.dps != 1 || r.status != "AUTORIZADA" || r.proxima == c.proxima.Format("2006-01-02") {
+		t.Errorf("retrato = %+v", r)
+	}
+}
+
+// Respostas que não provam nada: continua sem confirmação, sem número novo, e o
+// botão segue valendo.
+func TestRecorrencia_PedidoSemConfirmacao_ContinuaEmDuvida(t *testing.T) {
+	casos := map[string]struct{ resposta, chave, nfse string }{
+		"número é de outra nota":         {respJaExiste, "35503081234567890000000000000000000000000000000001", "<dhEmi>2001-01-01T00:00:00-03:00</dhEmi>"},
+		"outra recusa, mas a DPS existe": {respRejeitada, "35503081234567890000000000000000000000000000000001", ""},
+	}
+	for nome, caso := range casos {
+		t.Run(nome, func(t *testing.T) {
+			c := semConfirmacao(t)
+			c.receita.responder(http.StatusBadRequest, caso.resposta)
+			c.receita.chave, c.receita.nfse = caso.chave, caso.nfse
+			c.pedir()
+			c.rodar(3)
+			c.pedir()
+			c.rodar(1)
+			r := c.retrato()
+			if r.posts != 3 || r.notas != 1 || r.dps != 1 || r.proxima != c.proxima.Format("2006-01-02") {
+				t.Errorf("retrato = %+v, quero 1 envio por pedido e nenhum número novo", r)
+			}
+			if got := c.coluna("recusa_codigo"); got != "SEM_CONFIRMACAO" || len(c.aviso.recusas) != 1 {
+				t.Errorf("recusa = %q, avisos = %d", got, len(c.aviso.recusas))
+			}
+		})
+	}
+}
+
+// Recusa nova no reenvio e a Receita confirma que não tem a DPS: rejeitada.
+func TestRecorrencia_PedidoSemConfirmacao_RecusadaDeVerdade(t *testing.T) {
+	c := semConfirmacao(t)
+	c.receita.responder(http.StatusBadRequest, respRejeitada)
+	c.pedir()
+	c.rodar(3)
+	if r := c.retrato(); r.posts != 2 || r.status != "REJEITADA/E0160" || c.coluna("recusa_codigo") != "E0160" {
+		t.Errorf("retrato = %+v, recusa %q", r, c.coluna("recusa_codigo"))
+	}
+}
+
+const servicoIgual = `{"codigo_nbs":"1.1501.10.00","codigo_tributacao_nacional":"010101","discriminacao":"Serviço de teste","valor":100}`
+
+func (c *cenarioRec) notaAvulsa(status, servico string, valor float64) {
+	c.t.Helper()
+	executar(c.t, c.db, `
+		INSERT INTO notas_fiscais (mei_id, empresa_id, numero_rps, status, tomador_doc, valor_servico, competencia, dados_emissao)
+		VALUES ($1, $1, 900, $2, '11222333000181', $3, $4, jsonb_build_object('servico', $5::jsonb))`,
+		c.mei, status, valor, c.proxima.Format("2006-01"), servico)
+}
+
+// retomando: uma falha temporária, já confirmada como não recebida.
+func retomando(t *testing.T) *cenarioRec {
+	t.Helper()
+	c := novaRecorrencia(t)
+	c.receita.responder(http.StatusForbidden, "bloqueado")
+	c.rodar(1)
+	c.conciliar()
+	c.receita.responder(http.StatusCreated, respAceita)
+	return c
+}
+
+// Nota avulsa diferente para o mesmo cliente não faz a mensalidade sumir.
+func TestRecorrencia_NotaAvulsaDiferenteNaoPula(t *testing.T) {
+	casos := map[string]struct {
+		status, servico string
+		valor           float64
+	}{
+		"outro valor":   {"AUTORIZADA", servicoIgual, 7000},
+		"outro serviço": {"AUTORIZADA", `{"codigo_nbs":"1.1501.10.00","discriminacao":"Hora extra"}`, 100},
+		"cancelada":     {"CANCELADA", servicoIgual, 100},
+		"rejeitada":     {"REJEITADA", servicoIgual, 100},
+	}
+	for nome, caso := range casos {
+		t.Run(nome, func(t *testing.T) {
+			c := retomando(t)
+			c.notaAvulsa(caso.status, caso.servico, caso.valor)
+			c.rodar(1)
+			if n := c.receita.enviados(); n != 2 {
+				t.Errorf("envios = %d, quero 2", n)
+			}
+			if got := c.coluna("recusa_codigo"); got != "" {
+				t.Errorf("recusa_codigo = %q", got)
+			}
+		})
+	}
+}
+
+// Nota avulsa igual ainda processando: espera. Autorizada, pula e registra.
+func TestRecorrencia_NotaAvulsaIgualEsperaEDepoisPula(t *testing.T) {
+	c := retomando(t)
+	c.notaAvulsa("PROCESSANDO", servicoIgual, 100)
+	c.rodar(3)
+	data := c.proxima.Format("2006-01-02")
+	if r := c.retrato(); r.posts != 1 || r.proxima != data {
+		t.Fatalf("processando: %+v, quero esperar", r)
+	}
+	executar(t, c.db, `UPDATE notas_fiscais SET status = 'AUTORIZADA' WHERE empresa_id = $1 AND numero_rps = 900`, c.mei)
+	c.rodar(2)
+	if r := c.retrato(); r.posts != 1 || r.proxima == data {
+		t.Errorf("autorizada: %+v, quero pular", r)
+	}
+	if c.coluna("recusa_codigo") != "EMITIDA_A_MAO" || c.coluna("recusa_competencia") != c.proxima.Format("2006-01") ||
+		c.coluna("recusa_motivo") == "" || c.coluna("recusada_em") != "" {
+		t.Errorf("o pulo não ficou registrado")
+	}
+	err := recorrencia.NewRepository(c.db.Pool()).TentarNovamente(context.Background(), c.rec, c.mei)
+	if !errors.Is(err, recorrencia.ErrNaoRecusada) {
+		t.Errorf("pedir depois do pulo: %v", err)
+	}
+}
+
+// Nota avulsa igual recusada: a automação segue.
+func TestRecorrencia_NotaAvulsaIgualRecusadaSegue(t *testing.T) {
+	c := retomando(t)
+	c.notaAvulsa("PROCESSANDO", servicoIgual, 100)
+	c.rodar(2)
+	executar(t, c.db, `UPDATE notas_fiscais SET status = 'REJEITADA' WHERE empresa_id = $1 AND numero_rps = 900`, c.mei)
+	c.rodar(2)
+	if r := c.retrato(); r.posts != 2 || r.proxima == c.proxima.Format("2006-01-02") {
+		t.Errorf("retrato = %+v", r)
+	}
+}
+
+func (c *cenarioRec) rodarJuntos(n int) {
+	var wg sync.WaitGroup
+	inicio := make(chan struct{})
+	for i := 0; i < n; i++ {
+		wg.Add(1)
+		go func() { defer wg.Done(); <-inicio; c.sched.Tick(context.Background()) }()
+	}
+	close(inicio)
+	wg.Wait()
+}
+
+// Agendadores ao mesmo tempo, sem a trava do Redis: um envio, uma nota.
+func TestRecorrencia_RodadasSimultaneas(t *testing.T) {
+	for i := 0; i < 10; i++ {
+		c := novaRecorrencia(t)
+		c.receita.responder(http.StatusCreated, respAceita)
+		c.rodarJuntos(4)
+		if r := c.retrato(); r.posts != 1 || r.notas != 1 {
+			t.Fatalf("rodada %d: %+v", i, r)
+		}
+	}
+}
+
+func TestRecorrencia_RodadasSimultaneasNoReenvio(t *testing.T) {
+	for i := 0; i < 3; i++ {
+		c := retomando(t)
+		executar(t, c.db, `UPDATE nota_recorrencias SET proxima_tentativa_em = NOW() - interval '1 minute' WHERE id = $1`, c.rec)
+		c.rodarJuntos(4)
+		if r := c.retrato(); r.posts != 2 || r.dps != 1 || r.status != "ERRO_TEMPORARIO/NAO_RECEBIDA,AUTORIZADA" {
+			t.Fatalf("rodada %d: %+v", i, r)
+		}
+	}
+}
+
+// Os campos de controle são do servidor; o painel (role authenticated) segue
+// criando, editando, pausando e apagando.
+func TestRecorrencia_CamposDeControleSaoDoServidor(t *testing.T) {
+	c := novaRecorrencia(t)
+	c.receita.responder(http.StatusCreated, respAceita)
+	c.rodar(1) // deixa uma nota ligada à automação, para o apagar valer
+
+	ctx := context.Background()
+	const usuario = "00000000-0000-0000-0000-0000000000a1"
+	tx, err := c.db.Pool().Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }() // nada do que segue fica no banco
+	exec := func(sql string, args ...any) {
+		t.Helper()
+		if _, err := tx.Exec(ctx, sql, args...); err != nil {
+			t.Fatalf("%s: %v", sql, err)
+		}
+	}
+	exec(`INSERT INTO auth.users (id, email) VALUES ($1, 'painel@example.com')`, usuario)
+	exec(`UPDATE empresas SET user_id = $1 WHERE id = $2`, usuario, c.mei)
+	// No Postgres do CI auth.uid() é sempre nulo: aqui ele lê o usuário da sessão,
+	// como no Supabase, para a RLS valer de verdade.
+	exec(`CREATE OR REPLACE FUNCTION auth.uid() RETURNS uuid LANGUAGE sql STABLE
+		AS $$ SELECT NULLIF(current_setting('request.jwt.claim.sub', true), '')::uuid $$`)
+	// Os mesmos privilégios que o Supabase dá por padrão.
+	exec(`GRANT USAGE ON SCHEMA public, auth TO authenticated`)
+	exec(`GRANT SELECT, INSERT, UPDATE, DELETE ON nota_recorrencias, notas_fiscais TO authenticated`)
+	exec(`GRANT SELECT ON empresas TO authenticated`)
+	exec(`SELECT set_config('request.jwt.claim.sub', $1, true), set_config('request.jwt.claims', json_build_object('sub', $1::text)::text, true)`, usuario)
+	exec(`SET LOCAL ROLE authenticated`)
+
+	recusado := func(sql string, args ...any) {
+		t.Helper()
+		sp, err := tx.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = sp.Rollback(ctx) }()
+		_, err = sp.Exec(ctx, sql, args...)
+		var pgErr *pgconn.PgError
+		if !errors.As(err, &pgErr) || pgErr.Code != "42501" || !strings.Contains(pgErr.Message, "controlado pelo servidor") {
+			t.Errorf("%s: erro = %v, quero a recusa do campo de controle", sql, err)
+		}
+	}
+	for coluna, valor := range map[string]string{
+		"tentativas": "3", "proxima_tentativa_em": "NOW()", "tentativa_dados": "'x'", "recusada_em": "NOW()",
+		"recusa_competencia": "'2026-01'", "recusa_codigo": "'x'", "recusa_motivo": "'x'", "recusa_avisada_competencia": "'2026-01'",
+	} {
+		recusado(`UPDATE nota_recorrencias SET `+coluna+` = `+valor+` WHERE id = $1`, c.rec)
+		recusado(`INSERT INTO nota_recorrencias (mei_id, empresa_id, nome, dia_vencimento, servico, tomador, proxima_emissao, `+coluna+`)
+			VALUES ($1, $1, 'x', 1, '{}', '{}', CURRENT_DATE, `+valor+`)`, c.mei)
+	}
+	recusado(`UPDATE notas_fiscais SET recorrencia_id = NULL WHERE recorrencia_id = $1`, c.rec)
+
+	mudou := func(sql string, args ...any) {
+		t.Helper()
+		tag, err := tx.Exec(ctx, sql, args...)
+		if err != nil || tag.RowsAffected() != 1 {
+			t.Fatalf("%s: linhas = %d, erro = %v", sql, tag.RowsAffected(), err)
+		}
+	}
+	var nova string
+	if err := tx.QueryRow(ctx, `
+		INSERT INTO nota_recorrencias (mei_id, empresa_id, nome, dia_vencimento, servico, tomador, proxima_emissao)
+		VALUES ($1, $1, 'Pelo painel', 5, '{}', '{}', CURRENT_DATE) RETURNING id`, c.mei).Scan(&nova); err != nil {
+		t.Fatalf("criar: %v", err)
+	}
+	mudou(`UPDATE nota_recorrencias SET nome = 'Editada', servico = '{"valor":1}', dia_vencimento = 6 WHERE id = $1`, c.rec)
+	mudou(`UPDATE nota_recorrencias SET ativo = false WHERE id = $1`, c.rec)
+	mudou(`DELETE FROM nota_recorrencias WHERE id = $1`, nova)
+	mudou(`DELETE FROM nota_recorrencias WHERE id = $1`, c.rec) // com nota ligada
 }

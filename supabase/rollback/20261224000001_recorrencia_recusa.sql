@@ -1,3 +1,8 @@
+-- Rode antes da volta da 20261224000001.
+DROP TRIGGER IF EXISTS trg_notas_recorrencia_controle ON notas_fiscais;
+DROP TRIGGER IF EXISTS trg_recorrencias_controle ON nota_recorrencias;
+DROP FUNCTION IF EXISTS proteger_controle_recorrencia();
+
 -- Volta de 20261224000001. Rode só depois de a API antiga estar no ar: a nova
 -- lê estas colunas. Perde o estado das recusas e o vínculo nota x recorrência.
 DROP INDEX IF EXISTS notas_fiscais_recorrencia_competencia_viva_idx;

@@ -350,7 +350,8 @@ func RecorrenciaRecusadaHTML(razaoSocial, nomeRecorrencia, mes, motivo, automaco
 	titulo := "Sua nota automática de " + mes + " não saiu"
 	aconteceu := "não conseguiu emitir a nota de " + mes + " e parou de tentar."
 	orientacao := "Corrija o que for preciso na automação ou no cadastro da empresa e tentamos de novo em até 1 hora. " +
-		"Se preferir, emita à mão com a competência " + mes + ", e a automação segue no mês seguinte."
+		"Se preferir, emita à mão com o mesmo cliente, serviço, descrição, valor e competência " + mes + ", " +
+		"e a automação segue no mês seguinte."
 	if conferirAntes {
 		titulo = "Confira a nota automática de " + mes
 		aconteceu = "tentou emitir a nota de " + mes + " e não tivemos confirmação. Paramos de tentar."

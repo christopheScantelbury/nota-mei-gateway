@@ -27,6 +27,7 @@ type NFSeAdapter interface {
 		signedDPSXML []byte,
 		cert *tls.Certificate,
 	) (*nfse.NacionalSuccess, *nfse.NacionalError, error)
+	ConsultarDPSPorID(ctx context.Context, idDPS string, cert *tls.Certificate) (*nfse.NacionalSuccess, error)
 }
 
 // XMLSigner mirrors document.Signer — exposed here to keep the dependency surface narrow.
@@ -114,6 +115,10 @@ func (e *RealEmissor) EmitirNota(ctx context.Context, meiID string, reqMap map[s
 		return "", fmt.Errorf("%w: %v", ErrSemCertificado, err)
 	}
 
+	if tentativa.NotaID != "" {
+		return e.reenviar(ctx, empresa.ID, tentativa, cert)
+	}
+
 	// Classificação de IBS/CBS (#296) também antes do número: servico.ibs_cbs
 	// vem do JSON gravado na recorrência, e o padrão vem do cadastro. Com erro
 	// aqui o tick falha sem queimar número de DPS.
@@ -192,6 +197,46 @@ func (e *RealEmissor) EmitirNota(ctx context.Context, meiID string, reqMap map[s
 	e.archiver.GuardarResposta(ctx, empresa.ID, nota.ID, success)
 	// Best-effort fire-and-forget — webhook delivery is the handler's job, not the scheduler's.
 	return nota.ID.String(), nil
+}
+
+// reenviar manda de novo a DPS de uma nota sem confirmação. A nota só muda com
+// resposta que prove algo: autorizada, ou recusada e inexistente na Receita.
+func (e *RealEmissor) reenviar(ctx context.Context, empresaID uuid.UUID, t Tentativa, cert *tls.Certificate) (string, error) {
+	notaID, err := uuid.Parse(t.NotaID)
+	if err != nil {
+		return "", fmt.Errorf("nota a reenviar: %w", err)
+	}
+	signedXML := []byte(t.XML)
+	success, failure, envErr := e.adapter.EnviarNFSeNacional(ctx, signedXML, cert)
+	if failure != nil && len(failure.Errors()) > 0 {
+		codigo, descricao := failure.FirstError()
+		if codigo != nfse.CodigoDPSJaExiste && e.naoExiste(ctx, t.XML, cert) {
+			if _, err := e.notaRepo.RejeitarSemConfirmacao(ctx, notaID, codigo, descricao); err != nil {
+				return t.NotaID, fmt.Errorf("gravar rejeição %s: %w", codigo, err)
+			}
+			return t.NotaID, ErrRecusada{codigo, descricao}
+		}
+		return t.NotaID, ErrRecusada{RecusaSemConfirmacao,
+			"A Receita respondeu ao novo envio, mas não deu para confirmar esta nota: " + descricao}
+	}
+	if envErr != nil || success == nil || success.ChaveAcesso == "" {
+		return t.NotaID, fmt.Errorf("%w no reenvio: %v", ErrSemResposta, envErr)
+	}
+	if _, err := e.notaRepo.Autorizar(ctx, notaID, success.ChaveAcesso, "", ""); err != nil {
+		return t.NotaID, fmt.Errorf("%w: gravar autorização: %v", ErrSemResposta, err)
+	}
+	e.archiver.GuardarResposta(ctx, empresaID, notaID, success)
+	return t.NotaID, nil
+}
+
+// naoExiste é true só quando a Receita afirma não ter NFS-e desta DPS.
+func (e *RealEmissor) naoExiste(ctx context.Context, signedXML string, cert *tls.Certificate) bool {
+	id := nfse.IDDPSDoXML(signedXML)
+	if id == "" {
+		return false
+	}
+	_, err := e.adapter.ConsultarDPSPorID(ctx, id, cert)
+	return errors.Is(err, nfse.ErrDPSNaoEncontrada)
 }
 
 // mapToEmissaoRequest converts the JSONB-derived map back into the strongly
