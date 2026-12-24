@@ -80,8 +80,7 @@ nota-mei-gateway/
 │   │   │   └── supabase/           # Cliente Supabase (pgx pool)
 │   │   ├── go.mod                  # módulo: github.com/christopheScantelbury/nota-mei-gateway/api
 │   │   ├── go.sum
-│   │   ├── Dockerfile              # multi-stage: builder + runtime alpine
-│   │   └── railway.toml            # configuração Railway declarativa
+│   │   └── Dockerfile              # multi-stage: builder + runtime alpine
 │   └── web/                        # Next.js 15 → Vercel
 │       ├── app/
 │       │   ├── (landing)/          # Landing page pública (SSG)
@@ -715,14 +714,13 @@ vercel --prod               # deploy manual produção
 | **Vercel** (`apps/web/vercel.json`) | `ignoreCommand: bash .vercel-ignore-build.sh` — skippa build se nenhum arquivo de `apps/web/`, `packages/`, `docs/openapi.yaml`, `package*.json`, `turbo.json` mudou |
 | **Railway API** (configuração no painel do serviço `api`) | `watchPatterns` = `apps/api/**`, `Dockerfile`, `go.mod`, `go.sum`, `railway.toml` — só rebuilda quando código Go ou Dockerfile mudou |
 | **GitHub Actions** (`.github/workflows/deploy.yml`) | `on.push.paths` com a mesma lista dos `watchPatterns` — o `railway up` do workflow só roda quando a API mudou (nos outros pushes o Railway já o marcava como SKIPPED; o filtro só evita rodar o job à toa) |
-| **Railway Worker** (`apps/api/railway.worker.toml`) | `watchPatterns = ["apps/api/**", "Dockerfile"]` (desde 2026-11-14) — só rebuilda quando muda o que entra na imagem. Antes não tinha filtro e o worker era redeployado em TODO push na `main`. Se o histórico do Railway mostrar o worker deployando em push só de docs/web, o filtro não pegou: conferir a configuração do serviço. Os valores do arquivo também estão gravados no painel |
+| **Railway Worker** (configuração no painel do serviço `worker`) | `watchPatterns` = `apps/api/**`, `Dockerfile` — só rebuilda quando muda o que entra na imagem. Se o histórico do Railway mostrar o worker deployando em push só de docs/web, conferir o Watch Paths no painel |
 | **IndexNow** (`.github/workflows/indexnow.yml`) | `on.push.paths` com a lista do `.vercel-ignore-build.sh` — só notifica buscadores quando o site foi publicado |
 
 ### Configuração dos serviços no Railway
 
 O Railway deixa de ler `railway*.toml` em 01/01/2027, então os valores moram no painel de cada serviço.
-O `railway.toml` da raiz já foi removido. O do worker (`apps/api/railway.worker.toml`) ainda existe e
-não deve ser editado. Mudou algo no painel? Atualize esta tabela.
+Não há mais arquivo `railway*.toml` no repositório. Mudou algo no painel? Atualize esta tabela.
 
 | Campo | `api` | `worker` |
 |---|---|---|
@@ -735,8 +733,8 @@ não deve ser editado. Mudou algo no painel? Atualize esta tabela.
 | Réplicas | 1 | 1 |
 
 Depois de um deploy, o log do worker precisa ter `webhook worker iniciado`; o da API, `servidor iniciado`.
-Nunca deixe o worker sem arquivo de config apontando para um commit que ainda tenha `railway.toml` na raiz
-(Redeploy de commit antigo): aquele arquivo manda `./server`.
+Cuidado ao usar Redeploy em commit antigo que ainda tenha `railway.toml` na raiz: aquele arquivo manda
+`./server`, inclusive no worker.
 
 ### Resultado prático
 
