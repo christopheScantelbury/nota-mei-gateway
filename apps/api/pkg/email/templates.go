@@ -346,17 +346,23 @@ func BoasVindasMEHTML(p BoasVindasMEParams) string {
 }
 
 // RecorrenciaRecusadaHTML avisa que a nota automática de um mês parou.
-func RecorrenciaRecusadaHTML(razaoSocial, nomeRecorrencia, mes, motivo, automacoesURL string, conferirAntes bool) string {
+func RecorrenciaRecusadaHTML(razaoSocial, nomeRecorrencia, mes, motivo, automacoesURL, codigo string) string {
 	titulo := "Sua nota automática de " + mes + " não saiu"
 	aconteceu := "não conseguiu emitir a nota de " + mes + " e parou de tentar."
 	orientacao := "Corrija o que for preciso na automação ou no cadastro da empresa e tentamos de novo em até 1 hora. " +
 		"Se preferir, emita à mão com o mesmo cliente, serviço, descrição, valor e competência " + mes + ", " +
 		"e a automação segue no mês seguinte."
-	if conferirAntes {
+	switch codigo {
+	case "SEM_CONFIRMACAO":
 		titulo = "Confira a nota automática de " + mes
 		aconteceu = "tentou emitir a nota de " + mes + " e não tivemos confirmação. Paramos de tentar."
 		orientacao = "Antes de emitir à mão, confira no portal nacional da NFS-e se essa nota já existe. " +
 			"Se tiver dúvida, fale com a gente."
+	case "AVULSA_PENDENTE":
+		titulo = "Confira a nota automática de " + mes
+		aconteceu = "está esperando a nota de " + mes + " que você emitiu à mão, e ela ainda não terminou de processar."
+		orientacao = "Veja em Notas como ela está e não emita outra igual por enquanto. " +
+			"Se ela for autorizada, não precisa fazer nada. Se for rejeitada, a automação emite a nota."
 	}
 	return htmlOpenNeutro() + fmt.Sprintf(`
 <div class="body">

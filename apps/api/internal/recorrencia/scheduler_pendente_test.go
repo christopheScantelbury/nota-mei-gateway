@@ -42,7 +42,7 @@ func (f *fakeAviso) SendRecorrenciaSemCertificado(_ context.Context, to, _, nome
 	return nil
 }
 
-func (f *fakeAviso) SendRecorrenciaRecusada(context.Context, string, string, string, string, string, bool) error {
+func (f *fakeAviso) SendRecorrenciaRecusada(context.Context, string, string, string, string, string, string) error {
 	return nil
 }
 

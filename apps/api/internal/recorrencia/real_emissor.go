@@ -12,6 +12,7 @@ import (
 	"github.com/christopheScantelbury/nota-mei-gateway/api/internal/nfse"
 	"github.com/christopheScantelbury/nota-mei-gateway/api/pkg/storage"
 	"github.com/google/uuid"
+	"github.com/rs/zerolog"
 )
 
 // CertLoader retrieves the parsed TLS certificate for a stored ARN.
@@ -28,6 +29,7 @@ type NFSeAdapter interface {
 		cert *tls.Certificate,
 	) (*nfse.NacionalSuccess, *nfse.NacionalError, error)
 	ConsultarDPSPorID(ctx context.Context, idDPS string, cert *tls.Certificate) (*nfse.NacionalSuccess, error)
+	ConsultarNFSe(ctx context.Context, chaveAcesso string, cert *tls.Certificate) ([]byte, error)
 }
 
 // XMLSigner mirrors document.Signer — exposed here to keep the dependency surface narrow.
@@ -115,6 +117,13 @@ func (e *RealEmissor) EmitirNota(ctx context.Context, meiID string, reqMap map[s
 		return "", fmt.Errorf("%w: %v", ErrSemCertificado, err)
 	}
 
+	if tentativa.Conferir {
+		notaID, err := uuid.Parse(tentativa.NotaID)
+		if err != nil {
+			return "", fmt.Errorf("nota a conferir: %w", err)
+		}
+		return e.conferir(ctx, notaID, "", cert)
+	}
 	if tentativa.NotaID != "" {
 		return e.reenviar(ctx, empresa.ID, tentativa, cert)
 	}
@@ -177,6 +186,9 @@ func (e *RealEmissor) EmitirNota(ctx context.Context, meiID string, reqMap map[s
 	success, failure, envErr := e.adapter.EnviarNFSeNacional(ctx, signedXML, cert)
 	if failure != nil && len(failure.Errors()) > 0 {
 		codigo, descricao := failure.FirstError()
+		if codigo == nfse.CodigoDPSJaExiste {
+			return e.conferir(ctx, nota.ID, descricao, cert)
+		}
 		if _, err := e.notaRepo.Rejeitar(ctx, nota.ID, codigo, descricao); err != nil {
 			return nota.ID.String(), fmt.Errorf("gravar rejeição %s: %w", codigo, err)
 		}
@@ -210,7 +222,10 @@ func (e *RealEmissor) reenviar(ctx context.Context, empresaID uuid.UUID, t Tenta
 	success, failure, envErr := e.adapter.EnviarNFSeNacional(ctx, signedXML, cert)
 	if failure != nil && len(failure.Errors()) > 0 {
 		codigo, descricao := failure.FirstError()
-		if codigo != nfse.CodigoDPSJaExiste && e.naoExiste(ctx, t.XML, cert) {
+		if codigo == nfse.CodigoDPSJaExiste {
+			return e.conferir(ctx, notaID, descricao, cert)
+		}
+		if e.naoExiste(ctx, t.XML, cert) {
 			if _, err := e.notaRepo.RejeitarSemConfirmacao(ctx, notaID, codigo, descricao); err != nil {
 				return t.NotaID, fmt.Errorf("gravar rejeição %s: %w", codigo, err)
 			}
@@ -227,6 +242,47 @@ func (e *RealEmissor) reenviar(ctx context.Context, empresaID uuid.UUID, t Tenta
 	}
 	e.archiver.GuardarResposta(ctx, empresaID, notaID, success)
 	return t.NotaID, nil
+}
+
+// conferir trata o E0014: a Receita diz que este número de DPS já virou NFS-e.
+// Só conclui se a NFS-e for de uma DPS desta recorrência. Senão a nota continua
+// viva e sem confirmação, o que impede outro número para a competência.
+func (e *RealEmissor) conferir(ctx context.Context, notaID uuid.UUID, descricao string, cert *tls.Certificate) (string, error) {
+	if descricao == "" {
+		descricao = "A Receita informou que já existe uma NFS-e com este número de DPS."
+	}
+	// Marca antes de consultar: assim o reconciliador não a toca.
+	if _, err := e.notaRepo.MarcarErroTemporarioReconciliacao(ctx, notaID, nfse.CodigoDPSJaExiste, descricao); err != nil {
+		return notaID.String(), fmt.Errorf("gravar %s: %w", nfse.CodigoDPSJaExiste, err)
+	}
+	semConfirmacao := func(causa error) (string, error) {
+		zerolog.Ctx(ctx).Warn().Err(causa).Str("nota_id", notaID.String()).Msg("E0014 sem NFS-e confirmada")
+		return notaID.String(), ErrRecusada{RecusaSemConfirmacao,
+			"A Receita informou que já existe uma nota com este número e não deu para confirmar que é esta."}
+	}
+	enviadas, err := e.notaRepo.DPSDoMesmoNumero(ctx, notaID)
+	if err != nil || len(enviadas) == 0 {
+		return semConfirmacao(err)
+	}
+	res, err := e.adapter.ConsultarDPSPorID(ctx, nfse.IDDPSDoXML(enviadas[0].XML), cert)
+	if err != nil {
+		return semConfirmacao(err)
+	}
+	doc, err := e.adapter.ConsultarNFSe(ctx, res.ChaveAcesso, cert)
+	if err != nil {
+		return semConfirmacao(err)
+	}
+	for _, d := range enviadas {
+		if !nfse.GeradaPorDPS(doc, d.XML) {
+			continue
+		}
+		if err := e.notaRepo.AutorizarQuemEnviou(ctx, notaID, d.NotaID, res.ChaveAcesso, nfse.CodigoDPSJaExiste, descricao); err != nil {
+			return semConfirmacao(err)
+		}
+		// O XML oficial o backfill busca.
+		return d.NotaID.String(), nil
+	}
+	return semConfirmacao(nil)
 }
 
 // naoExiste é true só quando a Receita afirma não ter NFS-e desta DPS.

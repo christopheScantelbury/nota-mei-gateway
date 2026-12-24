@@ -31,12 +31,15 @@ const (
 	RecusaDadosInvalidos = "DADOS_INVALIDOS"
 	RecusaSemResposta    = "SEM_RESPOSTA"    // acabaram as tentativas; a nota não saiu
 	RecusaSemConfirmacao = "SEM_CONFIRMACAO" // pode ter saído: conferir no portal
+	// RecusaAvulsaPendente: a nota igual emitida à mão não saiu de
+	// processamento. Some sozinha quando ela se resolver.
+	RecusaAvulsaPendente = "AVULSA_PENDENTE"
 )
 
 // conferirAntes: a nota pode existir na Receita. Editar não reabre sozinho (só
 // o pedido explícito) e o e-mail manda conferir antes de emitir à mão.
 func conferirAntes(codigo string) bool {
-	return codigo == RecusaSemConfirmacao || codigo == "E0014"
+	return codigo == RecusaSemConfirmacao
 }
 
 // Marcas em recusa_codigo sem recusada_em (a automação não está recusada).
@@ -80,6 +83,7 @@ type Tentativa struct {
 	NumeroDPS     int64  // 0 = alocar um novo
 	XML           string // DPS assinada a reenviar como está ("" = montar)
 	NotaID        string // preenchido = reenviar esta mesma nota, sem criar outra
+	Conferir      bool   // com NotaID: só consultar a Receita, sem enviar
 }
 
 // chaveTentativa leva a Tentativa dentro do mapa do pedido.
@@ -115,14 +119,15 @@ type estadoRecorrencia interface {
 	MarcarEmitidaAMao(ctx context.Context, id, competencia, motivo string) error
 }
 
-// UltimaNota devolve nil quando a competência ainda não tem nota.
+// UltimaNota devolve a autorizada, senão a mais recente; nil quando a
+// competência ainda não tem nota.
 func (r *Repository) UltimaNota(ctx context.Context, id, competencia string) (*NotaDaRecorrencia, error) {
 	var n NotaDaRecorrencia
 	err := r.pool.QueryRow(ctx, `
 		SELECT id::text, status, COALESCE(erro_codigo, ''), numero_rps, COALESCE(xml_enviado, ''), created_at
 		FROM notas_fiscais
 		WHERE recorrencia_id = $1 AND competencia = $2
-		ORDER BY created_at DESC
+		ORDER BY (status = 'AUTORIZADA') DESC, created_at DESC
 		LIMIT 1
 	`, id, competencia).Scan(&n.ID, &n.Status, &n.ErroCodigo, &n.NumeroDPS, &n.XML, &n.Criada)
 	if errors.Is(err, pgx.ErrNoRows) {

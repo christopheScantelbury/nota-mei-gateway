@@ -100,7 +100,7 @@ func (a *avisoContado) SendRecorrenciaSemCertificado(context.Context, string, st
 	return nil
 }
 
-func (a *avisoContado) SendRecorrenciaRecusada(_ context.Context, _, _, _, competencia, motivo string, _ bool) error {
+func (a *avisoContado) SendRecorrenciaRecusada(_ context.Context, _, _, _, competencia, motivo, _ string) error {
 	a.recusas = append(a.recusas, competencia+"|"+motivo)
 	return nil
 }
@@ -479,22 +479,26 @@ func TestRecorrencia_PedidoSemConfirmacao_ReceitaJaTinha(t *testing.T) {
 // Respostas que não provam nada: continua sem confirmação, sem número novo, e o
 // botão segue valendo.
 func TestRecorrencia_PedidoSemConfirmacao_ContinuaEmDuvida(t *testing.T) {
-	casos := map[string]struct{ resposta, chave, nfse string }{
-		"número é de outra nota":         {respJaExiste, "35503081234567890000000000000000000000000000000001", "<dhEmi>2001-01-01T00:00:00-03:00</dhEmi>"},
-		"outra recusa, mas a DPS existe": {respRejeitada, "35503081234567890000000000000000000000000000000001", ""},
+	casos := map[string]struct {
+		resposta, nfse string
+		posts          int
+	}{
+		// Depois de E0014 o pedido seguinte só consulta, não envia.
+		"número é de outra nota":         {respJaExiste, "<dhEmi>2001-01-01T00:00:00-03:00</dhEmi>", 2},
+		"outra recusa, mas a DPS existe": {respRejeitada, "", 3},
 	}
 	for nome, caso := range casos {
 		t.Run(nome, func(t *testing.T) {
 			c := semConfirmacao(t)
 			c.receita.responder(http.StatusBadRequest, caso.resposta)
-			c.receita.chave, c.receita.nfse = caso.chave, caso.nfse
+			c.receita.chave, c.receita.nfse = chaveTeste, caso.nfse
 			c.pedir()
 			c.rodar(3)
 			c.pedir()
 			c.rodar(1)
 			r := c.retrato()
-			if r.posts != 3 || r.notas != 1 || r.dps != 1 || r.proxima != c.proxima.Format("2006-01-02") {
-				t.Errorf("retrato = %+v, quero 1 envio por pedido e nenhum número novo", r)
+			if r.posts != caso.posts || r.notas != 1 || r.dps != 1 || r.proxima != c.proxima.Format("2006-01-02") {
+				t.Errorf("retrato = %+v, quero %d envios e nenhum número novo", r, caso.posts)
 			}
 			if got := c.coluna("recusa_codigo"); got != "SEM_CONFIRMACAO" || len(c.aviso.recusas) != 1 {
 				t.Errorf("recusa = %q, avisos = %d", got, len(c.aviso.recusas))
@@ -702,4 +706,84 @@ func TestRecorrencia_CamposDeControleSaoDoServidor(t *testing.T) {
 	mudou(`UPDATE nota_recorrencias SET ativo = false WHERE id = $1`, c.rec)
 	mudou(`DELETE FROM nota_recorrencias WHERE id = $1`, nova)
 	mudou(`DELETE FROM nota_recorrencias WHERE id = $1`, c.rec) // com nota ligada
+}
+
+const chaveTeste = "35503081234567890000000000000000000000000000000001"
+
+// E0014 no envio comum, sem a consulta resolver: a nota fica sem confirmação e
+// nenhum pedido gera número novo.
+func TestRecorrencia_JaExisteSemResolver(t *testing.T) {
+	casos := map[string]struct{ chave, nfse string }{
+		"consulta não acha":     {"", ""},
+		"nfse de outro horário": {chaveTeste, "<dhEmi>2001-01-01T00:00:00-03:00</dhEmi>"},
+	}
+	for nome, caso := range casos {
+		t.Run(nome, func(t *testing.T) {
+			c := novaRecorrencia(t)
+			c.receita.responder(http.StatusBadRequest, respJaExiste)
+			c.receita.chave, c.receita.nfse = caso.chave, caso.nfse
+			c.rodar(2)
+			c.conciliar() // o worker não pode dar a nota por autorizada
+			c.pedir()
+			c.rodar(2)
+			c.pedir()
+			c.rodar(1)
+			r := c.retrato()
+			if r.dps != 1 || r.notas != 1 || r.status != "ERRO_TEMPORARIO/E0014" || r.proxima != c.proxima.Format("2006-01-02") {
+				t.Errorf("retrato = %+v", r)
+			}
+			if got := c.coluna("recusa_codigo"); got != "SEM_CONFIRMACAO" || len(c.aviso.recusas) != 1 {
+				t.Errorf("recusa = %q, avisos = %d", got, len(c.aviso.recusas))
+			}
+		})
+	}
+}
+
+// A primeira DPS foi aceita sem sabermos, os dados mudaram e o reenvio voltou
+// E0014: a consulta acha a primeira, que é gravada.
+func TestRecorrencia_JaExisteEraOEnvioAnterior(t *testing.T) {
+	c := retomando(t)
+	time.Sleep(1100 * time.Millisecond) // outro dhEmi
+	executar(t, c.db, `UPDATE empresas SET inscricao_municipal = '123456' WHERE id = $1`, c.mei)
+	c.receita.responder(http.StatusBadRequest, respJaExiste)
+	c.receita.chave, c.receita.nfse = chaveTeste, c.receita.corpos[0]
+	c.rodar(3)
+	r := c.retrato()
+	if r.posts != 2 || r.dps != 1 || r.status != "AUTORIZADA,REJEITADA/E0014" || r.proxima == c.proxima.Format("2006-01-02") {
+		t.Errorf("retrato = %+v", r)
+	}
+	// Mesmo que a data não tivesse andado, nada sai de novo.
+	executar(t, c.db, `UPDATE nota_recorrencias SET proxima_emissao = $2 WHERE id = $1`, c.rec, c.proxima)
+	c.rodar(2)
+	if r := c.retrato(); r.posts != 2 || r.dps != 1 {
+		t.Errorf("depois de voltar a data: %+v", r)
+	}
+}
+
+// Nota avulsa igual presa em processamento: espera até o limite, marca e avisa
+// uma vez. Se ela se resolver, a automação segue sozinha.
+func TestRecorrencia_NotaAvulsaPresa(t *testing.T) {
+	casos := map[string]struct {
+		desfecho string
+		posts    int
+	}{"autorizada": {"AUTORIZADA", 1}, "rejeitada": {"REJEITADA", 2}}
+	for nome, caso := range casos {
+		t.Run(nome, func(t *testing.T) {
+			c := retomando(t)
+			c.notaAvulsa("PROCESSANDO", servicoIgual, 100)
+			c.rodar(12)
+			data := c.proxima.Format("2006-01-02")
+			if r := c.retrato(); r.posts != 1 || r.proxima != data {
+				t.Fatalf("esperando: %+v", r)
+			}
+			if got := c.coluna("recusa_codigo"); got != "AVULSA_PENDENTE" || c.coluna("recusada_em") == "" || len(c.aviso.recusas) != 1 {
+				t.Fatalf("recusa = %q, avisos = %v", got, c.aviso.recusas)
+			}
+			executar(t, c.db, `UPDATE notas_fiscais SET status = $2 WHERE empresa_id = $1 AND numero_rps = 900`, c.mei, caso.desfecho)
+			c.rodar(3)
+			if r := c.retrato(); r.posts != caso.posts || r.proxima == data || len(c.aviso.recusas) != 1 {
+				t.Errorf("resolvida: %+v, avisos %d", r, len(c.aviso.recusas))
+			}
+		})
+	}
 }

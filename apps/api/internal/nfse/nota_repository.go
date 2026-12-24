@@ -519,6 +519,55 @@ func (r *NotaRepository) Autorizar(ctx context.Context, notaID uuid.UUID, numero
 	return tag.RowsAffected() > 0, nil
 }
 
+// DPSEnviada é o XML que uma nota mandou à Receita.
+type DPSEnviada struct {
+	NotaID uuid.UUID
+	XML    string
+}
+
+// DPSDoMesmoNumero lista o que a recorrência já enviou com o número de DPS
+// desta nota, na mesma competência (inclusive o dela).
+func (r *NotaRepository) DPSDoMesmoNumero(ctx context.Context, notaID uuid.UUID) ([]DPSEnviada, error) {
+	rows, err := r.db.Pool().Query(ctx, `
+		SELECT o.id, o.xml_enviado
+		FROM notas_fiscais n
+		JOIN notas_fiscais o ON o.recorrencia_id = n.recorrencia_id
+		 AND o.competencia = n.competencia AND o.numero_rps = n.numero_rps
+		WHERE n.id = $1 AND o.xml_enviado IS NOT NULL
+		ORDER BY o.created_at
+	`, notaID)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, pgx.RowToStructByPos[DPSEnviada])
+}
+
+// AutorizarQuemEnviou grava a NFS-e na nota cuja DPS a gerou. Se não for a
+// nota viva, esta sai (rejeitada) na mesma transação.
+func (r *NotaRepository) AutorizarQuemEnviou(ctx context.Context, vivaID, autoraID uuid.UUID, chave, erroCodigo, erroDescricao string) error {
+	return pgx.BeginFunc(ctx, r.db.Pool(), func(tx pgx.Tx) error {
+		if autoraID != vivaID {
+			if _, err := tx.Exec(ctx, `
+				UPDATE notas_fiscais
+				SET status = 'REJEITADA', erro_codigo = $1, erro_descricao = $2, updated_at = NOW()
+				WHERE id = $3 AND status IN ('PROCESSANDO', 'ERRO_TEMPORARIO')
+			`, erroCodigo, erroDescricao, vivaID); err != nil {
+				return err
+			}
+		}
+		tag, err := tx.Exec(ctx, `
+			UPDATE notas_fiscais
+			SET status = 'AUTORIZADA', numero_nfse = $1, erro_codigo = NULL, erro_descricao = NULL,
+			    emitida_em = NOW(), updated_at = NOW()
+			WHERE id = $2 AND status IN ('PROCESSANDO', 'ERRO_TEMPORARIO')
+		`, chave, autoraID)
+		if err == nil && tag.RowsAffected() == 0 {
+			err = errors.New("nota da DPS já finalizada")
+		}
+		return err
+	})
+}
+
 // Rejeitar marks a nota as REJEITADA with error details.
 // The WHERE clause guards on status = 'PROCESSANDO' for the same reason as
 // Autorizar — prevents duplicate processing across concurrent Worker instances.

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"time"
 
+	"github.com/christopheScantelbury/nota-mei-gateway/api/internal/nfse"
 	"github.com/rs/zerolog"
 )
 
@@ -63,7 +64,7 @@ type pendenciaCertificado interface {
 // porque a nota de uma competência foi recusada.
 type AvisoSemCertificado interface {
 	SendRecorrenciaSemCertificado(ctx context.Context, toEmail, razaoSocial, nomeRecorrencia string) error
-	SendRecorrenciaRecusada(ctx context.Context, toEmail, razaoSocial, nomeRecorrencia, competencia, motivo string, conferirAntes bool) error
+	SendRecorrenciaRecusada(ctx context.Context, toEmail, razaoSocial, nomeRecorrencia, competencia, motivo, codigo string) error
 }
 
 // WithAvisoSemCertificado liga o e-mail ao dono quando faltar o certificado.
@@ -280,7 +281,15 @@ func (s *Scheduler) preparar(ctx context.Context, rec Recorrencia, competencia s
 			return Tentativa{}, false, false
 		case AvulsaPendente:
 			logger.Info().Msg("recorrência: aguardando o resultado da nota avulsa igual")
+			s.esperarAvulsa(ctx, rec, competencia)
 			return Tentativa{}, false, false
+		}
+		// A nota avulsa se resolveu sem autorizar: a automação volta sozinha.
+		if rec.RecusadaEm != nil && rec.RecusaCompetencia == competencia && rec.RecusaCodigo == RecusaAvulsaPendente {
+			if err := s.estado.Reabrir(ctx, rec.ID); err != nil {
+				return falhou(err)
+			}
+			rec.RecusadaEm, rec.Tentativas, rec.ProximaTentativaEm = nil, 0, nil
 		}
 	}
 	if rec.RecusaCodigo == ReenvioPedido && rec.RecusaCompetencia == competencia && nota.viva() {
@@ -331,6 +340,23 @@ func (s *Scheduler) preparar(ctx context.Context, rec Recorrencia, competencia s
 	return t, retoma, true
 }
 
+// esperarAvulsa conta a espera pela nota avulsa como tentativa; no limite, marca
+// que precisa de atenção (um aviso só).
+func (s *Scheduler) esperarAvulsa(ctx context.Context, rec Recorrencia, competencia string) {
+	jaMarcada := rec.RecusadaEm != nil && rec.RecusaCompetencia == competencia
+	if jaMarcada || (rec.ProximaTentativaEm != nil && rec.ProximaTentativaEm.After(time.Now())) {
+		return
+	}
+	if rec.Tentativas >= maxTentativas {
+		s.recusar(ctx, rec, competencia, RecusaAvulsaPendente,
+			"A nota igual que você emitiu à mão continua em processamento.")
+		return
+	}
+	if err := s.estado.IniciarTentativa(ctx, rec.ID, rec.TentativaDados, espera(rec.Tentativas)); err != nil {
+		s.log.Error().Err(err).Str("recorrencia_id", rec.ID).Msg("recorrência: não foi possível gravar a espera")
+	}
+}
+
 // prepararReenvio trata o pedido explícito sobre uma nota sem confirmação:
 // mesma nota, mesmo número e mesmo conteúdo, para a Receita recusar a repetição
 // se já a tiver. Nunca gera número novo.
@@ -347,7 +373,8 @@ func (s *Scheduler) prepararReenvio(ctx context.Context, rec Recorrencia, compet
 		s.log.Error().Err(err).Str("recorrencia_id", rec.ID).Msg("recorrência: não foi possível gravar o estado — nada foi enviado")
 		return Tentativa{}, false, false
 	}
-	return Tentativa{RecorrenciaID: rec.ID, NotaID: nota.ID, NumeroDPS: nota.NumeroDPS, XML: nota.XML}, true, true
+	return Tentativa{RecorrenciaID: rec.ID, NotaID: nota.ID, NumeroDPS: nota.NumeroDPS, XML: nota.XML,
+		Conferir: nota.ErroCodigo == nfse.CodigoDPSJaExiste}, true, true
 }
 
 // pular avança a competência que já saiu avulsa e registra o motivo.
@@ -405,7 +432,7 @@ func (s *Scheduler) recusar(ctx context.Context, rec Recorrencia, competencia, c
 		logger.Error().Err(err).Msg("recorrência recusada: dono sem e-mail — aviso não enviado")
 		return
 	}
-	if err := s.aviso.SendRecorrenciaRecusada(ctx, email, razao, rec.Nome, competencia, motivo, conferirAntes(codigo)); err != nil {
+	if err := s.aviso.SendRecorrenciaRecusada(ctx, email, razao, rec.Nome, competencia, motivo, codigo); err != nil {
 		logger.Error().Err(err).Msg("recorrência recusada: falha ao enfileirar aviso")
 	}
 }
