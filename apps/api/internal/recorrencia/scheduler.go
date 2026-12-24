@@ -6,6 +6,7 @@ import (
 	"errors"
 	"time"
 
+	"github.com/christopheScantelbury/nota-mei-gateway/api/internal/nfse"
 	"github.com/rs/zerolog"
 )
 
@@ -49,6 +50,7 @@ type Scheduler struct {
 	emailCfg emailConfigReader
 	pendente pendenciaCertificado // nil sem repo (testes)
 	aviso    AvisoSemCertificado  // opcional
+	estado   estadoRecorrencia    // nil sem repo (testes)
 }
 
 // pendenciaCertificado guarda a marca "pendente de certificado" (#268/#270).
@@ -58,9 +60,11 @@ type pendenciaCertificado interface {
 	ContatoDono(ctx context.Context, id string) (email, razaoSocial string, err error)
 }
 
-// AvisoSemCertificado avisa o dono que a automação parou por falta do A1.
+// AvisoSemCertificado avisa o dono que a automação parou: por falta do A1 ou
+// porque a nota de uma competência foi recusada.
 type AvisoSemCertificado interface {
 	SendRecorrenciaSemCertificado(ctx context.Context, toEmail, razaoSocial, nomeRecorrencia string) error
+	SendRecorrenciaRecusada(ctx context.Context, toEmail, razaoSocial, nomeRecorrencia, competencia, motivo, codigo string) error
 }
 
 // WithAvisoSemCertificado liga o e-mail ao dono quando faltar o certificado.
@@ -91,6 +95,7 @@ func NewScheduler(repo *Repository, emissor NotaEmissor, interval time.Duration)
 	if repo != nil {
 		s.emailCfg = repo
 		s.pendente = repo
+		s.estado = repo
 	}
 	return s
 }
@@ -123,6 +128,9 @@ func (s *Scheduler) Run(ctx context.Context) {
 		}
 	}
 }
+
+// Tick roda uma rodada agora (usado pelos testes de integração).
+func (s *Scheduler) Tick(ctx context.Context) { s.tick(ctx) }
 
 // tick performs one scheduler cycle: query due records, attempt emission.
 func (s *Scheduler) tick(ctx context.Context) {
@@ -197,9 +205,37 @@ func (s *Scheduler) process(ctx context.Context, rec Recorrencia) {
 		}
 	}
 
+	retomada := ""
+	if s.estado != nil {
+		tentativa, retoma, emitir := s.preparar(ctx, rec, competencia)
+		if !emitir {
+			return
+		}
+		req[chaveTentativa] = tentativa
+		if retoma {
+			retomada = competencia
+		}
+	}
+
 	notaID, err := s.emissor.EmitirNota(ctx, rec.MeiID, req)
 	if errors.Is(err, ErrSemCertificado) {
+		// Sem certificado nada foi enviado: não gasta tentativa.
+		if s.estado != nil {
+			if zErr := s.estado.ZerarTentativas(ctx, rec.ID); zErr != nil {
+				logger.Warn().Err(zErr).Msg("não foi possível zerar as tentativas da recorrência")
+			}
+		}
 		s.pendenteCertificado(ctx, rec, err)
+		return
+	}
+	var recusa ErrRecusada
+	if errors.As(err, &recusa) {
+		s.recusar(ctx, rec, competencia, recusa.Codigo, recusa.Motivo)
+		return
+	}
+	if errors.Is(err, ErrSemResposta) || errors.Is(err, ErrNotaJaExiste) {
+		logger.Warn().Err(err).Str("nota_id", notaID).Str("competencia", competencia).
+			Msg("recorrência aguardando a confirmação da Receita")
 		return
 	}
 	if err != nil {
@@ -211,24 +247,194 @@ func (s *Scheduler) process(ctx context.Context, rec Recorrencia) {
 		return
 	}
 
+	s.concluir(ctx, rec, notaID, competencia, retomada)
+}
+
+// preparar decide, olhando as notas desta competência, se há o que enviar agora.
+// Na dúvida não envia: nota a mais não se desfaz.
+func (s *Scheduler) preparar(ctx context.Context, rec Recorrencia, competencia string) (t Tentativa, retoma, emitir bool) {
+	logger := s.log.With().Str("recorrencia_id", rec.ID).Str("competencia", competencia).Logger()
+	falhou := func(err error) (Tentativa, bool, bool) {
+		logger.Error().Err(err).Msg("recorrência: não foi possível ler ou gravar o estado — nada foi enviado")
+		return Tentativa{}, false, false
+	}
+
+	nota, err := s.estado.UltimaNota(ctx, rec.ID, competencia)
+	if err != nil {
+		return falhou(err)
+	}
+	if nota != nil && (nota.Status == "AUTORIZADA" || nota.Status == "CANCELADA") {
+		s.concluir(ctx, rec, "", competencia, competencia)
+		return Tentativa{}, false, false
+	}
+	// Retomando (ou recusada): quem já emitiu à mão a mesma nota não recebe
+	// outra, e a automação segue sem precisar editar nada.
+	retoma = nota != nil || rec.Tentativas > 0 || rec.RecusaCompetencia == competencia
+	if retoma {
+		avulsa, err := s.estado.NotaManual(ctx, rec.ID, competencia)
+		if err != nil {
+			return falhou(err)
+		}
+		switch avulsa {
+		case AvulsaAutorizada:
+			s.pular(ctx, rec, competencia)
+			return Tentativa{}, false, false
+		case AvulsaPendente:
+			logger.Info().Msg("recorrência: aguardando o resultado da nota avulsa igual")
+			s.esperarAvulsa(ctx, rec, competencia)
+			return Tentativa{}, false, false
+		}
+		// A nota avulsa se resolveu sem autorizar: a automação volta sozinha.
+		if rec.RecusadaEm != nil && rec.RecusaCompetencia == competencia && rec.RecusaCodigo == RecusaAvulsaPendente {
+			if err := s.estado.Reabrir(ctx, rec.ID); err != nil {
+				return falhou(err)
+			}
+			rec.RecusadaEm, rec.Tentativas, rec.ProximaTentativaEm = nil, 0, nil
+		}
+	}
+	if rec.RecusaCodigo == ReenvioPedido && rec.RecusaCompetencia == competencia && nota.viva() {
+		return s.prepararReenvio(ctx, rec, competencia, nota)
+	}
+	dados, err := s.estado.DadosHash(ctx, rec.ID)
+	if err != nil {
+		return falhou(err)
+	}
+	if rec.RecusadaEm != nil {
+		mesma := rec.RecusaCompetencia == competencia
+		if mesma && (conferirAntes(rec.RecusaCodigo) || dados == rec.TentativaDados) {
+			return Tentativa{}, false, false
+		}
+		// A pessoa corrigiu os dados (ou mudou a data).
+		if err := s.estado.Reabrir(ctx, rec.ID); err != nil {
+			return falhou(err)
+		}
+		rec.Tentativas, rec.ProximaTentativaEm = 0, nil
+	}
+	if nota.viva() {
+		if time.Since(nota.Criada) > prazoConfirmacao {
+			s.recusar(ctx, rec, competencia, RecusaSemConfirmacao,
+				"Não conseguimos confirmar com a Receita se esta nota foi emitida.")
+		}
+		return Tentativa{}, false, false
+	}
+	if rec.ProximaTentativaEm != nil && rec.ProximaTentativaEm.After(time.Now()) {
+		return Tentativa{}, false, false
+	}
+	if rec.Tentativas >= maxTentativas {
+		s.recusar(ctx, rec, competencia, RecusaSemResposta,
+			"Tentamos várias vezes durante três dias e a emissão não se completou.")
+		return Tentativa{}, false, false
+	}
+
+	t = Tentativa{RecorrenciaID: rec.ID}
+	if nota.naoRecebida() {
+		// Mesmo número: se a Receita tiver a anterior, não gera outra.
+		t.NumeroDPS = nota.NumeroDPS
+		if dados == rec.TentativaDados {
+			t.XML = nota.XML
+		}
+	}
+	if err := s.estado.IniciarTentativa(ctx, rec.ID, dados, espera(rec.Tentativas)); err != nil {
+		return falhou(err)
+	}
+	return t, retoma, true
+}
+
+// esperarAvulsa conta a espera pela nota avulsa como tentativa; no limite, marca
+// que precisa de atenção (um aviso só).
+func (s *Scheduler) esperarAvulsa(ctx context.Context, rec Recorrencia, competencia string) {
+	jaMarcada := rec.RecusadaEm != nil && rec.RecusaCompetencia == competencia
+	if jaMarcada || (rec.ProximaTentativaEm != nil && rec.ProximaTentativaEm.After(time.Now())) {
+		return
+	}
+	if rec.Tentativas >= maxTentativas {
+		s.recusar(ctx, rec, competencia, RecusaAvulsaPendente,
+			"A nota igual que você emitiu à mão continua em processamento.")
+		return
+	}
+	if err := s.estado.IniciarTentativa(ctx, rec.ID, rec.TentativaDados, espera(rec.Tentativas)); err != nil {
+		s.log.Error().Err(err).Str("recorrencia_id", rec.ID).Msg("recorrência: não foi possível gravar a espera")
+	}
+}
+
+// prepararReenvio trata o pedido explícito sobre uma nota sem confirmação:
+// mesma nota, mesmo número e mesmo conteúdo, para a Receita recusar a repetição
+// se já a tiver. Nunca gera número novo.
+func (s *Scheduler) prepararReenvio(ctx context.Context, rec Recorrencia, competencia string, nota *NotaDaRecorrencia) (Tentativa, bool, bool) {
+	if rec.ProximaTentativaEm != nil && rec.ProximaTentativaEm.After(time.Now()) {
+		return Tentativa{}, false, false
+	}
+	if nota.XML == "" || rec.Tentativas >= maxTentativas {
+		s.recusar(ctx, rec, competencia, RecusaSemConfirmacao,
+			"Não conseguimos confirmar com a Receita se esta nota foi emitida.")
+		return Tentativa{}, false, false
+	}
+	if err := s.estado.IniciarTentativa(ctx, rec.ID, rec.TentativaDados, espera(rec.Tentativas)); err != nil {
+		s.log.Error().Err(err).Str("recorrencia_id", rec.ID).Msg("recorrência: não foi possível gravar o estado — nada foi enviado")
+		return Tentativa{}, false, false
+	}
+	return Tentativa{RecorrenciaID: rec.ID, NotaID: nota.ID, NumeroDPS: nota.NumeroDPS, XML: nota.XML,
+		Conferir: nota.ErroCodigo == nfse.CodigoDPSJaExiste}, true, true
+}
+
+// pular avança a competência que já saiu avulsa e registra o motivo.
+func (s *Scheduler) pular(ctx context.Context, rec Recorrencia, competencia string) {
+	logger := s.log.With().Str("recorrencia_id", rec.ID).Str("competencia", competencia).Logger()
+	logger.Info().Msg("recorrência: a mesma nota já saiu avulsa nesta competência — avançando")
+	if !s.concluir(ctx, rec, "", competencia, competencia) {
+		return
+	}
+	mes := competencia
+	if len(competencia) == 7 {
+		mes = competencia[5:] + "/" + competencia[:4]
+	}
+	if err := s.estado.MarcarEmitidaAMao(ctx, rec.ID, competencia,
+		"A nota de "+mes+" já tinha sido emitida à mão; a automação não emitiu outra."); err != nil {
+		logger.Error().Err(err).Msg("não foi possível registrar que a competência foi pulada")
+	}
+}
+
+// concluir limpa as pendências e avança o agendamento.
+func (s *Scheduler) concluir(ctx context.Context, rec Recorrencia, notaID, competencia, retomada string) bool {
+	logger := s.log.With().Str("recorrencia_id", rec.ID).Str("competencia", competencia).Logger()
 	if s.pendente != nil {
 		if clrErr := s.pendente.LimparPendenteCertificado(ctx, rec.ID); clrErr != nil {
 			logger.Warn().Err(clrErr).Msg("não foi possível limpar a marca de pendente de certificado")
 		}
 	}
-
-	// Advance the schedule.
-	if markErr := s.repo.MarkEmitted(ctx, rec.ID, time.Now()); markErr != nil {
+	if markErr := s.repo.MarkEmitted(ctx, rec.ID, time.Now(), retomada); markErr != nil {
 		logger.Error().Err(markErr).Str("nota_id", notaID).
 			Msg("nota emitida mas falha ao avançar proxima_emissao")
+		return false
+	}
+	logger.Info().Bool("success", true).Str("nota_id", notaID).Msg("nota recorrente emitida com sucesso")
+	return true
+}
+
+// recusar para de tentar a competência e avisa o dono UMA vez. Warn, não Error:
+// quem resolve é o cliente, que recebe o e-mail e vê o motivo na lista.
+func (s *Scheduler) recusar(ctx context.Context, rec Recorrencia, competencia, codigo, motivo string) {
+	logger := s.log.With().Str("recorrencia_id", rec.ID).Str("competencia", competencia).Str("codigo", codigo).Logger()
+	logger.Warn().Str("motivo", motivo).Msg("recorrência recusada — parou de tentar")
+	if s.estado == nil {
 		return
 	}
-
-	logger.Info().
-		Bool("success", true).
-		Str("nota_id", notaID).
-		Str("competencia", competencia).
-		Msg("nota recorrente emitida com sucesso")
+	avisar, err := s.estado.Recusar(ctx, rec.ID, competencia, codigo, motivo)
+	if err != nil {
+		logger.Error().Err(err).Msg("não foi possível marcar a recorrência como recusada")
+		return
+	}
+	if !avisar || s.aviso == nil || s.pendente == nil {
+		return
+	}
+	email, razao, err := s.pendente.ContatoDono(ctx, rec.ID)
+	if err != nil || email == "" {
+		logger.Error().Err(err).Msg("recorrência recusada: dono sem e-mail — aviso não enviado")
+		return
+	}
+	if err := s.aviso.SendRecorrenciaRecusada(ctx, email, razao, rec.Nome, competencia, motivo, codigo); err != nil {
+		logger.Error().Err(err).Msg("recorrência recusada: falha ao enfileirar aviso")
+	}
 }
 
 // pendenteCertificado: sem certificado não há o que emitir. Não é erro do

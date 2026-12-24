@@ -571,6 +571,7 @@ func main() {
 	v1.Get("/recorrencias/:id", recH.GetRecorrencia)
 	v1.Put("/recorrencias/:id", recH.UpdateRecorrencia)
 	v1.Delete("/recorrencias/:id", recH.DeleteRecorrencia)
+	v1.Post("/recorrencias/:id/tentar-novamente", recH.TentarNovamente)
 
 	// ── Start server ───────────────────────────────────────────────────────
 	addr := "0.0.0.0:" + cfg.Port
