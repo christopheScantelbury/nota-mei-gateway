@@ -9,16 +9,17 @@ name: Deploy
 # abaixo evita a execução inútil. Conferido no histórico de deployments do
 # Railway em 2026-11-13.
 #
-# A lista espelha os watchPatterns de railway.toml (config do serviço `api`).
-# Mantenha os dois em sincronia.
+# A lista espelha os watchPatterns do serviço `api`, gravados no painel do
+# Railway (ver CLAUDE.md, seção 10-bis). Mantenha os dois em sincronia.
+# O painel ainda tem `railway.toml` na lista; o arquivo não existe mais.
 #
 # Este arquivo NÃO está na lista de propósito: editar o workflow não precisa
 # de deploy. Para forçar um: `railway up` (CLI) ou Redeploy no painel.
 #
 # Pendências conhecidas (fora deste arquivo):
 #   - Quando a API muda, ela é deployada duas vezes (integração Git + este job).
-#   - O `worker` (apps/api/railway.worker.toml) não tem watchPatterns e é
-#     redeployado em TODO push na main, inclusive docs e migrations.
+#   - Este job publica só a `api`. O `worker` é publicado apenas pela
+#     integração Git, quando muda `apps/api/**` ou `Dockerfile`.
 on:
   push:
     branches: [main, develop]
@@ -27,7 +28,6 @@ on:
       - 'Dockerfile'
       - 'go.mod'
       - 'go.sum'
-      - 'railway.toml'
 
 jobs:
   deploy-api:

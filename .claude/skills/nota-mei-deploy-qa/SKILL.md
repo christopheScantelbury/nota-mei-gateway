@@ -14,7 +14,7 @@ description: Workflow de deploys batched (Vercel ignoreCommand + Railway watchPa
 | Plataforma | Mecanismo | Arquivo |
 |---|---|---|
 | **Vercel** | `ignoreCommand` no `vercel.json` | `apps/web/vercel.json` + `.vercel-ignore-build.sh` |
-| **Railway** | `watchPatterns` no `railway.toml` | raiz + `apps/api/railway.toml` |
+| **Railway** | Watch Paths de cada serviço | painel do Railway (valores no `CLAUDE.md`, seção 10-bis) |
 
 ### Tabela do que dispara cada plataforma
 
@@ -25,7 +25,7 @@ description: Workflow de deploys batched (Vercel ignoreCommand + Railway watchPa
 | `docs/**`, `memory/**`, `*.md` | ⛔ skip | ⛔ skip |
 | `supabase/migrations/**` | ⛔ skip | ⛔ skip (rodar `supabase db push` manual) |
 | `scripts/**` | ⛔ skip | ⛔ skip |
-| `apps/web/vercel.json` ou `railway.toml` | ✅ | ✅ |
+| `apps/web/vercel.json` | ✅ | ⛔ skip |
 
 ### Convenções de commit pra economizar
 
