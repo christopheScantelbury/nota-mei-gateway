@@ -6,7 +6,7 @@ const config: Record<
   { label: string; className: string }
 > = {
   AUTORIZADA:     { label: 'Autorizada',     className: 'bg-nota-autorizada/10 text-nota-autorizada border-nota-autorizada/30' },
-  PROCESSANDO:    { label: 'Processando',    className: 'bg-nota-processando/10 text-nota-processando border-nota-processando/30 animate-pulse' },
+  PROCESSANDO:    { label: 'Processando',    className: 'bg-nota-processando/10 text-amber-800 dark:text-nota-processando border-nota-processando/30 animate-pulse' },
   REJEITADA:      { label: 'Rejeitada',      className: 'bg-nota-rejeitada/10 text-nota-rejeitada border-nota-rejeitada/30' },
   CANCELADA:      { label: 'Cancelada',      className: 'bg-nota-cancelada/10 text-nota-cancelada border-nota-cancelada/30' },
   ERRO_TEMPORARIO:{ label: 'Erro Temporário',className: 'bg-nota-rejeitada/10 text-nota-rejeitada border-nota-rejeitada/30' },
@@ -26,7 +26,7 @@ export default function StatusBadge({ status, erroCodigo }: { status: NotaStatus
     const sit = situacaoErroTemporario(erroCodigo)
     label = TEXTO_ERRO_TEMPORARIO[sit].badge
     if (sit !== 'nao_recebida') {
-      className = 'bg-nota-processando/10 text-nota-processando border-nota-processando/30'
+      className = 'bg-nota-processando/10 text-amber-800 dark:text-nota-processando border-nota-processando/30'
     }
   }
 

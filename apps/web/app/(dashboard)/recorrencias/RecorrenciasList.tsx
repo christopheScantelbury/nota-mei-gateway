@@ -1,14 +1,16 @@
 'use client'
 
-import { useState, useCallback } from 'react'
+import { useState, useCallback, useEffect, useRef } from 'react'
 import { toast } from 'sonner'
-import { Badge } from '@/components/ui/Badge'
+import { AvisoAutomacao, SeloAutomacao } from '@/components/dashboard/AutomacaoEstado'
+import { estadoDaRecorrencia, type CamposDeControle } from '@/lib/recorrencia-estado'
 import RecorrenciaModal from '@/components/dashboard/RecorrenciaModal'
 import { formatBRL } from '@/lib/format'
+import { diasAte, formatarData } from '@/lib/data-sem-hora'
 import type { EmpresaDaTela } from '@/lib/empresa-da-tela'
 import { Button } from '@/components/ui/Button'
 
-interface Recorrencia {
+interface Recorrencia extends CamposDeControle {
   id:                     string
   nome:                   string
   ativo:                  boolean
@@ -26,21 +28,71 @@ interface Props {
   empresa:     EmpresaDaTela
 }
 
-function formatDate(iso: string) {
-  return new Intl.DateTimeFormat('pt-BR', { dateStyle: 'short', timeZone: 'America/Sao_Paulo' }).format(new Date(iso))
-}
-
-function diasAteProxima(iso: string): number {
-  const target = new Date(iso).getTime()
-  const now = Date.now()
-  return Math.ceil((target - now) / 86400_000)
-}
-
 export default function RecorrenciasList({ initialData, empresa }: Props) {
   const [list, setList]         = useState<Recorrencia[]>(initialData)
   const [modal, setModal]       = useState<'new' | Recorrencia | null>(null)
   const [deleting, setDeleting] = useState<string | null>(null)
   const [toggling, setToggling] = useState<string | null>(null)
+  const pedindo = useRef(new Set<string>())
+  const [enviando, setEnviando] = useState<string[]>([])
+  const [erros, setErros]       = useState<Record<string, string>>({})
+  const [focar, setFocar]       = useState<string | null>(null)
+
+  // O botão some depois do pedido: o foco vai para o aviso que ficou no lugar.
+  useEffect(() => {
+    if (!focar) return
+    const avisos = Array.from(document.querySelectorAll<HTMLElement>(`[data-aviso="${focar}"]`))
+    // Celular e computador têm cada um o seu; só um está visível.
+    ;(avisos.find(a => a.getClientRects().length) ?? avisos[0])?.focus()
+    setFocar(null)
+  }, [focar])
+
+  const handleTentar = useCallback(async (rec: Recorrencia) => {
+    // O ref barra o segundo clique antes de o botão ficar desabilitado.
+    if (pedindo.current.has(rec.id)) return
+    pedindo.current.add(rec.id)
+    setEnviando(prev => [...prev, rec.id])
+    setErros(prev => ({ ...prev, [rec.id]: '' }))
+    let falha = 'Não conseguimos confirmar o pedido. Atualize a página ou tente de novo em instantes.'
+    try {
+      const res = await fetch(`/api/recorrencias/${rec.id}/tentar-novamente`, { method: 'POST' })
+      if (res.status === 202) {
+        falha = ''
+        // Só na tela. Quem grava o estado é o servidor.
+        setList(prev => prev.map(r => r.id !== rec.id ? r : {
+          ...r,
+          recusada_em: null,
+          recusa_codigo: r.recusa_codigo === 'SEM_CONFIRMACAO' ? 'REENVIO_PEDIDO' : null,
+          recusa_competencia: r.recusa_competencia ?? r.proxima_emissao.slice(0, 7),
+          recusa_motivo: null,
+          tentativas: 0,
+          proxima_tentativa_em: null,
+        }))
+        setFocar(rec.id)
+        toast.success('Pedido recebido. Tentamos de novo em até 1 hora.')
+      } else {
+        falha = (await res.json())?.message ?? falha
+      }
+    } catch {
+      // fica a mensagem de sem confirmação
+    } finally {
+      setErros(prev => ({ ...prev, [rec.id]: falha }))
+      setEnviando(prev => prev.filter(id => id !== rec.id))
+      pedindo.current.delete(rec.id)
+    }
+  }, [])
+
+  const aviso = (rec: Recorrencia) => (
+    <AvisoAutomacao
+      id={rec.id}
+      nome={rec.nome}
+      estado={estadoDaRecorrencia(rec)}
+      enviando={enviando.includes(rec.id)}
+      erro={erros[rec.id]}
+      onTentar={() => handleTentar(rec)}
+      onEditar={() => setModal(rec)}
+    />
+  )
 
   const handleSaved = useCallback((saved: Recorrencia) => {
     setList(prev => {
@@ -121,27 +173,25 @@ export default function RecorrenciasList({ initialData, empresa }: Props) {
           {/* ── Mobile: cards (< sm) ── */}
           <div className="sm:hidden space-y-3">
             {list.map(rec => {
-              const dias = diasAteProxima(rec.proxima_emissao)
+              const dias = diasAte(rec.proxima_emissao)
               const s = rec.servico as Record<string, unknown> | null
               return (
                 <div key={rec.id} className="rounded-xl border border-navy-600 bg-navy-700/50 p-4">
-                  <div className="flex items-start justify-between gap-2 mb-2">
-                    <div className="min-w-0 flex-1">
-                      <p className="font-medium truncate">{rec.nome}</p>
+                  <div className="flex flex-wrap items-start justify-between gap-2 mb-2">
+                    <div className="min-w-[10rem] flex-1">
+                      <p className="font-medium break-words">{rec.nome}</p>
                       {s?.valor != null && (
                         <p className="text-xs text-text-2 mt-0.5">
                           {formatBRL(Number(s.valor))} · todo dia {rec.dia_vencimento}
                         </p>
                       )}
                     </div>
-                    <Badge variant={rec.ativo ? 'success' : 'neutral'}>
-                      {rec.ativo ? 'Ativa' : 'Pausada'}
-                    </Badge>
+                    <SeloAutomacao estado={estadoDaRecorrencia(rec)} />
                   </div>
 
                   <div className="flex flex-wrap items-center gap-1.5 text-xs text-text-2 mb-3">
                     <span className="inline-flex items-center gap-1 bg-navy-900 border border-navy-600 rounded-full px-2 py-0.5">
-                      📅 {formatDate(rec.proxima_emissao)}
+                      📅 {formatarData(rec.proxima_emissao)}
                       {rec.ativo && dias >= 0 && dias <= 7 && (
                         <span className="text-brand-cyan ml-1">· em {dias === 0 ? 'hoje' : `${dias}d`}</span>
                       )}
@@ -152,6 +202,8 @@ export default function RecorrenciasList({ initialData, empresa }: Props) {
                       </span>
                     )}
                   </div>
+
+                  <div className="mb-3 empty:hidden">{aviso(rec)}</div>
 
                   <div className="flex flex-wrap gap-2">
                     <Button
@@ -194,21 +246,19 @@ export default function RecorrenciasList({ initialData, empresa }: Props) {
                 <span key={h} className="text-xs font-semibold text-text-2 uppercase tracking-wider">{h}</span>
               ))}
             </div>
-            <ul className="divide-y divide-navy-600">
+            <ul className="divide-y divide-navy-600" aria-label="Automações">
               {list.map(rec => {
                 const s = rec.servico as Record<string, unknown> | null
-                const dias = diasAteProxima(rec.proxima_emissao)
+                const dias = diasAte(rec.proxima_emissao)
                 return (
                   <li
                     key={rec.id}
                     className="px-5 py-4 grid grid-cols-[1fr_auto_auto_auto_auto] gap-4 items-center"
                   >
                     <div className="min-w-0">
-                      <div className="flex items-center gap-2">
-                        <span className="font-medium truncate">{rec.nome}</span>
-                        <Badge variant={rec.ativo ? 'success' : 'neutral'}>
-                          {rec.ativo ? 'Ativa' : 'Pausada'}
-                        </Badge>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="font-medium truncate max-w-full">{rec.nome}</span>
+                        <SeloAutomacao estado={estadoDaRecorrencia(rec)} />
                         {rec.enviar_email_tomador && (
                           <span className="text-[10px] text-brand-cyan bg-brand-cyan/10 border border-brand-cyan/30 rounded-full px-2 py-0.5 whitespace-nowrap">
                             ✉️ auto
@@ -223,7 +273,7 @@ export default function RecorrenciasList({ initialData, empresa }: Props) {
                       Dia <span className="font-mono">{rec.dia_vencimento}</span>
                     </span>
                     <span className="text-sm font-mono text-brand-cyan">
-                      {formatDate(rec.proxima_emissao)}
+                      {formatarData(rec.proxima_emissao)}
                       {rec.ativo && dias >= 0 && dias <= 7 && (
                         <span className="text-text-2 text-xs ml-1">({dias === 0 ? 'hoje' : `${dias}d`})</span>
                       )}
@@ -250,6 +300,7 @@ export default function RecorrenciasList({ initialData, empresa }: Props) {
                         {deleting === rec.id ? '…' : 'Excluir'}
                       </Button>
                     </div>
+                    <div className="col-span-full empty:hidden">{aviso(rec)}</div>
                   </li>
                 )
               })}

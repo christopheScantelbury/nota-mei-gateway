@@ -141,10 +141,20 @@ export default async function NotaDetailPage(
         const cor = sit === 'nao_recebida' ? 'nota-rejeitada' : 'nota-processando'
         return (
           <div className={`mb-6 rounded-lg border p-4 ${cor === 'nota-rejeitada' ? 'border-nota-rejeitada/30 bg-nota-rejeitada/5' : 'border-nota-processando/30 bg-nota-processando/5'}`}>
-            <p className={`text-sm font-semibold mb-1 ${cor === 'nota-rejeitada' ? 'text-nota-rejeitada' : 'text-nota-processando'}`}>
+            <p className={`text-sm font-semibold mb-1 ${cor === 'nota-rejeitada' ? 'text-red-800 dark:text-red-300' : 'text-amber-800 dark:text-amber-300'}`}>
               {t.titulo}
             </p>
-            <p className="text-sm text-text-2">{t.texto}</p>
+            <p className="text-sm text-text-1">{t.texto}</p>
+            {sit === 'conferir_portal' && (
+              <a
+                href="https://www.nfse.gov.br/EmissorNacional"
+                target="_blank"
+                rel="noopener noreferrer"
+                className="mt-3 inline-block text-sm font-semibold px-4 py-2 rounded-lg border border-navy-600 text-text-1 hover:border-brand-cyan transition"
+              >
+                Abrir o portal nacional<span className="sr-only"> em nova aba</span>
+              </a>
+            )}
             {sit === 'nao_recebida' && (
               <a
                 href={`/notas/nova?de=${nota.id}`}
