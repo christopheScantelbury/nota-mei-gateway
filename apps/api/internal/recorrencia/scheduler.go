@@ -28,7 +28,7 @@ const (
 // The real implementation is provided by the nfse handler/service layer;
 // a NoopEmissor stub is used during development and tests.
 type NotaEmissor interface {
-	EmitirNota(ctx context.Context, meiID string, req map[string]interface{}) (string, error)
+	EmitirNota(ctx context.Context, empresaID string, req map[string]interface{}) (string, error)
 }
 
 // NoopEmissor is a no-op stub that satisfies NotaEmissor.
@@ -168,6 +168,13 @@ func (s *Scheduler) process(ctx context.Context, rec Recorrencia) {
 		Str("mei_id", rec.MeiID).
 		Logger()
 
+	// Antes de tudo (inclusive e-mail): sem saber por qual empresa, nada sai.
+	if rec.Inconsistente {
+		logger.Error().Str("empresa_id", rec.EmpresaID).
+			Msg("recorrência: empresa_id não combina com mei_id — nada foi emitido")
+		return
+	}
+
 	// Derive competencia (YYYY-MM) from proxima_emissao.
 	competencia := ""
 	if len(rec.ProximaEmissao) >= 7 {
@@ -217,7 +224,7 @@ func (s *Scheduler) process(ctx context.Context, rec Recorrencia) {
 		}
 	}
 
-	notaID, err := s.emissor.EmitirNota(ctx, rec.MeiID, req)
+	notaID, err := s.emissor.EmitirNota(ctx, rec.Emitente(), req)
 	if errors.Is(err, ErrSemCertificado) {
 		// Sem certificado nada foi enviado: não gasta tentativa.
 		if s.estado != nil {

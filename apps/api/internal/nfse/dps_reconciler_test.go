@@ -41,6 +41,8 @@ func (r *fakeReconcileRepo) MarcarErroTemporarioReconciliacao(_ context.Context,
 type fakeConsultor struct {
 	res    *NacionalSuccess
 	err    error
+	nfse   string // XML da NFS-e ("" = o desta DPS)
+	errXML error
 	gotID  string
 	called int
 }
@@ -49,6 +51,25 @@ func (f *fakeConsultor) ConsultarDPSPorID(_ context.Context, id string, _ *tls.C
 	f.called++
 	f.gotID = id
 	return f.res, f.err
+}
+
+const dhEmiTeste = "<dhEmi>2026-12-01T10:00:00-03:00</dhEmi>"
+
+func (f *fakeConsultor) ConsultarNFSe(context.Context, string, *tls.Certificate) ([]byte, error) {
+	if f.nfse == "" {
+		return []byte(dhEmiTeste), f.errXML
+	}
+	return []byte(f.nfse), f.errXML
+}
+
+// guardado é o object storage com o XML enviado (STOR-01).
+type guardado map[string]string
+
+func (g guardado) Get(_ context.Context, chave string) ([]byte, error) {
+	if x, ok := g[chave]; ok {
+		return []byte(x), nil
+	}
+	return nil, errors.New("não achei")
 }
 
 type fakeCerts struct{ err error }
@@ -81,7 +102,7 @@ func notaTravada(status string) NotaParaReconciliar {
 		ID:            uuid.New(),
 		EmpresaID:     uuid.New(),
 		Status:        status,
-		XMLEnviado:    strp(`<DPS><infDPS Id="` + idDPSTeste + `"><tpAmb>1</tpAmb></infDPS></DPS>`),
+		XMLEnviado:    strp(`<DPS><infDPS Id="` + idDPSTeste + `">` + dhEmiTeste + `</infDPS></DPS>`),
 		WebhookURL:    strp("https://erp.exemplo/webhook"),
 		CertSecretARN: strp("cert-key"),
 	}
@@ -185,6 +206,53 @@ func TestDPSReconciler_SemRespostaConclusiva_Aguarda(t *testing.T) {
 			}
 		})
 	}
+}
+
+// Há NFS-e para o número da DPS, mas sem prova de que é desta DPS a nota fica
+// sem confirmação.
+func TestDPSReconciler_SemComprovarADPS_NaoAutoriza(t *testing.T) {
+	soNoStorage := func() NotaParaReconciliar {
+		n := notaTravada("PROCESSANDO")
+		n.XMLEnviado, n.XMLS3Key = nil, strp("dps.xml")
+		n.NumeroDPS, n.CNPJ, n.MunicipioIBGE = 8, "11222333000181", "3550308"
+		return n
+	}
+	achada := &NacionalSuccess{ChaveAcesso: "chave"}
+	casos := map[string]struct {
+		nota    NotaParaReconciliar
+		cons    *fakeConsultor
+		storage guardado
+	}{
+		"XML da NFS-e não veio": {notaTravada("PROCESSANDO"), &fakeConsultor{res: achada, errXML: errors.New("timeout")}, nil},
+		"NFS-e de outra DPS":    {notaTravada("PROCESSANDO"), &fakeConsultor{res: achada, nfse: "<dhEmi>2001-01-01T00:00:00-03:00</dhEmi>"}, nil},
+		"sem storage":           {soNoStorage(), &fakeConsultor{res: achada}, nil},
+		"storage sem o arquivo": {soNoStorage(), &fakeConsultor{res: achada}, guardado{}},
+	}
+	for nome, c := range casos {
+		t.Run(nome, func(t *testing.T) {
+			repo := newFakeReconcileRepo(c.nota)
+			cnt := &fakeCounter{}
+			r := NewDPSReconciler(repo, c.cons, fakeCerts{}, DefaultReconcileAge, time.Minute, 50).WithCounter(cnt)
+			if c.storage != nil {
+				r.WithStore(c.storage)
+			}
+			r.sweep(context.Background())
+			if len(repo.autorizada) != 0 || cnt.n != 0 || repo.marcada[c.nota.ID] != ErroCodigoAguardandoReceita {
+				t.Errorf("autorizada = %v, cota = %d, erro_codigo = %q", repo.autorizada, cnt.n, repo.marcada[c.nota.ID])
+			}
+		})
+	}
+
+	t.Run("XML no storage comprova", func(t *testing.T) {
+		n := soNoStorage()
+		repo := newFakeReconcileRepo(n)
+		NewDPSReconciler(repo, &fakeConsultor{res: achada}, fakeCerts{}, DefaultReconcileAge, time.Minute, 50).
+			WithStore(guardado{"dps.xml": `<infDPS Id="` + idDPSTeste + `">` + dhEmiTeste}).
+			sweep(context.Background())
+		if repo.autorizada[n.ID] != "chave" {
+			t.Errorf("autorizada = %v", repo.autorizada)
+		}
+	})
 }
 
 func TestDPSReconciler_LockOcupado_NaoFazNada(t *testing.T) {

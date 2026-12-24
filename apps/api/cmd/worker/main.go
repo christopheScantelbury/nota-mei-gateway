@@ -12,6 +12,7 @@ import (
 	"github.com/christopheScantelbury/nota-mei-gateway/api/internal/nfse"
 	"github.com/christopheScantelbury/nota-mei-gateway/api/internal/webhook"
 	"github.com/christopheScantelbury/nota-mei-gateway/api/pkg/cert"
+	"github.com/christopheScantelbury/nota-mei-gateway/api/pkg/storage"
 	"github.com/christopheScantelbury/nota-mei-gateway/api/pkg/supabase"
 	"github.com/rs/zerolog"
 	"github.com/rs/zerolog/log"
@@ -116,6 +117,12 @@ func main() {
 		WithCounter(billingRepo).
 		WithPublisher(publisher).
 		WithLocker(redisLocker)
+	// O reconciliador compara o XML enviado, que pode estar no object storage.
+	if store := objectStore(ctx, cfg); store != nil {
+		reconciler.WithStore(store)
+	} else {
+		log.Error().Msg("worker sem object storage: nota com o XML no storage fica sem confirmação")
+	}
 
 	// ── Webhook requeuer ───────────────────────────────────────────────────
 	// Sweeps the DB every 5 minutes for undelivered webhooks and re-publishes them.
@@ -237,4 +244,25 @@ func statusToEvent(status string) webhook.EventType {
 	default:
 		return webhook.EventType(status)
 	}
+}
+
+// objectStore liga o mesmo storage que a API usa para o XML (nil se nenhum).
+func objectStore(ctx context.Context, cfg *config.Config) storage.ObjectStore {
+	if cfg.SupabaseURL != "" && cfg.SupabaseServiceKey != "" {
+		s, err := storage.NewSupabaseStore(cfg.SupabaseURL, cfg.SupabaseServiceKey, cfg.StorageBucketNotas)
+		if err != nil {
+			log.Error().Err(err).Msg("Supabase Storage mal configurado")
+			return nil
+		}
+		return s
+	}
+	if cfg.S3BucketNotas == "" {
+		return nil
+	}
+	s, err := storage.NewS3Store(ctx, cfg.AWSRegion, cfg.S3BucketNotas)
+	if err != nil {
+		log.Error().Err(err).Msg("S3 indisponível")
+		return nil
+	}
+	return s
 }

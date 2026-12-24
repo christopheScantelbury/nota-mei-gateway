@@ -282,6 +282,7 @@ func TestRecorrencia_AceitaMasRespostaPerdida(t *testing.T) {
 	c.receita.responder(http.StatusForbidden, "<html>gateway</html>")
 	c.receita.chave = "35503081234567890000000000000000000000000000000001"
 	c.rodar(2)
+	c.receita.nfse = c.receita.corpos[0] // a NFS-e traz o dhEmi da DPS enviada
 	c.conciliar()
 	c.rodar(3)
 	r := c.retrato()
@@ -308,13 +309,13 @@ func TestRecorrencia_RetomaQuandoCorrigeOuPede(t *testing.T) {
 	c.receita.responder(http.StatusBadRequest, respRejeitada)
 	c.rodar(2)
 
-	lista, err := recorrencia.NewRepository(c.db.Pool()).List(context.Background(), c.mei)
+	lista, err := recorrencia.NewRepository(c.db.Pool()).List(context.Background(), recorrencia.Alcance{Empresa: c.mei})
 	if err != nil || len(lista) != 1 || lista[0].Estado != "RECUSADA" || lista[0].RecusaCodigo != "E0160" || lista[0].RecusaMotivo == "" {
 		t.Fatalf("lista = %+v, %v", lista, err)
 	}
 
 	repo := recorrencia.NewRepository(c.db.Pool())
-	if err := repo.TentarNovamente(context.Background(), c.rec, c.mei); err != nil {
+	if err := repo.TentarNovamente(context.Background(), c.rec, recorrencia.Alcance{Empresa: c.mei}); err != nil {
 		t.Fatalf("pedir: %v", err)
 	}
 	c.rodar(2)
@@ -433,7 +434,7 @@ func (c *cenarioRec) pedir() {
 	c.t.Helper()
 	repo := recorrencia.NewRepository(c.db.Pool())
 	for i := 1; i <= 2; i++ {
-		if err := repo.TentarNovamente(context.Background(), c.rec, c.mei); err != nil {
+		if err := repo.TentarNovamente(context.Background(), c.rec, recorrencia.Alcance{Empresa: c.mei}); err != nil {
 			c.t.Fatalf("clique %d: %v", i, err)
 		}
 	}
@@ -583,7 +584,7 @@ func TestRecorrencia_NotaAvulsaIgualEsperaEDepoisPula(t *testing.T) {
 		c.coluna("recusa_motivo") == "" || c.coluna("recusada_em") != "" {
 		t.Errorf("o pulo não ficou registrado")
 	}
-	err := recorrencia.NewRepository(c.db.Pool()).TentarNovamente(context.Background(), c.rec, c.mei)
+	err := recorrencia.NewRepository(c.db.Pool()).TentarNovamente(context.Background(), c.rec, recorrencia.Alcance{Empresa: c.mei})
 	if !errors.Is(err, recorrencia.ErrNaoRecusada) {
 		t.Errorf("pedir depois do pulo: %v", err)
 	}
