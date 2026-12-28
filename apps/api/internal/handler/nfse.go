@@ -285,14 +285,14 @@ func (h *NFSeHandler) emitirNotaME(c *fiber.Ctx, req document.EmissaoRequest, em
 	}
 
 	// ── 1. Billing check ──────────────────────────────────────────────────
+	if denied, resp := h.checkStripeSubscription(c, empresa.ID); denied {
+		return resp
+	}
+
 	em, err := h.billingRepo.GetOrCreateEmissaoMensalEmpresa(ctx, empresa.ID)
 	if err != nil {
 		log.Ctx(ctx).Error().Err(err).Str("empresa_id", empresa.ID.String()).Msg("billing getOrCreate failed")
 		return internalError(c, "erro ao verificar limite de emissões")
-	}
-
-	if denied, resp := h.checkStripeSubscription(c, empresa.ID, em); denied {
-		return resp
 	}
 
 	// Bypass billing guard when trial_me is active.
@@ -949,6 +949,11 @@ func (h *NFSeHandler) SubstituirNota(c *fiber.Ctx) error {
 
 	// IBS/CBS (#296) — antes de alocar o número da DPS substituta.
 	if barrado, resp := ibscbsPreflight(c, req, empresa); barrado {
+		return resp
+	}
+
+	// A substituta é uma nota nova: vale a mesma regra da assinatura da emissão.
+	if denied, resp := h.checkStripeSubscription(c, empresa.ID); denied {
 		return resp
 	}
 
@@ -1633,43 +1638,26 @@ func (h *NFSeHandler) EnviarEmail(c *fiber.Ctx) error {
 
 // ─── helpers ───────────────────────────────────────────────────────────────
 
-// checkStripeSubscription verifies the MEI's Stripe subscription status.
-// It reads from the Redis cache (populated by the webhook handler); on a cache
-// miss it falls back to the value stored in em.StripeSubStatus and repopulates
-// the cache.
-//
-// Returns (true, errorResponse) when the request must be blocked, or
-// (false, nil) when the subscription is valid and the request may proceed.
-func (h *NFSeHandler) checkStripeSubscription(c *fiber.Ctx, meiID uuid.UUID, em *billing.EmissaoMensal) (bool, error) {
+// checkStripeSubscription aplica a regra da assinatura (billing.ConferirAssinatura)
+// ao pedido. Devolve true e a resposta já escrita quando a emissão não pode seguir:
+// 402 com a assinatura bloqueada, 500 se não deu para conferir.
+func (h *NFSeHandler) checkStripeSubscription(c *fiber.Ctx, empresaID uuid.UUID) (bool, error) {
 	ctx := c.Context()
-
-	// 1. Try the Redis cache.
-	status, hit := h.billingGrd.GetCachedSubscriptionStatus(ctx, meiID)
-	if !hit {
-		// 2. Cache miss — use DB value and backfill the cache.
-		if em.StripeSubStatus != nil {
-			status = *em.StripeSubStatus
-		}
-		// Repopulate the cache (best-effort; ignore errors).
-		_ = h.billingGrd.CacheSubscriptionStatus(ctx, meiID, status)
+	assinatura, err := h.billingRepo.ConferirAssinatura(ctx, h.billingGrd, empresaID)
+	if err != nil {
+		log.Ctx(ctx).Error().Err(err).Str("empresa_id", empresaID.String()).Msg("subscription check failed")
+		return true, internalError(c, "erro ao verificar assinatura")
 	}
-
-	// 3. No subscription (trial or new user) → allow.
-	if status == "" {
+	if !assinatura.Bloqueada {
 		return false, nil
 	}
 
-	// 4. Check against blocked statuses.
-	if !billing.BlockedSubscriptionStatuses[status] {
-		return false, nil
-	}
-
-	// 5. Blocked — return 402 with contextual action link.
+	// 402 com o link para resolver.
 	portalURL := h.apiBase + "/v1/billing/portal"
 	checkoutURL := h.apiBase + "/v1/billing/checkout"
 	actionURL := portalURL
 	message := "assinatura inativa: acesse o portal de pagamentos para resolver"
-	if status == "canceled" {
+	if assinatura.Status == "canceled" {
 		actionURL = checkoutURL
 		message = "assinatura cancelada: faça uma nova assinatura para continuar emitindo"
 	}
@@ -1677,7 +1665,7 @@ func (h *NFSeHandler) checkStripeSubscription(c *fiber.Ctx, meiID uuid.UUID, em 
 	return true, c.Status(fiber.StatusPaymentRequired).JSON(fiber.Map{
 		"error":      "SUBSCRIPTION_INACTIVE",
 		"message":    message,
-		"status":     status,
+		"status":     assinatura.Status,
 		"action_url": actionURL,
 		"request_id": c.Locals("request_id"),
 	})

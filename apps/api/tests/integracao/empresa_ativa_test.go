@@ -118,6 +118,11 @@ func sessaoDe(usuario uuid.UUID) string { return "sessao-" + usuario.String() }
 
 func novoCenario(t *testing.T) *cenario {
 	t.Helper()
+	return novoCenarioComGuard(t, nil)
+}
+
+func novoCenarioComGuard(t *testing.T, guard *billing.Guard) *cenario {
+	t.Helper()
 	db := abrirBanco(t)
 	limparEmpresaAtiva(t, db)
 	t.Cleanup(func() { limparEmpresaAtiva(t, db) })
@@ -168,7 +173,7 @@ func novoCenario(t *testing.T) *cenario {
 	notas := handler.NewNFSeHandler(
 		nfse.NewNotaRepository(db), nfse.NewAdapter(receita.URL),
 		document.NewBuilder(), document.NewDPSBuilder(), document.NoopSigner{}, c.cofre,
-		billing.NewRepository(db), nil, nil, "http://localhost", "segredo-de-teste",
+		billing.NewRepository(db), guard, nil, "http://localhost", "segredo-de-teste",
 	).WithAuthRepo(authRepo).WithEmailService(emails).WithDevMode()
 
 	handler.RegistrarRotasNFSe(c.app, handler.RotasNFSe{

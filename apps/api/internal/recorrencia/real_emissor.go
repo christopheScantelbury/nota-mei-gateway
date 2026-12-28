@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/christopheScantelbury/nota-mei-gateway/api/internal/auth"
+	"github.com/christopheScantelbury/nota-mei-gateway/api/internal/billing"
 	"github.com/christopheScantelbury/nota-mei-gateway/api/internal/document"
 	"github.com/christopheScantelbury/nota-mei-gateway/api/internal/nfse"
 	"github.com/christopheScantelbury/nota-mei-gateway/api/pkg/storage"
@@ -51,6 +52,8 @@ type RealEmissor struct {
 	signer     XMLSigner
 	certLoader CertLoader
 	adapter    NFSeAdapter
+	assinatura *billing.Repository
+	guard      *billing.Guard    // cache do status da assinatura; nil = sem cache
 	archiver   *nfse.XMLArchiver // opcional (WithStore)
 }
 
@@ -68,6 +71,8 @@ func NewRealEmissor(
 	signer XMLSigner,
 	certLoader CertLoader,
 	adapter NFSeAdapter,
+	assinatura *billing.Repository,
+	guard *billing.Guard,
 ) *RealEmissor {
 	return &RealEmissor{
 		authRepo:   authRepo,
@@ -76,6 +81,8 @@ func NewRealEmissor(
 		signer:     signer,
 		certLoader: certLoader,
 		adapter:    adapter,
+		assinatura: assinatura,
+		guard:      guard,
 	}
 }
 
@@ -101,6 +108,16 @@ func (e *RealEmissor) EmitirNota(ctx context.Context, meiID string, reqMap map[s
 	req, err := mapToEmissaoRequest(reqMap)
 	if err != nil {
 		return "", fmt.Errorf("emissao request decode: %w", err)
+	}
+
+	// Mesma regra da assinatura da emissão e da substituição, antes de abrir o
+	// certificado e de alocar o número da DPS.
+	assinatura, err := e.assinatura.ConferirAssinatura(ctx, e.guard, empresa.ID)
+	if err != nil {
+		return "", fmt.Errorf("conferir assinatura: %w", err)
+	}
+	if assinatura.Bloqueada {
+		return "", fmt.Errorf("%w: %s", ErrAssinaturaInativa, assinatura.Status)
 	}
 
 	// Certificado antes de alocar o número da DPS: sem ele não há emissão e o
