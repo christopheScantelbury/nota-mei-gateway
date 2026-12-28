@@ -1,10 +1,12 @@
 ﻿export const metadata = { title: 'Plano & Faturamento' }
 
 import { redirect } from 'next/navigation'
+import type { SupabaseClient } from '@supabase/supabase-js'
 import FalarComSuporte from '@/components/dashboard/FalarComSuporte'
 import { createClient } from '@/lib/supabase/server'
 import { empresaDaTela } from '@/lib/empresa-da-tela'
 import { historicoDaEmpresa, planoDaEmpresa } from '@/lib/plano-da-empresa'
+import FraseDaEmpresa from '@/components/dashboard/FraseDaEmpresa'
 import PlanoIndisponivel from '@/components/dashboard/PlanoIndisponivel'
 import UsageChart from '@/components/dashboard/UsageChart'
 import InvoiceList from '@/components/dashboard/InvoiceList'
@@ -46,6 +48,25 @@ interface HistoricoRow {
   emissoes_limite: number
 }
 
+/** Tipo da empresa da tela. Sem linha em empresas é o MEI antigo. null: a consulta falhou. */
+async function tipoDaEmpresa(
+  supabase: SupabaseClient,
+  dono: { id: string | null; userId: string },
+): Promise<string | null> {
+  if (!dono.id) return 'MEI'
+  const { data, error } = await supabase
+    .from('empresas')
+    .select('tipo')
+    .eq('user_id', dono.userId)
+    .eq('id', dono.id)
+    .maybeSingle<{ tipo: string }>()
+  if (error || !data) {
+    console.error('[billing] falha ao consultar o tipo da empresa', { code: error?.code || 'sem código' })
+    return null
+  }
+  return data.tipo
+}
+
 export default async function BillingPage() {
   const supabase = await createClient()
   const { data: { user } } = await supabase.auth.getUser()
@@ -56,25 +77,16 @@ export default async function BillingPage() {
   const empresa = await empresaDaTela(supabase, user.id)
   const dono = { id: empresa.id, userId: user.id }
 
-  // Detecta se o user é MEI legacy (tabela meis) ou empresa ME/EPP.
-  // Catálogo de planos mostrado é selecionado conforme o tipo. É a mesma regra
-  // do checkout, que escolhe pela conta: os dois têm de mudar juntos.
-  const [{ data: meiRow }, { data: empresaRow }] = await Promise.all([
-    supabase.from('meis').select('id').eq('id', user.id).maybeSingle<{ id: string }>(),
-    supabase.from('empresas').select('id, tipo').eq('user_id', user.id).maybeSingle<{ id: string; tipo: string }>(),
-  ])
-  const isMEI = !!meiRow || (empresaRow?.tipo === 'MEI')
-  const planosDisponiveis = await getBillingPlans(isMEI)
-
   // Parallel fetches
-  const [plano, historico6] = await Promise.all([
+  const [plano, historico6, tipo] = await Promise.all([
     planoDaEmpresa(supabase, dono),
     historicoDaEmpresa(supabase, dono, months6), // chart + history table
+    tipoDaEmpresa(supabase, dono),
   ])
 
-  // Sem saber o plano, a tela não mostra uso nem oferece contratação: quem já
-  // assina poderia contratar de novo.
-  if (!plano) {
+  // Sem saber o plano ou o tipo da empresa, a tela não mostra uso nem oferece
+  // contratação: quem já assina poderia contratar de novo, ou ver o catálogo errado.
+  if (!plano || !tipo) {
     return (
       <div className="p-4 sm:p-8 max-w-4xl">
         <h1 className="font-display text-3xl font-extrabold mb-8">Plano &amp; Faturamento</h1>
@@ -82,6 +94,9 @@ export default async function BillingPage() {
       </div>
     )
   }
+
+  // Os planos à venda são os do tipo da empresa da tela, a mesma que o checkout usa.
+  const planosDisponiveis = await getBillingPlans(tipo === 'MEI')
 
   const { nome: planoNome, limite, emitidas: totalEmitidas, assinaturaStatus: subStatus } = plano
   const usagePct = Math.min(100, Math.round((totalEmitidas / limite) * 100))
@@ -259,12 +274,15 @@ export default async function BillingPage() {
       )}
 
       {/* Stripe invoices — client component, loads async */}
-      {plano.assinaturaId && <InvoiceList />}
+      {plano.assinaturaId && <InvoiceList key={empresa.id} />}
 
       {/* Plan cards */}
-      <h2 className="font-display text-xl font-bold mb-4" id="planos">
-        {plano.assinaturaId ? 'Alterar plano' : 'Escolha seu plano'}
-      </h2>
+      <div className="mb-4" id="planos">
+        <h2 className="font-display text-xl font-bold">
+          {plano.assinaturaId ? 'Alterar plano' : 'Escolha seu plano'}
+        </h2>
+        <FraseDaEmpresa empresa={empresa} className="mt-1">Planos para</FraseDaEmpresa>
+      </div>
       <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
         {planosDisponiveis.map((p) => {
           const isCurrent = p.name.toLowerCase() === planoNome.toLowerCase()
@@ -293,6 +311,7 @@ export default async function BillingPage() {
                   planPrice={p.price}
                   planLimit={p.limit}
                   planoKey={p.key}
+                  empresa={empresa}
                 />
               )}
             </div>

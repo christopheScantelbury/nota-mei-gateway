@@ -8,12 +8,16 @@ import {
   DialogTitle,
 } from '@/components/ui/Dialog'
 import { Button } from '@/components/ui/Button'
+import FraseDaEmpresa from '@/components/dashboard/FraseDaEmpresa'
+import type { EmpresaDaTela } from '@/lib/empresa-da-tela'
 
 interface Props {
   planName:  string
   planPrice: string
   planLimit: number
   planoKey:  string   // starter | basic | pro | business
+  /** a empresa que vai receber o plano */
+  empresa:   EmpresaDaTela
 }
 
 /**
@@ -26,6 +30,7 @@ export default function CheckoutModal({
   planPrice,
   planLimit,
   planoKey,
+  empresa,
 }: Props) {
   const [open, setOpen]       = useState(false)
   const [loading, setLoading] = useState(false)
@@ -39,7 +44,7 @@ export default function CheckoutModal({
       const res = await fetch('/api/billing/checkout', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ plano: planoKey }),
+        body: JSON.stringify({ plano: planoKey, empresa_id: empresa.id }),
       })
       const data = await res.json() as { url?: string; message?: string }
       if (!res.ok || !data.url) {
@@ -73,6 +78,8 @@ export default function CheckoutModal({
           </DialogHeader>
 
           <div className="mt-4 space-y-4">
+            <FraseDaEmpresa empresa={empresa}>Plano para</FraseDaEmpresa>
+
             {/* Plan summary */}
             <div className="rounded-lg bg-navy-900 border border-navy-600 divide-y divide-navy-600">
               {[
