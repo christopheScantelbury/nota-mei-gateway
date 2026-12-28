@@ -82,19 +82,19 @@ func NewRealEmissor(
 	}
 }
 
-// EmitirNota turns a stored recorrencia (mei_id + JSON servico/tomador/competencia)
+// EmitirNota turns a stored recorrencia (empresa + JSON servico/tomador/competencia)
 // into an autorizada NFS-e via the NFS-e Nacional DPS path.
 //
 // Devolve o nota_id e nil só com a nota autorizada. ErrRecusada é definitiva
 // (a nota rejeitada pela Receita fica REJEITADA); ErrSemResposta deixa a nota em
 // PROCESSANDO.
-func (e *RealEmissor) EmitirNota(ctx context.Context, meiID string, reqMap map[string]interface{}) (string, error) {
-	ownerID, err := uuid.Parse(meiID)
+func (e *RealEmissor) EmitirNota(ctx context.Context, empresaID string, reqMap map[string]interface{}) (string, error) {
+	ownerID, err := uuid.Parse(empresaID)
 	if err != nil {
-		return "", fmt.Errorf("invalid mei_id: %w", err)
+		return "", fmt.Errorf("invalid empresa_id: %w", err)
 	}
 
-	// 1. Resolve empresa (mirror row exists for MEIs since the multi_produto migration).
+	// 1. Resolve a empresa emitente.
 	empresa, err := e.authRepo.FindEmpresa(ctx, ownerID)
 	if err != nil {
 		return "", fmt.Errorf("empresa lookup: %w", err)
@@ -158,7 +158,14 @@ func (e *RealEmissor) EmitirNota(ctx context.Context, meiID string, reqMap map[s
 	// 7. Persist nota (PROCESSANDO).
 	var meiIDForRow uuid.UUID
 	if empresa.Tipo == "MEI" {
-		meiIDForRow = empresa.ID
+		// Só a empresa que também está em meis: mei_id aponta para lá.
+		temMEI, err := e.authRepo.TemMEI(ctx, empresa.ID)
+		if err != nil {
+			return "", fmt.Errorf("mei lookup: %w", err)
+		}
+		if temMEI {
+			meiIDForRow = empresa.ID
+		}
 	}
 	nota, err := e.notaRepo.Create(ctx, nfse.CreateNotaInput{
 		MeiID:            meiIDForRow,

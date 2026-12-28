@@ -29,15 +29,15 @@ type stubRecorrenciaRepo struct {
 	retryErr     error
 }
 
-func (s *stubRecorrenciaRepo) TentarNovamente(_ context.Context, _, _ string) error {
+func (s *stubRecorrenciaRepo) TentarNovamente(_ context.Context, _ string, _ recorrencia.Alcance) error {
 	return s.retryErr
 }
 
-func (s *stubRecorrenciaRepo) List(_ context.Context, _ string) ([]recorrencia.Recorrencia, error) {
+func (s *stubRecorrenciaRepo) List(_ context.Context, _ recorrencia.Alcance) ([]recorrencia.Recorrencia, error) {
 	return s.listResult, s.listErr
 }
 
-func (s *stubRecorrenciaRepo) Get(_ context.Context, _, _ string) (*recorrencia.Recorrencia, error) {
+func (s *stubRecorrenciaRepo) Get(_ context.Context, _ string, _ recorrencia.Alcance) (*recorrencia.Recorrencia, error) {
 	return s.getResult, s.getErr
 }
 
@@ -45,11 +45,11 @@ func (s *stubRecorrenciaRepo) Create(_ context.Context, _ string, _ recorrencia.
 	return s.createResult, s.createErr
 }
 
-func (s *stubRecorrenciaRepo) Update(_ context.Context, _, _ string, _ recorrencia.UpdateRequest) (*recorrencia.Recorrencia, error) {
+func (s *stubRecorrenciaRepo) Update(_ context.Context, _ string, _ recorrencia.Alcance, _ recorrencia.UpdateRequest) (*recorrencia.Recorrencia, error) {
 	return s.updateResult, s.updateErr
 }
 
-func (s *stubRecorrenciaRepo) Delete(_ context.Context, _, _ string) error {
+func (s *stubRecorrenciaRepo) Delete(_ context.Context, _ string, _ recorrencia.Alcance) error {
 	return s.deleteErr
 }
 
