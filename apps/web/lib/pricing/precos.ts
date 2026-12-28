@@ -101,7 +101,7 @@ const ME_META: CardMeta[] = [
   },
   {
     key: 'pro', name: 'ME Pro', dbName: 'ME Pro', highlight: true, badge: 'Mais popular',
-    features: ['Tudo do Start', 'Modelos de nota', 'Notas recorrentes', 'Links de cobrança', 'Suporte prioritário'],
+    features: ['Tudo do Start', 'Modelos de nota', 'Links de cobrança', 'Suporte prioritário'],
     cta: 'Assinar Pro', ctaHref: '/cadastro/me?plano=pro', ctaVariant: 'primary',
     fixed: { price: 'R$ 129,90', period: '/mês', limit: '100 notas/mês' },
   },

@@ -64,15 +64,30 @@ func TestFormatBRL(t *testing.T) {
 
 func TestNotaTomadorHTML_EscapaEDestinaAoTomador(t *testing.T) {
 	h := email.NotaTomadorHTML(email.NotaTomadorParams{
-		TomadorNome: "Cliente <script>", PrestadorNome: "AQX & Cia", ChaveAcesso: strings.Repeat("1", 50),
+		TomadorNome: "Cliente <script>", PrestadorNome: "Oficina & Cia", ChaveAcesso: strings.Repeat("1", 50),
 		ValorServico: "59,99", ConsultaURL: "https://www.nfse.gov.br/consultapublica?chaveAcesso=1",
 	})
-	for _, want := range []string{"Você recebeu uma nota fiscal", "AQX &amp; Cia", "Cliente &lt;script&gt;", "Chave de Acesso", "R$ 59,99"} {
+	for _, want := range []string{"Você recebeu uma nota fiscal", "Oficina &amp; Cia", "Cliente &lt;script&gt;", "Chave de Acesso", "R$ 59,99"} {
 		if !strings.Contains(h, want) {
 			t.Errorf("HTML sem %q", want)
 		}
 	}
 	if strings.Contains(h, "wa.me") {
 		t.Error("e-mail do tomador não deve trazer o WhatsApp do suporte do NotaFácil")
+	}
+}
+
+// A nota enviada ao tomador sai em nome de qualquer empresa: não leva o selo "MEI"
+// e o rodapé tem link com origem, para medir quem chega por ela.
+func TestNotaTomadorHTML_MarcaNeutraELinkMedido(t *testing.T) {
+	h := email.NotaTomadorHTML(email.NotaTomadorParams{TomadorNome: "Cliente", PrestadorNome: "Oficina Exemplo"})
+	if strings.Contains(h, `<span class="s">MEI</span>`) {
+		t.Error("e-mail ao tomador não deveria trazer o selo MEI")
+	}
+	if !strings.Contains(h, "https://www.emitirnotafacil.com.br/me?utm_source=email&amp;utm_medium=nota&amp;utm_campaign=tomador") {
+		t.Error("rodapé deveria ter o link medido para /me")
+	}
+	if !strings.Contains(email.NotaAutorizadaHTML(email.NotaAutorizadaParams{}), `<span class="s">MEI</span>`) {
+		t.Error("os demais e-mails não deveriam mudar neste ajuste")
 	}
 }

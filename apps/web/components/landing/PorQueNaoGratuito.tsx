@@ -4,6 +4,10 @@
 //
 // Resposta: não desmerecer o gov (gera desconfiança); mostrar onde o NotaFácil
 // economiza tempo de quem emite com frequência.
+//
+// O que o emissor público faz foi conferido no guia oficial v1.4 (24/11/2026):
+// recupera os últimos tomadores (p. 29 e 90), guarda serviços favoritos (p. 113)
+// e aceita usuário e senha, sem certificado (p. 7). Releia o guia antes de mudar.
 
 interface Props {
   /** Ajusta tom: 'home' fica mais editorial; 'lp' fica mais objetivo. */
@@ -12,11 +16,10 @@ interface Props {
 
 const ROWS: ReadonlyArray<readonly [feature: string, gov: string, nf: string]> = [
   ['Custo da emissão',                'Grátis',     'Plano mensal'],
-  ['Dados do cliente salvos',         '—',          '✓'],
-  ['Emissão em ~30 segundos',         '—',          '✓'],
-  ['PDF + XML automáticos por e-mail','—',          '✓'],
-  ['Emissão recorrente / em lote',    '—',          '✓'],
-  ['API REST para integrar',          '—',          '✓'],
+  ['Certificado digital A1',          'Opcional',   'Obrigatório'],
+  ['Reaproveitar dados do cliente',   'Últimos tomadores', 'Cadastro completo'],
+  ['Emitir outra nota igual',         'Não consta no guia', '✓'],
+  ['Nota enviada ao cliente por e-mail', 'Não consta no guia', '✓'],
 ]
 
 export default function PorQueNaoGratuito({ variant = 'home' }: Props) {
@@ -35,13 +38,13 @@ export default function PorQueNaoGratuito({ variant = 'home' }: Props) {
 
         <p className="text-text-1 leading-relaxed">
           O <strong>Emissor Nacional do governo funciona — e é grátis</strong>. Ele resolve quem
-          emite uma nota de vez em quando e topa preencher tudo manualmente a cada emissão.
+          emite uma ou duas notas por mês, e recupera os dados dos seus últimos clientes.
         </p>
         <p className="text-text-1 leading-relaxed mt-4">
-          O <strong className="text-brand-cyan">NotaFácil</strong> é para quem emite com
-          frequência e não quer perder tempo: dados do cliente salvos, emissão em 30 segundos,
-          PDF e XML automáticos no e-mail, emissão recorrente, e API para integrar ao seu
-          sistema. Você paga pelo <em>tempo que economiza</em>, não pela nota em si.
+          O <strong className="text-brand-cyan">NotaFácil</strong> passa a valer quando são
+          várias notas para os mesmos clientes: você abre a nota do mês passado, clica em
+          &ldquo;Emitir outra igual&rdquo;, confere e envia. O cliente recebe por e-mail o link
+          oficial para baixar a nota.
         </p>
 
         <div className="mt-8 rounded-xl border border-navy-600 overflow-hidden">
@@ -67,6 +70,18 @@ export default function PorQueNaoGratuito({ variant = 'home' }: Props) {
             </tbody>
           </table>
         </div>
+        <p className="mt-3 text-xs text-text-3">
+          Emissor público: conferido no{' '}
+          <a
+            href="https://www.gov.br/nfse/pt-br/biblioteca/documentacao-tecnica/producao-restrita/prod-res-guia-emissor-publico-nacional-web-snnfse-ern-v1-4-20261124.pdf"
+            target="_blank"
+            rel="noopener noreferrer"
+            className="underline hover:text-text-2"
+          >
+            guia oficial do Emissor Nacional, versão 1.4
+          </a>
+          , de 24/11/2026.
+        </p>
       </div>
     </section>
   )
