@@ -120,18 +120,14 @@ func (s *Service) SendBoasVindas(
 	return s.enviar(ctx, Mensagem{Tipo: "boas_vindas", Para: toEmail, Assunto: "Bem-vindo ao Nota MEI Gateway — sua API Key", HTML: html})
 }
 
-// SendPagamentoFalhou sends the payment-failed alert to the MEI.
-func (s *Service) SendPagamentoFalhou(
-	ctx context.Context,
-	toEmail, razaoSocial, planoNome, valorBRL, portalURL string,
-) error {
-	html := PagamentoFalhouHTML(PagamentoFalhouParams{
-		RazaoSocial: razaoSocial,
-		PlanoNome:   planoNome,
-		ValorBRL:    valorBRL,
-		PortalURL:   portalURL,
+// SendPagamentoFalhou sends the payment-failed alert to the company that owns the subscription.
+func (s *Service) SendPagamentoFalhou(ctx context.Context, toEmail string, p PagamentoFalhouParams) error {
+	return s.enviar(ctx, Mensagem{
+		Tipo:    "pagamento_falhou",
+		Para:    toEmail,
+		Assunto: "Pagamento recusado: assinatura do NotaFácil de " + p.RazaoSocial,
+		HTML:    PagamentoFalhouHTML(p),
 	})
-	return s.enviar(ctx, Mensagem{Tipo: "pagamento_falhou", Para: toEmail, Assunto: "Ação necessária: falha no pagamento da assinatura", HTML: html})
 }
 
 // SendBoasVindasME sends the welcome email to a new ME/EPP empresa with

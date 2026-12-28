@@ -528,6 +528,12 @@ paths:
                     type: string
                     format: uri
                     example: "https://billing.stripe.com/session/live_xxx"
+        "400":
+          description: A empresa da chave ainda não tem assinatura (`NO_STRIPE_CUSTOMER`)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         "401":
           $ref: '#/components/responses/Unauthorized'
         "500":
@@ -537,7 +543,9 @@ paths:
     post:
       operationId: createCheckout
       summary: Criar sessão de checkout Stripe
-      description: Cria uma Stripe Checkout Session para assinar ou mudar de plano.
+      description: |
+        Cria uma Stripe Checkout Session para assinar um plano. Empresa que já tem uma
+        assinatura recebe `409`: para trocar de plano, fale com o suporte.
       tags: [Billing]
       security:
         - bearerAuth: []
@@ -578,6 +586,14 @@ paths:
                     example: "https://checkout.stripe.com/pay/cs_live_xxx"
         "401":
           $ref: '#/components/responses/Unauthorized'
+        "409":
+          description: |
+            A empresa já tem uma assinatura que ainda gera cobrança (`ASSINATURA_ATIVA`).
+            Nenhum checkout é aberto.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         "422":
           $ref: '#/components/responses/ValidationError'
         "500":
@@ -1326,6 +1342,7 @@ components:
             - IBS_CBS_CONFIGURACAO_INVALIDA
             - IDEMPOTENCY_KEY_CONFLICT
             - EMPRESA_NAO_INFORMADA
+            - ASSINATURA_ATIVA
             - INTERNAL_ERROR
         message:
           type: string

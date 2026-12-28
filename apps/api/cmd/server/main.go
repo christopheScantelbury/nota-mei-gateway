@@ -275,11 +275,12 @@ func main() {
 		billingRepo,
 		cfg.StripePriceStarter, cfg.StripePriceBasic,
 		cfg.StripePricePro, cfg.StripePriceBusiness,
-		apiBase,
+		cfg.SiteURL,
 	)
 	stripeWH := handler.NewStripeWebhookHandler(cfg.StripeWebhookSecret, db).
 		WithBillingGuard(billingGrd).
-		WithEmailService(emailSvc)
+		WithEmailService(emailSvc).
+		WithSiteURL(cfg.SiteURL)
 
 	// ── Fiber app ──────────────────────────────────────────────────────────
 	app := fiber.New(fiber.Config{

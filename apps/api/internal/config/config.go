@@ -68,6 +68,11 @@ type Config struct {
 	// https://api.emitirnotafacil.com.br in production.
 	APIBaseURL string
 
+	// SiteURL é o endereço público do site e do painel, sem barra no fim. Os links
+	// dos e-mails e a volta do Stripe apontam para ele: a API não serve páginas.
+	// Vem de APP_SITE_URL; sem ela, usa o endereço de produção.
+	SiteURL string
+
 	// SMTP settings for transactional email (replaces Resend).
 	// Works with Brevo free (300/day), Gmail, Mailjet, or any SMTP server.
 	SMTPHost  string
@@ -170,6 +175,7 @@ func Load() *Config {
 		StorageBucketNotas: getEnv("STORAGE_BUCKET_NOTAS", "notas-fiscais"),
 
 		APIBaseURL: getEnv("API_BASE_URL", "https://api.emitirnotafacil.com.br"),
+		SiteURL:    siteURL(),
 
 		SMTPHost:  os.Getenv("SMTP_HOST"),
 		SMTPPort:  getEnv("SMTP_PORT", "587"),
@@ -179,6 +185,16 @@ func Load() *Config {
 
 		AdminAllowedIPs: parseCSVEnv("ADMIN_ALLOWED_IPS"),
 	}
+}
+
+// DefaultSiteURL é o endereço do site em produção.
+const DefaultSiteURL = "https://www.emitirnotafacil.com.br"
+
+func siteURL() string {
+	if v := strings.TrimRight(strings.TrimSpace(os.Getenv("APP_SITE_URL")), "/"); v != "" {
+		return v
+	}
+	return DefaultSiteURL
 }
 
 // sefinURL returns the SEFIN Nacional base URL.
