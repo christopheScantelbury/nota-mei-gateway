@@ -7,9 +7,12 @@ import { planoDaEmpresa } from '@/lib/plano-da-empresa'
 import PlanoIndisponivel from '@/components/dashboard/PlanoIndisponivel'
 import APIKeysManager from '@/components/dashboard/APIKeysManager'
 import PlanGate from '@/components/dashboard/PlanGate'
+import { hasFeature } from '@/lib/plans'
 
 export type APIKey = {
   id: string
+  /** null: criada na conta de desenvolvedor, antes de haver empresa */
+  empresa_id?: string | null
   key_prefix: string
   label: string | null
   created_at: string
@@ -45,12 +48,14 @@ export default async function APIKeysPage() {
   // paywall no lugar da própria chave sk_test_.
   const isDevAccount = !empresaRow && user.user_metadata?.is_dev_account === true
 
-  // RLS enforces isolation for both MEI and ME/EPP — no explicit user filter needed
-  const { data: keys } = await supabase
+  // A RLS limita às chaves da conta; o filtro, às da empresa ativa (#372). As da
+  // conta de desenvolvedor, sem empresa, continuam valendo e aparecem em todas.
+  let query = supabase
     .from('api_keys')
-    .select('id, key_prefix, label, created_at, revoked_at')
+    .select('id, empresa_id, key_prefix, label, created_at, revoked_at')
     .order('created_at', { ascending: false })
-    .returns<APIKey[]>()
+  if (empresa.id) query = query.or(`empresa_id.eq.${empresa.id},empresa_id.is.null`)
+  const { data: keys } = await query.returns<APIKey[]>()
 
   if (isDevAccount) {
     return (
@@ -71,6 +76,28 @@ export default async function APIKeysPage() {
   if (!plano) return <PlanoIndisponivel />
   const maxKeys = plano.nome === 'Trial' ? 2 : plano.nome === 'Starter' ? 5 : 10
 
+  const podeCriar = hasFeature(plano.nome, 'webhooks')
+  const tela = (
+    <div className="p-4 sm:p-8 max-w-4xl">
+      <div className="mb-8">
+        <h1 className="font-display text-3xl font-extrabold text-text-1">API Keys</h1>
+        <p className="text-text-2 mt-1 text-sm">
+          Gerencie suas chaves de acesso à API. Nunca compartilhe chaves de produção.
+        </p>
+      </div>
+      <APIKeysManager
+        initialKeys={keys ?? []}
+        planName={plano.nome}
+        maxKeys={maxKeys}
+        empresa={empresa}
+        podeCriar={podeCriar}
+      />
+    </div>
+  )
+
+  // Ver e revogar chave existente vale em qualquer plano; criar depende dele (#395).
+  if (!podeCriar && keys?.some(k => !k.revoked_at)) return tela
+
   return (
     <PlanGate
       planName={plano.nome}
@@ -80,19 +107,7 @@ export default async function APIKeysPage() {
       description="Crie chaves de acesso à API para integrar seu sistema com a Nota Fácil MEI de forma programática."
       requiredPlan="Starter"
     >
-      <div className="p-4 sm:p-8 max-w-4xl">
-        <div className="mb-8">
-          <h1 className="font-display text-3xl font-extrabold text-text-1">API Keys</h1>
-          <p className="text-text-2 mt-1 text-sm">
-            Gerencie suas chaves de acesso à API. Nunca compartilhe chaves de produção.
-          </p>
-        </div>
-        <APIKeysManager
-          initialKeys={keys ?? []}
-          planName={plano.nome}
-          maxKeys={maxKeys}
-        />
-      </div>
+      {tela}
     </PlanGate>
   )
 }

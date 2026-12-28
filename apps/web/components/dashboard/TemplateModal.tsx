@@ -106,6 +106,7 @@ export default function TemplateModal({ open, onClose, onSaved, initial }: Props
   const [isMei, setIsMei] = useState<boolean | null>(null)
   const [isSimplesNacional, setIsSimplesNacional] = useState<boolean | null>(null)
   const empresaResolved = isMei !== null
+  const [empresaId, setEmpresaId] = useState<string | null>(null)
   // 409 de /api/empresa/me: várias empresas e nenhuma escolhida (#308)
   const [empresaNaoSelecionada, setEmpresaNaoSelecionada] = useState(false)
 
@@ -138,9 +139,10 @@ export default function TemplateModal({ open, onClose, onSaved, initial }: Props
         if (r.status === 409) return undefined
         return r.ok ? r.json() : null
       })
-      .then((d: { isMei?: boolean; isSimplesNacional?: boolean } | null | undefined) => {
+      .then((d: { id?: string; isMei?: boolean; isSimplesNacional?: boolean } | null | undefined) => {
         setEmpresaNaoSelecionada(d === undefined)
         if (d === undefined) return
+        setEmpresaId(d?.id ?? null)
         setIsMei(Boolean(d?.isMei))
         setIsSimplesNacional(Boolean(d?.isSimplesNacional))
       })
@@ -393,7 +395,7 @@ export default function TemplateModal({ open, onClose, onSaved, initial }: Props
             </p>
 
             <div className="space-y-3">
-              <ClienteCombobox onSelect={aplicarCliente} />
+              <ClienteCombobox onSelect={aplicarCliente} empresaId={empresaId} />
 
               <div className="inline-flex gap-1 bg-navy-900 border border-navy-600 rounded-lg p-1">
                 {(['PJ', 'PF'] as const).map((t) => (

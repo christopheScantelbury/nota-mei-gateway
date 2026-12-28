@@ -1,10 +1,10 @@
 import { NextResponse, type NextRequest } from 'next/server'
 import { createClient } from '@/lib/supabase/server'
-import { empresaDoCadastro, responderRecusa } from '@/lib/empresa-da-acao'
+import { empresaDaLista, empresaDoCadastro, responderRecusa } from '@/lib/empresa-da-acao'
 import { validateClienteInput, normalizeClienteInput } from '@/lib/clientes-validation'
 import type { Cliente, ClienteInput } from '@/lib/types-cliente'
 
-// ── GET /api/clientes ?q=&tag=&ativo=&page=&limit= ──
+// ── GET /api/clientes ?empresa_id=&q=&tag=&ativo=&page=&limit= ──
 
 export async function GET(request: NextRequest) {
   const supabase = await createClient()
@@ -12,6 +12,9 @@ export async function GET(request: NextRequest) {
   if (!session) return NextResponse.json({ error: 'UNAUTHORIZED' }, { status: 401 })
 
   const sp = new URL(request.url).searchParams
+  const escolha = await empresaDaLista(supabase, session.user.id, sp.get('empresa_id'))
+  if ('recusa' in escolha) return responderRecusa(escolha.recusa)
+
   const q     = sp.get('q')?.trim() || ''
   const tag   = sp.get('tag')?.trim() || ''
   const ativo = sp.get('ativo') === 'false' ? false : true
@@ -27,6 +30,7 @@ export async function GET(request: NextRequest) {
     .order('ultima_emissao_em', { ascending: false, nullsFirst: false })
     .order('razao_social', { ascending: true })
     .range(from, to)
+  if (escolha.empresaId) query = query.eq('empresa_id', escolha.empresaId)
 
   if (q) {
     // busca por razao_social, nome_fantasia ou documento
