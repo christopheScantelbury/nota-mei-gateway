@@ -21,7 +21,7 @@ export default async function RecorrenciasPage() {
   if (!plano) return <PlanoIndisponivel />
 
   // Carrega automações diretamente do Supabase (RLS filtra)
-  const { data: rows } = await supabase
+  const { data: rows, error } = await supabase
     .from('nota_recorrencias')
     .select('*')
     .order('created_at', { ascending: false })
@@ -37,10 +37,17 @@ export default async function RecorrenciasPage() {
       requiredPlan="Starter"
     >
       <div className="p-4 sm:p-8 max-w-5xl">
-        <RecorrenciasList
-          initialData={(rows ?? []) as unknown as Parameters<typeof RecorrenciasList>[0]['initialData']}
-          empresa={empresa}
-        />
+        {error ? (
+          // Lista vazia aqui faria a pessoa criar a automação de novo.
+          <p role="alert" className="rounded-xl border border-nota-rejeitada/40 bg-nota-rejeitada/5 p-4 text-sm text-text-1">
+            Não foi possível carregar suas automações. Recarregue a página em instantes.
+          </p>
+        ) : (
+          <RecorrenciasList
+            initialData={(rows ?? []) as unknown as Parameters<typeof RecorrenciasList>[0]['initialData']}
+            empresa={empresa}
+          />
+        )}
       </div>
     </PlanGate>
   )
