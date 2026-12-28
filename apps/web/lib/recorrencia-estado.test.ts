@@ -21,18 +21,25 @@ describe('estadoDaRecorrencia', () => {
     expect(tipos(e)).toEqual(['certificado'])
   })
 
-  it('tentando de novo: mostra o mês e a próxima tentativa no horário de Brasília', () => {
+  it('tentando de novo: não dá a nota como não emitida nem promete reenvio com horário', () => {
     const e = estado({ tentativas: 2, proxima_tentativa_em: '2026-12-24T18:00:00Z' })
     expect(e.selo).toBe('Tentando de novo')
-    expect(e.aviso?.titulo).toBe('A nota de 12/2026 ainda não saiu')
-    expect(e.aviso?.texto).toContain('a partir de 24/12 às 15:00')
+    expect(e.aviso?.titulo).toBe('A nota de 12/2026 ainda não foi confirmada')
     expect(tipos(e)).toEqual([])
   })
 
-  it('tentando com o horário já passado ou vazio: em até 1 hora', () => {
-    for (const proxima_tentativa_em of [null, '2026-12-24T10:00:00Z']) {
-      expect(estado({ tentativas: 1, proxima_tentativa_em }).aviso?.texto).toContain('em até 1 hora')
-    }
+  // A nota pode já estar autorizada e a API só esperar a confirmação (#411).
+  it.each([null, '2026-12-24T10:00:00Z', '2026-12-24T18:00:00Z'])('tentando, próxima tentativa %s: só pede para não emitir outra', proxima_tentativa_em => {
+    expect(estado({ tentativas: 1, proxima_tentativa_em }).aviso?.texto)
+      .toBe('A automação está acompanhando. Não emita outra enquanto isso.')
+  })
+
+  it('REENVIO_PEDIDO: próxima tentativa no horário de Brasília, ou em até 1 hora se já passou', () => {
+    const texto = (proxima_tentativa_em: string | null) =>
+      estado({ recusa_codigo: 'REENVIO_PEDIDO', recusa_competencia: '2026-12', proxima_tentativa_em }).aviso?.texto
+    expect(texto('2026-12-24T18:00:00Z')).toContain('a partir de 24/12 às 15:00')
+    expect(texto('2026-12-24T10:00:00Z')).toContain('em até 1 hora')
+    expect(texto(null)).toContain('em até 1 hora')
   })
 
   it('REENVIO_PEDIDO: aguardando a nova tentativa, sem botão', () => {
@@ -105,6 +112,26 @@ describe('estadoDaRecorrencia', () => {
     expect(e.selo).toBe('Pausada')
     expect(e.aviso?.texto).toContain('pode já existir')
     expect(tipos(e)).toEqual(['portal'])
+  })
+
+  it.each([
+    ['SEM_CONFIRMACAO', 'A nota pode já existir. Se você emitir outra à mão e a primeira tiver saído, ficam duas. Se ela já estiver no portal, não emita de novo.'],
+    ['E0014', 'A nota pode já existir. Se você emitir outra à mão e a primeira tiver saído, ficam duas. Se ela já estiver no portal, não emita de novo.'],
+    ['SEM_RESPOSTA', 'A automação parou de tentar.'],
+    ['AVULSA_PENDENTE', 'Não emita outra.'],
+    ['DADOS_INVALIDOS', 'Corrija na automação ou no cadastro da empresa.'],
+  ])('pausada com %s: não fala do botão nem de seguir sozinha', (codigo, antes) => {
+    const e = estado({ ativo: false, recusada_em: '2026-12-20T10:00:00Z', recusa_competencia: '2026-12', recusa_codigo: codigo })
+    expect(e.aviso?.texto).toBe(`${antes} A automação está pausada. Ative para voltar a emitir.`)
+  })
+
+  it.each([
+    ['SEM_CONFIRMACAO', 'Tentar novamente usa o mesmo número e não cria uma segunda nota.'],
+    ['SEM_RESPOSTA', 'A automação parou de tentar. Você pode pedir uma nova tentativa.'],
+    ['AVULSA_PENDENTE', 'Não emita outra. A automação segue sozinha quando essa nota for autorizada ou rejeitada.'],
+    ['DADOS_INVALIDOS', 'Corrija na automação ou no cadastro da empresa. Depois de salvar, tentamos de novo em até 1 hora.'],
+  ])('ativa com %s: texto inteiro continua', (codigo, texto) => {
+    expect(recusada(codigo).aviso?.texto).toContain(texto)
   })
 
   it('pausada e só tentando: sem aviso', () => {

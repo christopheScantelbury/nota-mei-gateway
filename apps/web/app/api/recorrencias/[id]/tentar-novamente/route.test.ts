@@ -45,8 +45,8 @@ describe('POST /api/recorrencias/[id]/tentar-novamente', () => {
     [404, 'Cannot POST', 503, /sendo atualizado/],
     [409, { error: 'NAO_RECUSADA' }, 409, /não precisa mais/],
     [409, { error: 'EMPRESA_NAO_SELECIONADA', message: 'Escolha a empresa.' }, 409, /Escolha a empresa/],
-    [500, { error: 'INTERNAL_ERROR' }, 502, /Não conseguimos registrar o pedido/],
-    [200, {}, 502, /Não conseguimos registrar o pedido/],
+    [500, { error: 'INTERNAL_ERROR' }, 502, /Não conseguimos confirmar o pedido/],
+    [200, {}, 502, /Não conseguimos confirmar o pedido/],
   ])('API responde %i %j: %i', async (daApi, corpo, status, texto) => {
     api.mockResolvedValue(typeof corpo === 'string' ? new Response(corpo, { status: daApi }) : json(daApi, corpo))
     const res = await pedir()
@@ -58,6 +58,6 @@ describe('POST /api/recorrencias/[id]/tentar-novamente', () => {
     api.mockRejectedValue(new Error('rede'))
     const res = await pedir()
     expect(res.status).toBe(503)
-    expect(res.corpo.message).toMatch(/Não conseguimos registrar o pedido/)
+    expect(res.corpo.message).toMatch(/Não conseguimos confirmar o pedido/)
   })
 })

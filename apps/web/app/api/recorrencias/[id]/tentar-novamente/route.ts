@@ -5,7 +5,7 @@ import { SESSAO_EXPIRADA } from '@/lib/notas/cancelamento'
 const API_BASE = process.env.NEXT_PUBLIC_API_URL ?? 'https://api.emitirnotafacil.com.br'
 
 // Repetir o pedido é seguro (a API responde 202 de novo).
-const SEM_RESPOSTA = 'Não conseguimos registrar o pedido agora. Tente de novo em instantes.'
+const SEM_RESPOSTA = 'Não conseguimos confirmar o pedido agora. Tente de novo em instantes.'
 
 const erro = (status: number, message: string) => NextResponse.json({ message }, { status })
 

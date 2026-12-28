@@ -45,7 +45,9 @@ function quando(iso: string | null | undefined, agora: Date): string {
   return `a partir de ${f({ day: '2-digit', month: '2-digit' })} às ${f({ hour: '2-digit', minute: '2-digit' })}`
 }
 
-function avisoDaRecusa(codigo: string, motivo: string, mes: string): Aviso {
+// `seAtiva` fala do botão ou do que a automação faz sozinha: nada disso vale
+// com ela pausada.
+function avisoDaRecusa(codigo: string, motivo: string, mes: string): Aviso & { seAtiva: string } {
   const tentar: Acao = { tipo: 'tentar', conferirAntes: false }
   switch (codigo) {
     case 'SEM_CONFIRMACAO':
@@ -53,24 +55,24 @@ function avisoDaRecusa(codigo: string, motivo: string, mes: string): Aviso {
       return {
         titulo: `Confira a nota de ${mes} no portal nacional`,
         motivo,
-        texto:
-          'A nota pode já existir. Se você emitir outra à mão e a primeira tiver saído, ficam duas. Se ela já estiver no portal, não emita de novo. ' +
-          'Tentar novamente usa o mesmo número e não cria uma segunda nota.',
+        texto: 'A nota pode já existir. Se você emitir outra à mão e a primeira tiver saído, ficam duas. Se ela já estiver no portal, não emita de novo.',
+        seAtiva: 'Tentar novamente usa o mesmo número e não cria uma segunda nota.',
         acoes: [{ tipo: 'portal' }, { tipo: 'tentar', conferirAntes: true }],
       }
     case 'SEM_RESPOSTA':
       return {
         titulo: `A nota de ${mes} não saiu`,
         motivo,
-        texto: 'A automação parou de tentar. Você pode pedir uma nova tentativa.',
+        texto: 'A automação parou de tentar.',
+        seAtiva: 'Você pode pedir uma nova tentativa.',
         acoes: [tentar],
       }
     case 'AVULSA_PENDENTE':
       return {
         titulo: `Esperando a nota de ${mes} que você emitiu à mão`,
         motivo,
-        texto:
-          'Não emita outra. A automação segue sozinha quando essa nota for autorizada ou rejeitada.',
+        texto: 'Não emita outra.',
+        seAtiva: 'A automação segue sozinha quando essa nota for autorizada ou rejeitada.',
         acoes: [{ tipo: 'notas' }],
       }
     default:
@@ -78,8 +80,8 @@ function avisoDaRecusa(codigo: string, motivo: string, mes: string): Aviso {
         titulo: codigo === 'DADOS_INVALIDOS' ? `Corrija os dados da nota de ${mes}` : `A nota de ${mes} não saiu`,
         motivo,
         ...(/^E\d+$/.test(codigo) ? { codigo } : {}),
-        texto:
-          'Corrija na automação ou no cadastro da empresa. Depois de salvar, tentamos de novo em até 1 hora.',
+        texto: 'Corrija na automação ou no cadastro da empresa.',
+        seAtiva: 'Depois de salvar, tentamos de novo em até 1 hora.',
         acoes: [{ tipo: 'editar' }, { tipo: 'cadastro' }, tentar],
       }
   }
@@ -90,8 +92,10 @@ export function estadoDaRecorrencia(r: CamposDeControle, agora: Date = new Date(
   const mes = mesAno(competencia)
 
   if (r.recusada_em) {
-    const aviso = avisoDaRecusa(r.recusa_codigo ?? '', r.recusa_motivo || 'A emissão não se completou.', mes)
-    if (r.ativo) return { selo: 'Precisa de atenção', tom: 'vermelho', aviso }
+    const { seAtiva, ...aviso } = avisoDaRecusa(r.recusa_codigo ?? '', r.recusa_motivo || 'A emissão não se completou.', mes)
+    if (r.ativo) {
+      return { selo: 'Precisa de atenção', tom: 'vermelho', aviso: { ...aviso, texto: `${aviso.texto} ${seAtiva}` } }
+    }
     // Pausada: o motivo continua à vista, mas a API não aceita tentar de novo.
     return {
       selo: 'Pausada',
@@ -126,9 +130,10 @@ export function estadoDaRecorrencia(r: CamposDeControle, agora: Date = new Date(
     return tentando('Pedido recebido',
       `Vamos tentar de novo a nota de ${mes}, com o mesmo número, ${quando(r.proxima_tentativa_em, agora)}. ${naoEmita}`)
   }
+  // Inclui a espera pela confirmação da Receita: a nota pode já ter saído, nada
+  // é reenviado e `proxima_tentativa_em` fica no passado por até 7 dias.
   if (r.tentativas) {
-    return tentando(`A nota de ${mes} ainda não saiu`,
-      `Vamos tentar de novo ${quando(r.proxima_tentativa_em, agora)}. Não precisa emitir à mão.`)
+    return tentando(`A nota de ${mes} ainda não foi confirmada`, `A automação está acompanhando. ${naoEmita}`)
   }
   // Pedido aceito (ou dados corrigidos) e ainda sem rodada: a competência da
   // recusa continua gravada, sem código, até a emissão.
