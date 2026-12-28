@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/christopheScantelbury/nota-mei-gateway/api/internal/auth"
 	"github.com/christopheScantelbury/nota-mei-gateway/api/internal/recorrencia"
 	"github.com/gofiber/fiber/v2"
 	"github.com/rs/zerolog/log"
@@ -14,12 +15,12 @@ import (
 
 // recorrenciaRepo is the interface consumed by RecorrenciaHandler.
 type recorrenciaRepo interface {
-	List(ctx context.Context, meiID string) ([]recorrencia.Recorrencia, error)
-	Get(ctx context.Context, id, meiID string) (*recorrencia.Recorrencia, error)
+	List(ctx context.Context, a recorrencia.Alcance) ([]recorrencia.Recorrencia, error)
+	Get(ctx context.Context, id string, a recorrencia.Alcance) (*recorrencia.Recorrencia, error)
 	Create(ctx context.Context, meiID string, req recorrencia.CreateRequest) (*recorrencia.Recorrencia, error)
-	Update(ctx context.Context, id, meiID string, req recorrencia.UpdateRequest) (*recorrencia.Recorrencia, error)
-	Delete(ctx context.Context, id, meiID string) error
-	TentarNovamente(ctx context.Context, id, meiID string) error
+	Update(ctx context.Context, id string, a recorrencia.Alcance, req recorrencia.UpdateRequest) (*recorrencia.Recorrencia, error)
+	Delete(ctx context.Context, id string, a recorrencia.Alcance) error
+	TentarNovamente(ctx context.Context, id string, a recorrencia.Alcance) error
 }
 
 // RecorrenciaHandler handles CRUD operations for nota recurrence rules.
@@ -30,6 +31,11 @@ type RecorrenciaHandler struct {
 // NewRecorrenciaHandler creates a RecorrenciaHandler.
 func NewRecorrenciaHandler(repo recorrenciaRepo) *RecorrenciaHandler {
 	return &RecorrenciaHandler{repo: repo}
+}
+
+// alcance: chave de API responde pela empresa dela; login, pela conta.
+func alcance(c *fiber.Ctx, empresaID string) recorrencia.Alcance {
+	return recorrencia.Alcance{Empresa: empresaID, Conta: auth.GetAPIKey(c) == nil}
 }
 
 // ─── request / response types ────────────────────────────────────────────────
@@ -62,7 +68,7 @@ func (h *RecorrenciaHandler) ListRecorrencias(c *fiber.Ctx) error {
 		return nil
 	}
 
-	items, err := h.repo.List(c.Context(), meiID)
+	items, err := h.repo.List(c.Context(), alcance(c, meiID))
 	if err != nil {
 		log.Ctx(c.Context()).Error().Err(err).Str("mei_id", meiID).Msg("list recorrencias failed")
 		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{
@@ -142,7 +148,7 @@ func (h *RecorrenciaHandler) GetRecorrencia(c *fiber.Ctx) error {
 	}
 	id := c.Params("id")
 
-	rec, err := h.repo.Get(c.Context(), id, meiID)
+	rec, err := h.repo.Get(c.Context(), id, alcance(c, meiID))
 	if err != nil {
 		if errors.Is(err, recorrencia.ErrNotFound) {
 			return c.Status(fiber.StatusNotFound).JSON(fiber.Map{
@@ -179,7 +185,7 @@ func (h *RecorrenciaHandler) UpdateRecorrencia(c *fiber.Ctx) error {
 		})
 	}
 
-	rec, err := h.repo.Update(c.Context(), id, meiID, recorrencia.UpdateRequest{
+	rec, err := h.repo.Update(c.Context(), id, alcance(c, meiID), recorrencia.UpdateRequest{
 		Nome:           req.Nome,
 		Ativo:          req.Ativo,
 		DiaVencimento:  req.DiaVencimento,
@@ -215,7 +221,7 @@ func (h *RecorrenciaHandler) DeleteRecorrencia(c *fiber.Ctx) error {
 	}
 	id := c.Params("id")
 
-	err := h.repo.Delete(c.Context(), id, meiID)
+	err := h.repo.Delete(c.Context(), id, alcance(c, meiID))
 	if err != nil {
 		if errors.Is(err, recorrencia.ErrNotFound) {
 			return c.Status(fiber.StatusNotFound).JSON(fiber.Map{
@@ -244,7 +250,7 @@ func (h *RecorrenciaHandler) TentarNovamente(c *fiber.Ctx) error {
 	}
 	id := c.Params("id")
 
-	switch err := h.repo.TentarNovamente(c.Context(), id, meiID); {
+	switch err := h.repo.TentarNovamente(c.Context(), id, alcance(c, meiID)); {
 	case errors.Is(err, recorrencia.ErrNotFound):
 		return c.Status(fiber.StatusNotFound).JSON(fiber.Map{
 			"error":      "NOT_FOUND",

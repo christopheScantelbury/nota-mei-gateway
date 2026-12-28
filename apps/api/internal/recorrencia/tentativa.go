@@ -152,7 +152,7 @@ func (r *Repository) DadosHash(ctx context.Context, id string) (string, error) {
 			e.cert_secret_arn, e.cert_valid_until
 		)::text)
 		FROM nota_recorrencias r
-		LEFT JOIN empresas e ON e.id = r.mei_id
+		LEFT JOIN empresas e ON e.id = COALESCE(r.empresa_id, r.mei_id)
 		WHERE r.id = $1
 	`, id).Scan(&h)
 	return h, err
@@ -216,7 +216,8 @@ func (r *Repository) NotaManual(ctx context.Context, id, competencia string) (No
 	err := r.pool.QueryRow(ctx, `
 		SELECT CASE WHEN n.status = 'AUTORIZADA' THEN 'AUTORIZADA' ELSE 'PENDENTE' END
 		FROM nota_recorrencias r
-		JOIN notas_fiscais n ON n.empresa_id = r.mei_id OR n.mei_id = r.mei_id
+		JOIN notas_fiscais n ON n.empresa_id = COALESCE(r.empresa_id, r.mei_id)
+		  OR (n.empresa_id IS NULL AND n.mei_id = COALESCE(r.empresa_id, r.mei_id))
 		CROSS JOIN LATERAL (SELECT n.dados_emissao->'servico' AS nota, r.servico AS auto) s
 		WHERE r.id = $1
 		  AND n.recorrencia_id IS NULL
@@ -253,18 +254,18 @@ func (r *Repository) MarcarEmitidaAMao(ctx context.Context, id, competencia, mot
 
 // TentarNovamente é o pedido da pessoa para tentar de novo uma recusada. Repetir
 // o pedido antes da próxima emissão não faz nada.
-func (r *Repository) TentarNovamente(ctx context.Context, id, meiID string) error {
+func (r *Repository) TentarNovamente(ctx context.Context, id string, a Alcance) error {
 	tag, err := r.pool.Exec(ctx, `
 		UPDATE nota_recorrencias
 		SET recusada_em = NULL,
-		    recusa_codigo = CASE WHEN recusa_codigo = $3 THEN $4 END,
+		    recusa_codigo = CASE WHEN recusa_codigo = $2 THEN $3 END,
 		    recusa_motivo = NULL, tentativas = 0, proxima_tentativa_em = NULL, updated_at = NOW()
-		WHERE id = $1 AND mei_id = $2 AND ativo = true AND recusada_em IS NOT NULL
-	`, id, meiID, RecusaSemConfirmacao, ReenvioPedido)
+		WHERE id = $1 AND ativo = true AND recusada_em IS NOT NULL`+a.filtro(4),
+		id, RecusaSemConfirmacao, ReenvioPedido, a.Empresa, a.Conta)
 	if err != nil || tag.RowsAffected() > 0 {
 		return err
 	}
-	rec, err := r.Get(ctx, id, meiID)
+	rec, err := r.Get(ctx, id, a)
 	if err != nil {
 		return err
 	}
