@@ -16,6 +16,16 @@ import (
 // Tipografia: DM Sans (com fallback de sistema), DM Mono para código.
 
 func htmlOpen() string {
+	return htmlOpenCom(` <span class="s">MEI</span>`)
+}
+
+// htmlOpenNeutro abre o e-mail sem o selo "MEI". Vale para o que sai em nome de
+// qualquer empresa, como a nota enviada ao tomador: quem emite pode ser ME ou EPP.
+func htmlOpenNeutro() string {
+	return htmlOpenCom("")
+}
+
+func htmlOpenCom(selo string) string {
 	return `<!DOCTYPE html>
 <html lang="pt-BR">
 <head>
@@ -49,7 +59,7 @@ func htmlOpen() string {
 <body>
 <div class="wrap">
 <div class="header">
-  <div class="wordmark"><span class="b">Nota</span><span class="f">Fácil</span> <span class="s">MEI</span></div>
+  <div class="wordmark"><span class="b">Nota</span><span class="f">Fácil</span>` + selo + `</div>
   <div class="tagline">Emissão automatizada de NFS-e</div>
 </div>`
 }
@@ -77,7 +87,8 @@ func htmlClose() string {
 // htmlCloseTomador fecha e-mails enviados ao tomador (cliente do nosso
 // cliente) — sem o canal de suporte do NotaFácil, que não é para ele.
 func htmlCloseTomador() string {
-	return `<div class="footer">Nota fiscal emitida com NotaFácil · emitirnotafacil.com.br</div>
+	return `<div class="footer">Nota fiscal emitida com NotaFácil.
+  <a href="https://www.emitirnotafacil.com.br/me?utm_source=email&amp;utm_medium=nota&amp;utm_campaign=tomador" style="color:#3B82F6;">Sua empresa também emite nota todo mês? Veja como funciona</a>.</div>
 </div></body></html>`
 }
 
@@ -145,7 +156,7 @@ func NotaTomadorHTML(p NotaTomadorParams) string {
   <p><a class="btn" href="%s">Ver e baixar a nota fiscal</a></p>
   <p class="hint">O link abre a consulta pública oficial da NFS-e Nacional (gov.br), onde você vê e baixa o PDF (DANFSE) e o XML, sem login.</p>`, html.EscapeString(p.ConsultaURL))
 	}
-	return htmlOpen() + fmt.Sprintf(`
+	return htmlOpenNeutro() + fmt.Sprintf(`
 <div class="body">
   <h2>Você recebeu uma nota fiscal</h2>
   <p>%s <strong>%s</strong> emitiu uma nota fiscal de serviço (NFS-e) para você.</p>

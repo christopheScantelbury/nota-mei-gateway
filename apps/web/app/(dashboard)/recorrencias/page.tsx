@@ -3,6 +3,8 @@ export const metadata = { title: 'Automações' }
 import { redirect } from 'next/navigation'
 import { createClient } from '@/lib/supabase/server'
 import { empresaDaTela } from '@/lib/empresa-da-tela'
+import { planoDaEmpresa } from '@/lib/plano-da-empresa'
+import PlanoIndisponivel from '@/components/dashboard/PlanoIndisponivel'
 import PlanGate from '@/components/dashboard/PlanGate'
 import RecorrenciasList from './RecorrenciasList'
 import type { RecorrenciaRow } from '@/lib/types-recorrencia'
@@ -13,17 +15,10 @@ export default async function RecorrenciasPage() {
   if (!user) redirect('/login')
 
   const empresa = await empresaDaTela(supabase, user.id)
-
   // Plan gate: Starter+ tem acesso (antes era só Business).
   // Tipos: MEI + ME + EPP (antes era só ME/EPP).
-  const competencia = new Date().toISOString().slice(0, 7)
-  const { data: emissao } = await supabase
-    .from('emissoes_mensais')
-    .select('planos(nome)')
-    .eq('competencia', competencia)
-    .maybeSingle<{ planos: { nome: string } | null }>()
-
-  const planName = emissao?.planos?.nome ?? 'Trial'
+  const plano = await planoDaEmpresa(supabase, { id: empresa.id, userId: user.id })
+  if (!plano) return <PlanoIndisponivel />
 
   // Carrega automações diretamente do Supabase (RLS filtra)
   const { data: rows } = await supabase
@@ -34,7 +29,7 @@ export default async function RecorrenciasPage() {
 
   return (
     <PlanGate
-      planName={planName}
+      planName={plano.nome}
       feature="webhooks"  /* reaproveita gate "Starter+" — atualizar quando criar feature dedicada */
       icon="🔄"
       title="Automações de emissão"

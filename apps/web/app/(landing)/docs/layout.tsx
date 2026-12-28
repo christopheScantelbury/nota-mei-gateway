@@ -18,11 +18,6 @@ const NAV = [
   { href: '/docs/changelog',  label: 'Changelog' },
 ]
 
-const SDKS = [
-  { label: 'Node.js / TypeScript', href: 'https://www.npmjs.com/package/@scantelburydevs/notamei' },
-  { label: 'Python',               href: 'https://pypi.org/project/notamei-gateway/' },
-]
-
 export default function DocsLayout({ children }: { children: React.ReactNode }) {
   const pathname     = usePathname()
   const [open, setOpen] = useState(false)
@@ -160,25 +155,6 @@ export default function DocsLayout({ children }: { children: React.ReactNode }) 
               </Link>
             ))}
           </nav>
-
-          {/* SDKs section */}
-          <div className="px-4 md:px-0 md:pr-6 pb-4 pt-6 border-t border-slate-200 dark:border-navy-600 space-y-1">
-            <p className="px-3 text-xs font-medium text-text-2 uppercase tracking-wider mb-2">
-              SDKs
-            </p>
-            {SDKS.map((item) => (
-              <a
-                key={item.href}
-                href={item.href}
-                target="_blank"
-                rel="noopener noreferrer"
-                onClick={() => setOpen(false)}
-                className="block px-3 py-2 rounded-lg text-sm text-text-2 hover:text-text-1 hover:bg-slate-100 dark:hover:bg-navy-700 transition-colors"
-              >
-                {item.label} ↗
-              </a>
-            ))}
-          </div>
 
           {/* Mobile-only CTA "Criar conta" — escondido no desktop (já tem no topbar) */}
           <div className="md:hidden px-4 pb-8 pt-2 border-t border-slate-200 dark:border-navy-600 space-y-2">

@@ -3,6 +3,9 @@ export const metadata = { title: 'Editar cliente' }
 import Link from 'next/link'
 import { notFound, redirect } from 'next/navigation'
 import { createClient } from '@/lib/supabase/server'
+import { empresaDaTela } from '@/lib/empresa-da-tela'
+import { planoDaEmpresa } from '@/lib/plano-da-empresa'
+import PlanoIndisponivel from '@/components/dashboard/PlanoIndisponivel'
 import PlanGate from '@/components/dashboard/PlanGate'
 import ClienteForm from '@/components/dashboard/ClienteForm'
 import type { Cliente } from '@/lib/types-cliente'
@@ -21,18 +24,13 @@ export default async function EditarClientePage(props: { params: Promise<{ id: s
 
   if (!cliente) notFound()
 
-  const competencia = new Date().toISOString().slice(0, 7)
-  const { data: emissao } = await supabase
-    .from('emissoes_mensais')
-    .select('planos(nome)')
-    .eq('competencia', competencia)
-    .maybeSingle<{ planos: { nome: string } | null }>()
-
-  const planName = emissao?.planos?.nome ?? 'Trial'
+  const empresa = await empresaDaTela(supabase, user.id)
+  const plano = await planoDaEmpresa(supabase, { id: empresa.id, userId: user.id })
+  if (!plano) return <PlanoIndisponivel />
 
   return (
     <PlanGate
-      planName={planName}
+      planName={plano.nome}
       feature="clientesCrud"
       icon="✏️"
       title="Editar cliente é uma feature Pro"

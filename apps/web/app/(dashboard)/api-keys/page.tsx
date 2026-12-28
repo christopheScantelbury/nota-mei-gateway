@@ -2,6 +2,9 @@ export const metadata = { title: 'API Keys' }
 
 import { redirect } from 'next/navigation'
 import { createClient } from '@/lib/supabase/server'
+import { empresaDaTela } from '@/lib/empresa-da-tela'
+import { planoDaEmpresa } from '@/lib/plano-da-empresa'
+import PlanoIndisponivel from '@/components/dashboard/PlanoIndisponivel'
 import APIKeysManager from '@/components/dashboard/APIKeysManager'
 import PlanGate from '@/components/dashboard/PlanGate'
 
@@ -18,6 +21,8 @@ export default async function APIKeysPage() {
   const { data: { user } } = await supabase.auth.getUser()
   if (!user) redirect('/login')
 
+  const empresa = await empresaDaTela(supabase, user.id)
+
   // API Keys são feature do produto Gateway/ME — MEI usa o dashboard direto.
   // Bloqueia acesso direto via URL pra usuários MEI.
   //
@@ -28,9 +33,12 @@ export default async function APIKeysPage() {
   // também. Se qualquer uma indicar MEI, redireciona.
   const [{ data: meiRow }, { data: empresaRow }] = await Promise.all([
     supabase.from('meis').select('id').eq('id', user.id).maybeSingle<{ id: string }>(),
-    supabase.from('empresas').select('tipo').eq('user_id', user.id).maybeSingle<{ tipo: 'MEI' | 'ME' | 'EPP' }>(),
+    supabase.from('empresas').select('tipo').eq('user_id', user.id).eq('id', empresa.id ?? user.id).maybeSingle<{ tipo: 'MEI' | 'ME' | 'EPP' }>(),
   ])
-  if (meiRow || empresaRow?.tipo === 'MEI') redirect('/home')
+  // Com várias empresas, vale o tipo da ativa: ter um MEI na conta não fecha a
+  // tela da ME (#311).
+  const variasEmpresas = empresa.nome !== null
+  if ((meiRow && !variasEmpresas) || empresaRow?.tipo === 'MEI') redirect('/home')
 
   // Conta de desenvolvedor (sem empresa): chaves sandbox são gratuitas — sem
   // PlanGate. Antes caía em "Trial" (sem emissoes_mensais) e o dev via um
@@ -43,17 +51,6 @@ export default async function APIKeysPage() {
     .select('id, key_prefix, label, created_at, revoked_at')
     .order('created_at', { ascending: false })
     .returns<APIKey[]>()
-
-  // Fetch plan info — RLS restricts to the authenticated user's records
-  const { data: usage } = await supabase
-    .from('emissoes_mensais')
-    .select('planos(nome, emissoes_limite)')
-    .order('created_at', { ascending: false })
-    .limit(1)
-    .maybeSingle<{ planos: { nome: string; emissoes_limite: number } | null }>()
-
-  const planName = usage?.planos?.nome ?? 'Trial'
-  const maxKeys  = planName === 'Trial' ? 2 : planName === 'Starter' ? 5 : 10
 
   if (isDevAccount) {
     return (
@@ -70,9 +67,13 @@ export default async function APIKeysPage() {
     )
   }
 
+  const plano = await planoDaEmpresa(supabase, { id: empresa.id, userId: user.id }, { maisRecente: true })
+  if (!plano) return <PlanoIndisponivel />
+  const maxKeys = plano.nome === 'Trial' ? 2 : plano.nome === 'Starter' ? 5 : 10
+
   return (
     <PlanGate
-      planName={planName}
+      planName={plano.nome}
       feature="webhooks"
       icon="🔑"
       title="API Keys disponíveis a partir do Starter"
@@ -88,7 +89,7 @@ export default async function APIKeysPage() {
         </div>
         <APIKeysManager
           initialKeys={keys ?? []}
-          planName={planName}
+          planName={plano.nome}
           maxKeys={maxKeys}
         />
       </div>

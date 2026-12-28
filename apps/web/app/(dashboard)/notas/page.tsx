@@ -150,8 +150,14 @@ export default async function NotasPage(
           </p>
           <FraseDaEmpresa empresa={tela} className="mt-1">Notas de</FraseDaEmpresa>
         </div>
-        <div className="flex items-center gap-3 shrink-0">
+        <div className="flex flex-wrap items-center gap-3 shrink-0">
           <ExportCSVButton notas={rows} />
+          <Link
+            href="/notas/repetir"
+            className="text-sm border border-navy-600 text-text-1 font-medium px-4 py-2 rounded-lg hover:border-brand-cyan transition whitespace-nowrap"
+          >
+            Virada do mês
+          </Link>
           <Link
             href="/notas/nova"
             className="text-sm bg-brand-cyan text-navy-900 font-semibold px-4 py-2 rounded-lg hover:opacity-90 transition whitespace-nowrap"

@@ -31,6 +31,7 @@ import {
   validarHoras,
   type ErrosHoras,
 } from '@/lib/horas'
+import { competenciaValida } from '@/lib/repetir-mes'
 import type { NotaTemplate } from '@/app/api/templates/route'
 import type { Cliente, ClienteAutocomplete } from '@/lib/types-cliente'
 import type { RegimeTributario } from '@/lib/types'
@@ -209,7 +210,7 @@ export default function NovaNota() {
   // visual (campos de webhook/idempotência aparecendo brevemente pra MEI).
   const [empresaTipo, setEmpresaTipo] = useState<'MEI' | 'ME' | 'EPP' | null>(null)
   const [empresaRegime, setEmpresaRegime] = useState<RegimeTributario | null>(null)
-  const [planoNome, setPlanoNome] = useState<string>('Trial')
+  const [planoNome, setPlanoNome] = useState<string | null>('Trial')
   const empresaResolved = empresaTipo !== null
   const isMei = empresaTipo === 'MEI'
   const isSimplesNacional = isMei || empresaRegime === 'SIMPLES_NACIONAL'
@@ -258,12 +259,12 @@ export default function NovaNota() {
         if (r.status === 409) setFaltaEscolherEmpresa(true)
         return r.ok ? r.json() : null
       })
-      .then((d: { id?: string; cnpj?: string | null; razao_social?: string | null; tipo?: 'MEI' | 'ME' | 'EPP'; regime_tributario?: RegimeTributario; plano?: string; regime_apuracao_sn?: 1 | 2 | 3 } | null) => {
+      .then((d: { id?: string; cnpj?: string | null; razao_social?: string | null; tipo?: 'MEI' | 'ME' | 'EPP'; regime_tributario?: RegimeTributario; plano?: string | null; regime_apuracao_sn?: 1 | 2 | 3 } | null) => {
         if (d?.id) setEmpresaId(d.id)
         if (d?.razao_social && d.cnpj) setPrestador({ nome: d.razao_social, cnpj: d.cnpj })
         if (d?.tipo) setEmpresaTipo(d.tipo)
         if (d?.regime_tributario) setEmpresaRegime(d.regime_tributario)
-        if (d?.plano) setPlanoNome(d.plano)
+        setPlanoNome(d?.plano ?? null) // null: não deu para conferir (#311)
         if (d?.regime_apuracao_sn) setRegApSN(d.regime_apuracao_sn)
         // MEI/SN no padrão: alíquota não é usada — limpa pra evitar confusão.
         // Acima do sublimite (apuração 2/3) a alíquota do município é exigida.
@@ -271,7 +272,7 @@ export default function NovaNota() {
           setAliquotaIss('0')
         }
       })
-      .catch(() => {/* silent — UI segue como LP padrão */})
+      .catch(() => setPlanoNome(null)) // UI segue como LP padrão
   }, [])
 
   // #336 — nos três carregamentos abaixo, sair da tela cancela o pedido. Sem isso,
@@ -314,15 +315,18 @@ export default function NovaNota() {
         if (saida.signal.aborted || !esperandoRef.current.includes('de')) return
         if (!r?.servico || !r.tomador) return concluir(['de'], false)
         if (r.servico.codigo_nbs) setCodigoNbs(r.servico.codigo_nbs)
+        // A Virada do mês manda o mês da nota nova; sem ele, vale o da copiada.
+        const pedida = searchParams.get('competencia')
+        const competenciaNova = competenciaValida(pedida) ? pedida : r.competencia
         // #308: no modo horas, o valor continua sendo horas × valor da hora
         // e o trecho padrão é mantido na descrição copiada.
         aplicarServicoBase(
           r.servico.discriminacao || horasRef.current.discriminacao,
           r.servico.valor != null ? String(r.servico.valor) : null,
-          r.competencia || horasRef.current.competencia,
+          competenciaNova || horasRef.current.competencia,
         )
         if (r.servico.aliquota_iss != null && r.servico.aliquota_iss > 0) setAliquotaIss(String(r.servico.aliquota_iss))
-        if (r.competencia) setCompetencia(r.competencia)
+        if (competenciaNova) setCompetencia(competenciaNova)
         setTipoPessoa(r.tomador.tipo)
         if (r.tomador.documento) {
           setDocumento(r.tomador.tipo === 'PJ' ? maskCNPJ(r.tomador.documento) : maskCPF(r.tomador.documento))
@@ -1093,10 +1097,17 @@ export default function NovaNota() {
           <h2 className="font-display font-bold text-lg">2. Dados do Tomador</h2>
 
           {/* Cliente combobox — autocomplete a partir do Starter */}
-          <ClienteCombobox
-            onSelect={aplicarCliente}
-            locked={!podeUsarClientes}
-          />
+          {planoNome === null ? (
+            <p className="text-sm text-text-2">
+              Não deu para conferir o seu plano agora, e a busca de clientes ficou de fora.
+              Preencha os dados do tomador abaixo.
+            </p>
+          ) : (
+            <ClienteCombobox
+              onSelect={aplicarCliente}
+              locked={!podeUsarClientes}
+            />
+          )}
 
           {/* PF / PJ toggle */}
           <div>

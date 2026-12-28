@@ -60,6 +60,15 @@ describe('empresa da nota', () => {
     expect(enviados[0].empresa_id).toBe(EMPRESA.id)
   })
 
+  it('plano não conferido: não oferece upgrade, avisa e a emissão segue (#311)', async () => {
+    empresaMe = () => Response.json({ ...EMPRESA, plano: null })
+    render(<NovaNota />)
+    expect(await screen.findByText(/Não deu para conferir o seu plano agora/)).toBeTruthy()
+    expect(document.querySelector('a[href^="/billing"]')).toBeNull()
+    await emitir()
+    expect(enviados[0].empresa_id).toBe(EMPRESA.id)
+  })
+
   it('sem empresa escolhida: pede a escolha antes de preencher', async () => {
     empresaMe = () => Response.json({ error: 'EMPRESA_NAO_SELECIONADA' }, { status: 409 })
     render(<NovaNota />)

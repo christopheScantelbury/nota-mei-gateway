@@ -60,10 +60,11 @@ function getVisibleItems(empresaTipo: EmpresaTipo): NavItem[] {
 
 /**
  * Retorna true se o item da nav é acessível no tier atual. Itens sem
- * `minTier` (nav básica) sempre acessíveis.
+ * `minTier` (nav básica) sempre acessíveis. Sem saber o plano (null), o menu não
+ * oferece upgrade: a própria página confere e avisa.
  */
-function itemAccessible(item: NavItem, planTier: PlanTier): boolean {
-  if (!item.minTier) return true
+function itemAccessible(item: NavItem, planTier: PlanTier | null): boolean {
+  if (!item.minTier || !planTier) return true
   if (item.minTier === 'pro') return features.canUseAPI(planTier)
   if (item.minTier === 'starter') return features.canUseClientes(planTier)
   return true
@@ -136,7 +137,7 @@ function NavContent({
   isAdmin: boolean
   tipoUsuario?: 'mei' | 'gateway'
   empresaTipo?: EmpresaTipo
-  planTier?: PlanTier
+  planTier?: PlanTier | null
   empresaAtiva?: SwitcherEmpresa
   todasEmpresas?: SwitcherEmpresa[]
   onNavClick?: () => void
@@ -281,8 +282,8 @@ export default function Sidebar({
   isAdmin?: boolean
   tipoUsuario?: 'mei' | 'gateway'
   empresaTipo?: EmpresaTipo
-  /** Tier do plano ativo. Trial esconde API Keys/Webhooks/Templates/etc. */
-  planTier?: PlanTier
+  /** Tier do plano ativo. Trial esconde API Keys/Webhooks/Templates/etc. null: não deu para conferir. */
+  planTier?: PlanTier | null
   empresaAtiva?: SwitcherEmpresa
   todasEmpresas?: SwitcherEmpresa[]
   notificationBell?: React.ReactNode

@@ -160,6 +160,23 @@ describe('#308 — nova nota calculada por horas', () => {
     expect(enviados[0].body.competencia).toBe('2026-11')
   })
 
+  it.each([
+    ['2026-12', '2026-12'],
+    ['12/2026', '2026-11'], // formato errado: fica o mês da nota copiada
+  ])('nota copiada pela Virada do mês (competencia=%s) sai em %s', async (pedida, esperada) => {
+    params = new URLSearchParams({ de: 'nota-anterior', competencia: pedida })
+    rotas['/api/nfse/nota-anterior/rascunho'] = () => json({
+      servico: { codigo_nbs: '01.01.01.10', discriminacao: 'Suporte mensal', valor: 999, aliquota_iss: null },
+      tomador: TOMADOR, competencia: '2026-11', iss_retido: null, completo: true,
+    })
+    const user = userEvent.setup()
+    render(<NovaNota />)
+    await waitFor(() => expect(descricao().value).toBe('Suporte mensal'))
+    await user.click(screen.getByRole('button', { name: 'Emitir nota' }))
+    await waitFor(() => expect(enviados).toHaveLength(1))
+    expect(enviados[0].body.competencia).toBe(esperada)
+  })
+
   it('trecho editado: não acrescenta outro, avisa e reaplica sem apagar o texto livre', async () => {
     const user = userEvent.setup()
     render(<NovaNota />)
@@ -197,7 +214,10 @@ describe('#308 — nova nota calculada por horas', () => {
     await user.click(screen.getByRole('radio', { name: 'Calcular por horas' }))
     await user.type(screen.getByPlaceholderText('00.000.000/0000-00'), TOMADOR.documento)
     await waitFor(() => expect(screen.getByText('Último valor usado para este tomador.')).toBeTruthy())
-    expect((screen.getByLabelText('Valor da hora') as HTMLInputElement).value).toBe('150,00')
+    // O aviso aparece um render antes do campo: o MoneyInput copia o valor novo
+    // do pai num efeito, então no instante em que o texto surge o campo ainda
+    // está vazio (#373). O valor também espera, como os outros testes do arquivo.
+    await waitFor(() => expect((screen.getByLabelText('Valor da hora') as HTMLInputElement).value).toBe('150,00'))
   })
 
   // Formulário completo via nota copiada (?de=), já com o modo horas ligado

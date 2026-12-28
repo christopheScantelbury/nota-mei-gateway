@@ -31,7 +31,7 @@ const TIERS: Tier[] = [
     features: [
       'Ambiente de homologação ilimitado',
       'Mesma API e webhooks da produção',
-      'SDKs Node, Python e PHP',
+      'Especificação OpenAPI 3.1 pública',
       'Sem cartão · sem expiração',
     ],
     cta: 'Testar agora',

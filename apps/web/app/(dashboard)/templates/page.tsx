@@ -1,6 +1,9 @@
 import Link from 'next/link'
 import { redirect } from 'next/navigation'
 import { createClient } from '@/lib/supabase/server'
+import { empresaDaTela } from '@/lib/empresa-da-tela'
+import { planoDaEmpresa } from '@/lib/plano-da-empresa'
+import PlanoIndisponivel from '@/components/dashboard/PlanoIndisponivel'
 import type { Metadata } from 'next'
 import TemplatesList from './TemplatesList'
 import type { NotaTemplate } from '@/app/api/templates/route'
@@ -56,16 +59,12 @@ export default async function TemplatesPage() {
   } = await supabase.auth.getUser()
   if (!user) redirect('/login')
 
-  // Get current plan and templates in parallel
-  const competencia = new Date().toISOString().slice(0, 7) // AAAA-MM
+  const empresa = await empresaDaTela(supabase, user.id)
 
+  // Get current plan and templates in parallel
   // RLS enforces isolation for both MEI and ME/EPP — no explicit user filter needed
-  const [emissaoResult, templatesResult] = await Promise.all([
-    supabase
-      .from('emissoes_mensais')
-      .select('planos(nome)')
-      .eq('competencia', competencia)
-      .maybeSingle<{ planos: { nome: string } | null }>(),
+  const [plano, templatesResult] = await Promise.all([
+    planoDaEmpresa(supabase, { id: empresa.id, userId: user.id }),
 
     supabase
       .from('nota_templates')
@@ -75,13 +74,13 @@ export default async function TemplatesPage() {
       .returns<NotaTemplate[]>(),
   ])
 
-  const planoNome = emissaoResult.data?.planos?.nome ?? 'Trial'
+  if (!plano) return <PlanoIndisponivel />
 
   // hasFeature('templates') reconhece os 10 nomes do catálogo novo (MEI Plus,
   // MEI Premium, ME Pro, ME Business) e os legacy. Sem ele, "MEI Premium"
   // caía no fallback Trial e bloqueava mesmo no plano top.
-  if (!hasFeature(planoNome, 'templates')) {
-    return <PlanGuard currentPlan={planoNome} />
+  if (!hasFeature(plano.nome, 'templates')) {
+    return <PlanGuard currentPlan={plano.nome} />
   }
 
   const templates = templatesResult.data ?? []

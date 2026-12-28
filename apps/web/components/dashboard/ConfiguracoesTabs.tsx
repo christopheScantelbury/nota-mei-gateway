@@ -5,6 +5,7 @@ import { useState, useEffect } from 'react'
 import { formatCNPJ } from '@/lib/format'
 import { Button } from '@/components/ui/Button'
 import { features, type PlanTier } from '@/lib/plan-tier'
+import PlanoIndisponivel from '@/components/dashboard/PlanoIndisponivel'
 
 // ── Types ─────────────────────────────────────────────────────────────────────
 type Aba = 'perfil' | 'certificado' | 'api-keys' | 'webhook'
@@ -42,8 +43,8 @@ interface Props {
   mei: MEIData
   apiKeys: APIKey[]
   empresaTipo?: 'MEI' | 'ME' | 'EPP'
-  /** Plan tier — trial/starter esconde abas API Keys + Webhook (feature Pro+). */
-  planTier?: PlanTier
+  /** Plan tier — trial/starter esconde abas API Keys + Webhook (feature Pro+). null: não deu para conferir. */
+  planTier?: PlanTier | null
 }
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
@@ -589,7 +590,7 @@ export default function ConfiguracoesTabs({ mei, apiKeys, empresaTipo, planTier 
   // "locked" e clique leva pra /billing pra ver o que tá perdendo
   // (estratégia de gancho de upgrade — user pediu 2026-06-05).
   const isMei = !empresaTipo || empresaTipo === 'MEI'
-  const apiUnlocked = !isMei && features.canUseAPI(planTier)
+  const apiUnlocked = !isMei && !!planTier && features.canUseAPI(planTier)
   const ABAS = ALL_ABAS.filter(a => !a.apiOnly || !isMei)
 
   // If MEI navigates directly to ?aba=api-keys via URL, fall back to perfil
@@ -600,7 +601,7 @@ export default function ConfiguracoesTabs({ mei, apiKeys, empresaTipo, planTier 
   }
 
   function isAbaLocked(value: Aba): boolean {
-    if (value === 'api-keys' || value === 'webhook') return !apiUnlocked
+    if (value === 'api-keys' || value === 'webhook') return !!planTier && !apiUnlocked
     return false
   }
 
@@ -645,9 +646,11 @@ export default function ConfiguracoesTabs({ mei, apiKeys, empresaTipo, planTier 
       {aba === 'certificado' && <CertificadoTab mei={mei} />}
       {aba === 'api-keys'    && !isMei && (apiUnlocked
         ? <APIKeysTab initialKeys={apiKeys} />
+        : !planTier ? <PlanoIndisponivel className="max-w-2xl" />
         : <PaywallPanel feature="Chaves de API" tierRequired="Pro" />)}
       {aba === 'webhook'     && !isMei && (apiUnlocked
         ? <WebhookTab />
+        : !planTier ? <PlanoIndisponivel className="max-w-2xl" />
         : <PaywallPanel feature="Notificações automáticas" tierRequired="Pro" />)}
     </div>
   )

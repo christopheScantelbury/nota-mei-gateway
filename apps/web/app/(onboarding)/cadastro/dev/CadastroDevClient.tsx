@@ -4,6 +4,7 @@ import { useState, FormEvent } from 'react'
 import Link from 'next/link'
 import { Button } from '@/components/ui/Button'
 import { Input } from '@/components/ui/Input'
+import { getAttribution } from '@/lib/analytics/attribution'
 
 interface SuccessState {
   userId: string
@@ -48,6 +49,8 @@ export default function CadastroDevClient() {
           nome: nome.trim(),
           email: email.trim().toLowerCase(),
           empresa_trabalha: empresaTrabalha.trim() || undefined,
+          // Origem do cadastro (gclid/utm_*), como no /cadastro/me.
+          atribuicao: getAttribution() ?? undefined,
         }),
       })
 

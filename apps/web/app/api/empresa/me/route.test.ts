@@ -5,15 +5,18 @@ import { describe, it, expect, vi, beforeEach } from 'vitest'
 type Linha = Record<string, unknown>
 let db: Record<string, Linha[]> = {}
 let usuario: { id: string } | null = null
+let planoForaDoAr = false
 
-function consulta(linhas: Linha[]) {
-  let rs = [...linhas]
+function consulta(tabela: string) {
+  let rs = [...(db[tabela] ?? [])]
   const q = {
     select: () => q,
     eq: (col: string, val: unknown) => { rs = rs.filter(l => l[col] === val); return q },
     order: () => q,
     returns: () => q,
-    maybeSingle: async () => (rs.length > 1
+    maybeSingle: async () => (tabela === 'emissoes_mensais' && planoForaDoAr
+      ? { data: null, error: { code: '57014', message: 'detalhe do banco' } }
+      : rs.length > 1
       ? { data: null, error: { code: 'PGRST116', message: 'várias linhas' } }
       : { data: rs[0] ?? null, error: null }),
     then: (ok: (r: { data: Linha[]; count: number; error: null }) => unknown) =>
@@ -25,7 +28,7 @@ function consulta(linhas: Linha[]) {
 vi.mock('@/lib/supabase/server', () => ({
   createClient: () => ({
     auth: { getUser: async () => ({ data: { user: usuario } }) },
-    from: (tabela: string) => consulta(db[tabela] ?? []),
+    from: consulta,
   }),
 }))
 
@@ -37,6 +40,7 @@ const EMP_ME = { id: 'e-me', user_id: USER, cnpj: '11444777000161', razao_social
 
 beforeEach(() => {
   usuario = { id: USER }
+  planoForaDoAr = false
   db = { empresas: [], user_preferences: [], meis: [], emissoes_mensais: [] }
 })
 
@@ -76,6 +80,37 @@ describe('GET /api/empresa/me', () => {
     const res = await GET()
     expect(res.status).toBe(200)
     expect((await res.json()).id).toBe(USER)
+  })
+
+  describe('plano (#311)', () => {
+    const competencia = new Date().toISOString().slice(0, 7)
+    const uso = (empresa_id: string, nome: string, mei_id: string | null = null): Linha =>
+      ({ empresa_id, mei_id, competencia, planos: { nome, emissoes_limite: 10 } })
+    const plano = async () => (await (await GET()).json()).plano
+
+    it('duas empresas com registro no mês: é o da ativa e acompanha a troca', async () => {
+      db.empresas = [EMP_MEI, EMP_ME]
+      db.emissoes_mensais = [uso('e-mei', 'Trial MEI', USER), uso('e-me', 'ME Pro')]
+      db.user_preferences = [{ user_id: USER, empresa_id: 'e-me' }]
+      expect(await plano()).toBe('ME Pro')
+      db.user_preferences = [{ user_id: USER, empresa_id: 'e-mei' }]
+      expect(await plano()).toBe('Trial MEI')
+    })
+
+    it('consulta falha: devolve null, não Trial, e registra só o código', async () => {
+      const log = vi.spyOn(console, 'error').mockImplementation(() => {})
+      db.empresas = [EMP_ME]
+      planoForaDoAr = true
+      expect(await plano()).toBeNull()
+      expect(log.mock.calls).toEqual([['[plano] falha ao consultar o plano do mês', { code: '57014' }]])
+      log.mockRestore()
+    })
+
+    it('MEI antigo, sem linha em empresas: lê pela coluna mei_id', async () => {
+      db.meis = [{ id: USER, cnpj: '11222333000181', razao_social: 'Legado' }]
+      db.emissoes_mensais = [uso('e-x', 'ME Pro'), uso('e-y', 'MEI Plus', USER)]
+      expect(await plano()).toBe('MEI Plus')
+    })
   })
 
   it('sem login: 401', async () => {

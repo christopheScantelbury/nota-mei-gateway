@@ -2,6 +2,9 @@ export const metadata = { title: 'Webhooks' }
 
 import { redirect } from 'next/navigation'
 import { createClient } from '@/lib/supabase/server'
+import { empresaDaTela } from '@/lib/empresa-da-tela'
+import { planoDaEmpresa } from '@/lib/plano-da-empresa'
+import PlanoIndisponivel from '@/components/dashboard/PlanoIndisponivel'
 import WebhooksConfig from '@/components/dashboard/WebhooksConfig'
 import PlanGate from '@/components/dashboard/PlanGate'
 
@@ -22,6 +25,8 @@ export default async function WebhooksPage() {
   const { data: { user } } = await supabase.auth.getUser()
   if (!user) redirect('/login')
 
+  const empresa = await empresaDaTela(supabase, user.id)
+
   // Webhooks são feature de integração (produto Gateway/ME). MEI usa o
   // dashboard sem integração externa — bloqueia acesso direto via URL.
   //
@@ -30,19 +35,15 @@ export default async function WebhooksPage() {
   // serve como fallback confiável pra MEI legacy.
   const [{ data: meiRow }, { data: empresaRow }] = await Promise.all([
     supabase.from('meis').select('id').eq('id', user.id).maybeSingle<{ id: string }>(),
-    supabase.from('empresas').select('tipo').eq('user_id', user.id).maybeSingle<{ tipo: 'MEI' | 'ME' | 'EPP' }>(),
+    supabase.from('empresas').select('tipo').eq('user_id', user.id).eq('id', empresa.id ?? user.id).maybeSingle<{ tipo: 'MEI' | 'ME' | 'EPP' }>(),
   ])
-  if (meiRow || empresaRow?.tipo === 'MEI') redirect('/home')
+  // Com várias empresas, vale o tipo da ativa: ter um MEI na conta não fecha a
+  // tela da ME (#311).
+  const variasEmpresas = empresa.nome !== null
+  if ((meiRow && !variasEmpresas) || empresaRow?.tipo === 'MEI') redirect('/home')
 
-  // Fetch plan info for gate — RLS enforces isolation for both MEI and ME/EPP
-  const { data: usage } = await supabase
-    .from('emissoes_mensais')
-    .select('planos(nome)')
-    .order('created_at', { ascending: false })
-    .limit(1)
-    .maybeSingle<{ planos: { nome: string } | null }>()
-
-  const planName = usage?.planos?.nome ?? 'Trial'
+  const plano = await planoDaEmpresa(supabase, { id: empresa.id, userId: user.id }, { maisRecente: true })
+  if (!plano) return <PlanoIndisponivel />
 
   const { data: rows } = await supabase
     .from('notas_fiscais')
@@ -54,7 +55,7 @@ export default async function WebhooksPage() {
 
   return (
     <PlanGate
-      planName={planName}
+      planName={plano.nome}
       feature="webhooks"
       icon="🔗"
       title="Webhooks disponíveis a partir do Starter"

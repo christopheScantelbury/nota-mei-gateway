@@ -1,6 +1,7 @@
 import { NextResponse, type NextRequest } from 'next/server'
 import { createClient } from '@supabase/supabase-js'
 import { randomBytes, createHash } from 'crypto'
+import { limparAtribuicao } from '@/lib/analytics/atribuicao-dev'
 
 // POST /api/auth/register-dev
 //
@@ -11,11 +12,12 @@ import { randomBytes, createHash } from 'crypto'
 //
 // Cria:
 // 1. auth.users com user_metadata.is_dev_account=true + nome + empresa
+//    e app_metadata.atribuicao com a campanha de origem, se houver
 // 2. api_key sk_test_ vinculada ao user_id (sandbox only)
 // 3. Magic link enviado por e-mail pra primeiro login (sem senha)
 //
 // Body:
-//   { nome: string, email: string, empresa_trabalha?: string }
+//   { nome: string, email: string, empresa_trabalha?: string, atribuicao?: {...} }
 //
 // Response:
 //   { user_id, api_key (sk_test_), email_otp_pending: true }
@@ -24,6 +26,7 @@ interface RegisterDevBody {
   nome?: string
   email?: string
   empresa_trabalha?: string
+  atribuicao?: unknown
 }
 
 function service() {
@@ -63,6 +66,7 @@ export async function POST(req: NextRequest) {
   }
 
   const sb = service()
+  const atribuicao = limparAtribuicao(body.atribuicao)
 
   // ── 1. Cria auth.user com email_confirm=true (sem senha — só OTP) ────────
   // Não mandar `password`: a senha temporária em hex (só minúsculas+dígitos)
@@ -78,6 +82,7 @@ export async function POST(req: NextRequest) {
       empresa_trabalha: empresaTrabalha || null,
       tipo_usuario: 'gateway',
     },
+    ...(atribuicao ? { app_metadata: { atribuicao } } : {}),
   })
 
   if (createErr) {

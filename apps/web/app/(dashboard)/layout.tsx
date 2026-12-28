@@ -2,7 +2,7 @@ import type { Metadata } from 'next'
 import { redirect } from 'next/navigation'
 import { createClient } from '@/lib/supabase/server'
 import Sidebar from '@/components/dashboard/Sidebar'
-import { resolvePlanTier } from '@/lib/plan-tier'
+import { planoDaEmpresa } from '@/lib/plano-da-empresa'
 import NotificationBell from '@/components/dashboard/NotificationBell'
 import SupportChat from '@/components/dashboard/SupportChat'
 import { getAdminContext } from '@/lib/admin/permissions'
@@ -113,14 +113,7 @@ export default async function DashboardLayout({
     }
 
     // Resolve plan tier pra plan-gating (sidebar nav, etc).
-    const competencia = `${new Date().getUTCFullYear()}-${String(new Date().getUTCMonth() + 1).padStart(2, '0')}`
-    const { data: planoData } = await supabase
-      .from('emissoes_mensais')
-      .select('planos(nome)')
-      .eq('empresa_id', empresaAtiva.id)
-      .eq('competencia', competencia)
-      .maybeSingle<{ planos: { nome: string } | null }>()
-    const planTier = resolvePlanTier(planoData?.planos?.nome)
+    const plano = await planoDaEmpresa(supabase, { id: empresaAtiva.id, userId: user.id })
 
     return (
       <div className="min-h-screen bg-navy-900 text-text-1 font-body lg:flex">
@@ -128,7 +121,7 @@ export default async function DashboardLayout({
           razaoSocial={empresaAtiva.razao_social}
           isAdmin={isAdmin}
           empresaTipo={empresaAtiva.tipo}
-          planTier={planTier}
+          planTier={plano ? plano.tier : null}
           empresaAtiva={{
             id: empresaAtiva.id,
             tipo: empresaAtiva.tipo,

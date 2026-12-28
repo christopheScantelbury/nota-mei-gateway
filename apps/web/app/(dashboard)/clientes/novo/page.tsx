@@ -4,6 +4,8 @@ import Link from 'next/link'
 import { redirect } from 'next/navigation'
 import { createClient } from '@/lib/supabase/server'
 import { empresaDaTela } from '@/lib/empresa-da-tela'
+import { planoDaEmpresa } from '@/lib/plano-da-empresa'
+import PlanoIndisponivel from '@/components/dashboard/PlanoIndisponivel'
 import PlanGate from '@/components/dashboard/PlanGate'
 import ClienteForm from '@/components/dashboard/ClienteForm'
 
@@ -13,19 +15,12 @@ export default async function NovoClientePage() {
   if (!user) redirect('/login')
 
   const empresa = await empresaDaTela(supabase, user.id)
-
-  const competencia = new Date().toISOString().slice(0, 7)
-  const { data: emissao } = await supabase
-    .from('emissoes_mensais')
-    .select('planos(nome)')
-    .eq('competencia', competencia)
-    .maybeSingle<{ planos: { nome: string } | null }>()
-
-  const planName = emissao?.planos?.nome ?? 'Trial'
+  const plano = await planoDaEmpresa(supabase, { id: empresa.id, userId: user.id })
+  if (!plano) return <PlanoIndisponivel />
 
   return (
     <PlanGate
-      planName={planName}
+      planName={plano.nome}
       feature="clientesCrud"
       icon="✏️"
       title="Criar cliente manualmente é uma feature Pro"

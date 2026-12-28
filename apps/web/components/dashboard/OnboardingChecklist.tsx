@@ -18,8 +18,8 @@ interface Props {
   /** Inscrição Municipal cadastrada. Obrigatória pra ME/EPP; ignorada pra MEI. */
   hasInscricaoMunicipal?: boolean
   empresaTipo?: 'MEI' | 'ME' | 'EPP'
-  /** Plan tier — usado pra esconder step "API Key criada" em trial/starter. */
-  planTier?: PlanTier
+  /** Plan tier — usado pra esconder step "API Key criada" em trial/starter. null: não deu para conferir. */
+  planTier?: PlanTier | null
 }
 
 export default function OnboardingChecklist({
@@ -97,8 +97,9 @@ export default function OnboardingChecklist({
   })
 
   // Step apikey em tier < Pro: redireciona pra /billing em vez de
-  // /configuracoes?aba=api-keys (que mostra paywall).
-  const apiAccessible = features.canUseAPI(planTier)
+  // /configuracoes?aba=api-keys (que mostra paywall). Sem saber o plano (null),
+  // não oferece upgrade.
+  const apiAccessible = !planTier || features.canUseAPI(planTier)
 
   const allDone = steps.every(s => s.done)
   const doneCount = steps.filter(s => s.done).length

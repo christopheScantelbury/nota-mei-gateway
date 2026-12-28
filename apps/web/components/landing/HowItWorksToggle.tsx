@@ -7,7 +7,7 @@ import { useState } from 'react'
 const stepsMEI = [
   { step: '01', title: 'Cadastre seu CNPJ',  desc: 'Informe seu CNPJ e envie o certificado digital A1 uma única vez. Em segundos sua conta está pronta.' },
   { step: '02', title: 'Preencha os dados',  desc: 'Nome do cliente, serviço prestado e valor. Simples assim — sem XML, sem burocracia.' },
-  { step: '03', title: 'Nota emitida',       desc: 'PDF e XML da NFS-e chegam no seu e-mail e no do tomador em segundos.' },
+  { step: '03', title: 'Nota emitida',       desc: 'Seu cliente recebe por e-mail o link oficial da nota. O PDF e o XML ficam no seu painel.' },
 ]
 
 const stepsME = [
@@ -24,7 +24,7 @@ const stepsME = [
   {
     step: '03',
     title: 'Conformidade automática',
-    desc: 'Cálculo de ISS, retenções, alíquotas e regimes tributários — tudo automático conforme o município. PDF e XML chegam por e-mail e ficam disponíveis no painel por 11 anos (Ajuste SINIEF 2/2025).',
+    desc: 'Cálculo de ISS, retenções, alíquotas e regimes tributários — tudo automático conforme o município. PDF e XML ficam disponíveis no painel por 11 anos (Ajuste SINIEF 2/2025).',
   },
 ]
 
