@@ -7,6 +7,7 @@ import { empresaDaTela } from '@/lib/empresa-da-tela'
 import { historicoDaEmpresa, planoDaEmpresa } from '@/lib/plano-da-empresa'
 import PlanoIndisponivel from '@/components/dashboard/PlanoIndisponivel'
 import UsageChart from '@/components/dashboard/UsageChart'
+import AvisoDoPortal from '@/components/dashboard/AvisoDoPortal'
 import InvoiceList from '@/components/dashboard/InvoiceList'
 import CheckoutModal from '@/components/dashboard/CheckoutModal'
 import { formatBRL } from '@/lib/format'
@@ -111,6 +112,8 @@ export default async function BillingPage() {
       <p className="text-text-2 text-sm mb-8">
         Competência atual: <span className="text-text-1 font-medium">{competencia}</span>
       </p>
+
+      <AvisoDoPortal />
 
       {/* Usage card */}
       <div className="rounded-xl border border-navy-600 bg-navy-700 p-6 mb-6">
