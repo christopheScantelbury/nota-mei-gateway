@@ -7,6 +7,8 @@ import { hasFeature } from '@/lib/plans'
 import { formatBRL, formatCNPJ, formatCPF } from '@/lib/format'
 import { Button } from '@/components/ui/Button'
 import { Select } from '@/components/ui/Select'
+import FraseDaEmpresa from '@/components/dashboard/FraseDaEmpresa'
+import type { EmpresaDaTela } from '@/lib/empresa-da-tela'
 import type { Cliente } from '@/lib/types-cliente'
 
 function formatDocumento(c: Pick<Cliente, 'tipo' | 'documento'>): string {
@@ -19,6 +21,8 @@ function formatDate(iso: string | null): string {
 }
 
 interface Props {
+  /** de quem são os clientes da lista */
+  empresa:        EmpresaDaTela
   initial:        Cliente[]
   total:          number
   planName:       string
@@ -29,6 +33,7 @@ interface Props {
 }
 
 export default function ClientesList({
+  empresa,
   initial,
   total,
   planName,
@@ -68,6 +73,7 @@ export default function ClientesList({
           <p className="text-text-2 mt-1 text-sm">
             {total} cliente{total !== 1 ? 's' : ''} {arq ? 'arquivado' : 'ativo'}{total !== 1 ? 's' : ''}
           </p>
+          <FraseDaEmpresa empresa={empresa} className="mt-1">Clientes de</FraseDaEmpresa>
         </div>
         {canCrud && (
           <Link

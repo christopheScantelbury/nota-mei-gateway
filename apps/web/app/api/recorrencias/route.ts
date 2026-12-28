@@ -1,6 +1,6 @@
 import { NextResponse, type NextRequest } from 'next/server'
 import { createClient } from '@/lib/supabase/server'
-import { empresaDoCadastro, responderRecusa } from '@/lib/empresa-da-acao'
+import { empresaDaLista, empresaDoCadastro, responderRecusa } from '@/lib/empresa-da-acao'
 import type { RecorrenciaRow } from '@/lib/types-recorrencia'
 
 interface RecorrenciaInput {
@@ -34,17 +34,22 @@ function validate(body: Partial<RecorrenciaInput>): string | null {
   return null
 }
 
-// GET /api/recorrencias — lista automações da empresa ativa
-export async function GET() {
+// GET /api/recorrencias?empresa_id= — automações da empresa da tela; sem ela, da
+// ativa (#372). As antigas, sem empresa gravada, são da conta toda e vêm em todas.
+export async function GET(request: NextRequest) {
   const supabase = await createClient()
   const { data: { session } } = await supabase.auth.getSession()
   if (!session) return NextResponse.json({ error: 'UNAUTHORIZED' }, { status: 401 })
 
-  const { data, error } = await supabase
+  const escolha = await empresaDaLista(supabase, session.user.id, new URL(request.url).searchParams.get('empresa_id'))
+  if ('recusa' in escolha) return responderRecusa(escolha.recusa)
+
+  let query = supabase
     .from('nota_recorrencias')
     .select('*')
     .order('created_at', { ascending: false })
-    .returns<RecorrenciaRow[]>()
+  if (escolha.empresaId) query = query.or(`empresa_id.eq.${escolha.empresaId},empresa_id.is.null`)
+  const { data, error } = await query.returns<RecorrenciaRow[]>()
 
   if (error) {
     console.error('[recorrencias GET]', error)

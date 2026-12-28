@@ -60,6 +60,14 @@ describe('empresa da nota', () => {
     expect(enviados[0].empresa_id).toBe(EMPRESA.id)
   })
 
+  it('a busca de cliente traz os da empresa mostrada (#372)', async () => {
+    render(<NovaNota />)
+    await waitFor(() => {
+      const buscas = vi.mocked(global.fetch).mock.calls.map(c => String(c[0])).filter(u => u.startsWith('/api/clientes/autocomplete'))
+      expect(buscas.at(-1)).toContain(`empresa_id=${EMPRESA.id}`)
+    })
+  })
+
   it('plano não conferido: não oferece upgrade, avisa e a emissão segue (#311)', async () => {
     empresaMe = () => Response.json({ ...EMPRESA, plano: null })
     render(<NovaNota />)

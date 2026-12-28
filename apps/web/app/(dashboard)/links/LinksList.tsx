@@ -85,6 +85,7 @@ export default function LinksList({ initial, empresa }: Props) {
           <p className="text-text-2 text-sm mt-1">
             Salve no celular e emita notas sem precisar abrir o sistema.
           </p>
+          <FraseDaEmpresa empresa={empresa} className="mt-1">Links de</FraseDaEmpresa>
         </div>
         <Button variant="primary" size="sm" onClick={() => setCreating(true)}>
           + Novo link
@@ -243,7 +244,7 @@ function CreateLinkModal({
   useEffect(() => {
     Promise.all([
       fetch('/api/templates').then(r => r.ok ? r.json() : { templates: [] }),
-      fetch('/api/recorrencias').then(r => r.ok ? r.json() : { data: [] }),
+      fetch(`/api/recorrencias${empresa.id ? `?empresa_id=${empresa.id}` : ''}`).then(r => r.ok ? r.json() : { data: [] }),
     ]).then(([tplData, recData]) => {
       const tpls: SourceOption[] = (tplData.templates ?? []).map((t: { id: string; nome: string }) => ({
         value: `t:${t.id}`,

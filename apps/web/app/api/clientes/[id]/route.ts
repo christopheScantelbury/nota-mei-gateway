@@ -46,12 +46,6 @@ export async function PATCH(request: NextRequest, props: { params: Promise<{ id:
   let body: Partial<ClienteInput>
   try { body = await request.json() } catch { body = {} }
 
-  // Nunca permitir alterar empresa_id, id, ou agregados via PATCH
-  delete (body as Record<string, unknown>).empresa_id
-  delete (body as Record<string, unknown>).id
-  delete (body as Record<string, unknown>).total_emitido_brl
-  delete (body as Record<string, unknown>).total_notas
-
   const err = validateClienteInput(body)
   if (err) return NextResponse.json({ error: 'VALIDATION_ERROR', message: err }, { status: 422 })
 

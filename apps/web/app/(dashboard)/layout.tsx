@@ -132,7 +132,7 @@ export default async function DashboardLayout({
             tipo: e.tipo,
             razao_social: e.razao_social,
           }))}
-          notificationBell={<NotificationBell />}
+          notificationBell={<NotificationBell key={empresaAtiva.id} />}
         />
         {/* key: ao trocar de empresa, a tela aberta recomeça com os dados da
             nova. Sem isso o router.refresh() mantém o formulário com a anterior (#341). */}

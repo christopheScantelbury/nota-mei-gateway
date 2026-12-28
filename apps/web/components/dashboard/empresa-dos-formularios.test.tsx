@@ -7,6 +7,7 @@ const push = vi.hoisted(() => vi.fn())
 vi.mock('next/navigation', () => ({
   useRouter: () => ({ push, replace: vi.fn(), refresh: vi.fn(), back: vi.fn() }),
   usePathname: () => '/x',
+  useSearchParams: () => new URLSearchParams('aba=api-keys'),
 }))
 
 vi.mock('@/components/nota/NBSServicoPicker', () => ({
@@ -18,6 +19,9 @@ vi.mock('@/components/nota/NBSServicoPicker', () => ({
 import ClienteForm from './ClienteForm'
 import RecorrenciaModal from './RecorrenciaModal'
 import LinksList from '@/app/(dashboard)/links/LinksList'
+import TemplateModal from './TemplateModal'
+import APIKeysManager from './APIKeysManager'
+import ConfiguracoesTabs from './ConfiguracoesTabs'
 
 const EMPRESA = { id: 'e-b', nome: 'Exemplo B LTDA', cnpj: '11222333000181' }
 const SO_UMA = { id: 'e-b', nome: null, cnpj: null }
@@ -30,17 +34,25 @@ const AUTOMACAO = {
   enviar_email_tomador: false, email_tomador: null,
 }
 
+const buscas: string[] = []
+const automacoesPedidas: string[] = []
 const enviados: { rota: string; metodo: string; body: Record<string, unknown> }[] = []
 beforeEach(() => {
   enviados.length = 0
+  buscas.length = 0
+  automacoesPedidas.length = 0
   global.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const rota = String(input)
     if (init?.method) {
       enviados.push({ rota, metodo: init.method, body: JSON.parse(String(init.body)) })
+      if (rota === '/api/keys') return Response.json({ key: 'sk_test_ficticia', prefix: 'sk_test_' }, { status: 201 })
       return Response.json({ id: 'novo', cliente: { id: 'novo' } }, { status: 201 })
     }
+    if (rota === '/api/empresa/me') return Response.json({ id: 'e-b', isMei: true, isSimplesNacional: true })
     if (rota === '/api/templates') return Response.json({ templates: [] })
-    if (rota === '/api/recorrencias') {
+    if (rota.startsWith('/api/clientes/autocomplete')) buscas.push(rota)
+    if (rota.startsWith('/api/recorrencias')) {
+      automacoesPedidas.push(rota)
       return Response.json({ data: [
         { id: 'r-a', nome: 'Automação da A', empresa_id: 'e-a' },
         { id: 'r-b', nome: 'Automação da B', empresa_id: 'e-b' },
@@ -107,6 +119,62 @@ describe('modal de automação', () => {
   })
 })
 
+describe('busca de cliente: traz os da empresa da tela (#372)', () => {
+  const buscaPor = async (id: string) => {
+    await waitFor(() => expect(buscas.length).toBeGreaterThan(0))
+    expect(new URLSearchParams(buscas.at(-1)!.split('?')[1]).get('empresa_id')).toBe(id)
+  }
+  const automacao = (existing: Record<string, unknown> | null) =>
+    render(<RecorrenciaModal empresa={EMPRESA} existing={existing as never} onClose={() => {}} onSaved={() => {}} />)
+
+  it('automação nova: os da empresa da tela', async () => {
+    automacao(null)
+    await buscaPor('e-b')
+  })
+
+  it('automação que já tem empresa: os dela', async () => {
+    automacao({ ...AUTOMACAO, empresa_id: 'e-a' })
+    await buscaPor('e-a')
+  })
+
+  it('automação antiga, da conta toda: os da empresa da tela', async () => {
+    automacao({ ...AUTOMACAO, empresa_id: null })
+    await buscaPor('e-b')
+  })
+
+  it('template: os da empresa que a tela carregou', async () => {
+    render(<TemplateModal open onClose={() => {}} onSaved={() => {}} />)
+    await waitFor(() => expect(buscas.at(-1)).toContain('empresa_id=e-b'))
+  })
+})
+
+describe('chave de API (#372)', () => {
+  const MEI = { id: 'e-b', cnpj: '', razao_social: '', email: '', municipio_ibge: '', cert_valid_until: null }
+  const TELAS = [
+    ['API Keys', (e: typeof EMPRESA | typeof SO_UMA) => <APIKeysManager initialKeys={[]} planName="ME Pro" maxKeys={10} empresa={e} />, /\+ /, 'Criar chave'],
+    ['Minha empresa', (e: typeof EMPRESA | typeof SO_UMA) => <ConfiguracoesTabs mei={MEI} apiKeys={[]} empresaTipo="ME" planTier="pro" empresa={e} />, /\+ Criar nova API Key/, 'Criar'],
+  ] as const
+
+  it.each(TELAS)('%s: diz de qual empresa é e manda o id dela', async (_n, tela, abrir, criar) => {
+    render(tela(EMPRESA))
+    expect(texto(/^Chaves de Exemplo B LTDA, CNPJ 11\.222\.333\/0001-81$/)).toHaveLength(1)
+    await userEvent.click(screen.getByRole('button', { name: abrir }))
+    expect(texto(/^A chave será de Exemplo B LTDA, CNPJ/)).toHaveLength(1)
+    await userEvent.click(screen.getByRole('button', { name: criar }))
+    await waitFor(() => expect(enviados).toHaveLength(1))
+    expect(enviados[0]).toMatchObject({ rota: '/api/keys', body: { empresa_id: 'e-b' } })
+  })
+
+  it.each(TELAS)('%s, uma empresa: manda o id, sem a frase', async (_n, tela, abrir, criar) => {
+    render(tela(SO_UMA))
+    await userEvent.click(screen.getByRole('button', { name: abrir }))
+    expect(screen.queryByText(/CNPJ 11\.222/)).toBeNull()
+    expect(screen.queryByText(/A chave será de/)).toBeNull()
+    await userEvent.click(screen.getByRole('button', { name: criar }))
+    await waitFor(() => expect(enviados[0]?.body.empresa_id).toBe('e-b'))
+  })
+})
+
 describe('modal de link', () => {
   it('diz a empresa, lista só as automações dela e manda o id dela', async () => {
     render(<LinksList initial={[]} empresa={EMPRESA} />)
@@ -116,6 +184,7 @@ describe('modal de link', () => {
     await waitFor(() => expect(screen.getByText('— Escolher —')).toBeTruthy())
     await userEvent.click(screen.getByText('— Escolher —'))
     expect(screen.queryByText(/Automação da A/)).toBeNull()
+    expect(automacoesPedidas).toEqual(['/api/recorrencias?empresa_id=e-b'])
     await userEvent.click(await screen.findByText(/Automação da B/))
     await userEvent.click(screen.getByRole('button', { name: 'Criar link' }))
     await waitFor(() => expect(enviados).toHaveLength(1))
