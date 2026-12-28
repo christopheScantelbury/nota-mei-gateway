@@ -90,6 +90,30 @@ export async function planoDaEmpresa(
   }
 }
 
+/**
+ * Última assinatura gravada para a empresa, de qualquer mês: a linha do mês novo pode
+ * ter nascido sem os dados dela. `assinatura` null: a empresa nunca assinou.
+ */
+export async function ultimaAssinatura(
+  supabase: SupabaseClient,
+  dono: Dono,
+): Promise<{ falhou: boolean; assinatura: { id: string; status: string | null } | null }> {
+  const { data, error } = await supabase
+    .from('emissoes_mensais')
+    .select('stripe_subscription_id, stripe_subscription_status')
+    .eq(...colunaDoDono(dono))
+    .neq('stripe_subscription_id', '')
+    .order('competencia', { ascending: false })
+    .limit(1)
+    .maybeSingle<{ stripe_subscription_id: string; stripe_subscription_status: string | null }>()
+
+  if (error) registrarFalha('a assinatura', error)
+  return {
+    falhou: !!error,
+    assinatura: data && { id: data.stripe_subscription_id, status: data.stripe_subscription_status },
+  }
+}
+
 /** Uso da empresa nos meses pedidos, do mais novo para o mais antigo. null: a consulta falhou. */
 export async function historicoDaEmpresa(
   supabase: SupabaseClient,

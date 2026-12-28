@@ -26,6 +26,7 @@ function consulta(tabela: string) {
   const q = {
     select: () => q,
     eq: (col: string, val: unknown) => { rs = rs.filter(l => l[col] === val); return q },
+    neq: (col: string, val: unknown) => { rs = rs.filter(l => l[col] != null && l[col] !== val); return q },
     in: (col: string, vals: unknown[]) => {
       if (col === 'competencia' && historicoForaDoAr) falhou = true
       rs = rs.filter(l => vals.includes(l[col]))

@@ -48,7 +48,7 @@ export async function empresaDoCadastro(
   return ids.includes(empresaId) ? { empresaId } : { recusa: FORA_DA_CONTA }
 }
 
-const FORA_DA_CONTA: Recusa = {
+export const FORA_DA_CONTA: Recusa = {
   status: 409,
   error: 'EMPRESA_NAO_AUTORIZADA',
   message: 'A empresa mostrada na tela não está mais na sua conta. Recarregue a página. Nada foi enviado.',
