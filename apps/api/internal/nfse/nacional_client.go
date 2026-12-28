@@ -213,6 +213,12 @@ func dhEmiDe(doc []byte) string {
 	return string(m[1])
 }
 
+// GeradaPorDPS diz se a NFS-e saiu desta DPS (mesmo dhEmi).
+func GeradaPorDPS(nfseDoc []byte, dpsXML string) bool {
+	d := dhEmiDe([]byte(dpsXML))
+	return d != "" && d == dhEmiDe(nfseDoc)
+}
+
 // dpsRecovery é o que recuperarDPSProcessada precisa da SEFIN (fake nos testes).
 type dpsRecovery interface {
 	ConsultarDPSPorID(ctx context.Context, idDPS string, cert *tls.Certificate) (*NacionalSuccess, error)

@@ -42,6 +42,10 @@ func (f *fakeAviso) SendRecorrenciaSemCertificado(_ context.Context, to, _, nome
 	return nil
 }
 
+func (f *fakeAviso) SendRecorrenciaRecusada(context.Context, string, string, string, string, string, string) error {
+	return nil
+}
+
 // #268/#270: sem certificado → pendente, aviso UMA vez, sem avançar o agendamento.
 func TestScheduler_SemCertificadoAvisaUmaVez(t *testing.T) {
 	em, pend, aviso := &emissorSemCert{}, &fakePendencia{}, &fakeAviso{}

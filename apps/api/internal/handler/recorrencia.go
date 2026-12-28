@@ -19,6 +19,7 @@ type recorrenciaRepo interface {
 	Create(ctx context.Context, meiID string, req recorrencia.CreateRequest) (*recorrencia.Recorrencia, error)
 	Update(ctx context.Context, id, meiID string, req recorrencia.UpdateRequest) (*recorrencia.Recorrencia, error)
 	Delete(ctx context.Context, id, meiID string) error
+	TentarNovamente(ctx context.Context, id, meiID string) error
 }
 
 // RecorrenciaHandler handles CRUD operations for nota recurrence rules.
@@ -232,6 +233,39 @@ func (h *RecorrenciaHandler) DeleteRecorrencia(c *fiber.Ctx) error {
 	}
 
 	return c.SendStatus(fiber.StatusNoContent)
+}
+
+// TentarNovamente handles POST /v1/recorrencias/:id/tentar-novamente → 202.
+// Reabre uma automação recusada; a emissão sai na próxima rodada (até 1 h).
+func (h *RecorrenciaHandler) TentarNovamente(c *fiber.Ctx) error {
+	meiID := ownerIDOrUnauthorized(c)
+	if meiID == "" {
+		return nil
+	}
+	id := c.Params("id")
+
+	switch err := h.repo.TentarNovamente(c.Context(), id, meiID); {
+	case errors.Is(err, recorrencia.ErrNotFound):
+		return c.Status(fiber.StatusNotFound).JSON(fiber.Map{
+			"error":      "NOT_FOUND",
+			"message":    "recorrência não encontrada",
+			"request_id": c.Locals("request_id"),
+		})
+	case errors.Is(err, recorrencia.ErrNaoRecusada):
+		return c.Status(fiber.StatusConflict).JSON(fiber.Map{
+			"error":      "NAO_RECUSADA",
+			"message":    "esta automação não está recusada",
+			"request_id": c.Locals("request_id"),
+		})
+	case err != nil:
+		log.Ctx(c.Context()).Error().Err(err).Str("mei_id", meiID).Str("id", id).Msg("tentar novamente failed")
+		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{
+			"error":      "INTERNAL_ERROR",
+			"message":    "erro ao reabrir a recorrência",
+			"request_id": c.Locals("request_id"),
+		})
+	}
+	return c.SendStatus(fiber.StatusAccepted)
 }
 
 // ─── validation helpers ───────────────────────────────────────────────────────
