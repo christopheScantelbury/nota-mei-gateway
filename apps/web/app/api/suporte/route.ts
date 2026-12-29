@@ -161,6 +161,7 @@ export async function POST(request: NextRequest) {
       ? null
       : await responderCliente({
           admin,
+          userId: user.id,
           empresaId: ticket.empresa_id,
           transcript: Array.isArray(ticket.ai_transcript) ? ticket.ai_transcript : [],
           mensagem: conteudo + (pagina ? `\n(página do painel: ${pagina})` : ''),

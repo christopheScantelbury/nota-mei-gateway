@@ -16,6 +16,8 @@ export interface PlanoDaEmpresa {
   renovacaoEm: string | null
   assinaturaId: string | null
   assinaturaStatus: string | null
+  /** a empresa ainda não tem linha no mês: os valores acima são os do grátis */
+  semRegistro: boolean
 }
 
 export interface MesDoHistorico {
@@ -87,6 +89,7 @@ export async function planoDaEmpresa(
     renovacaoEm: data?.renovacao_em ?? null,
     assinaturaId: data?.stripe_subscription_id ?? null,
     assinaturaStatus: data?.stripe_subscription_status ?? null,
+    semRegistro: !data,
   }
 }
 
